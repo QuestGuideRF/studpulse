@@ -1,209 +1,173 @@
-import { notebookJobs } from './jobs.js?v=114';
-import { api } from '../../../js/api.js?v=111';
-import { applyDelta, forkBundle, fromArchive, fromDelta, toArchive, toDelta } from '../export/files.js?v=115';
-import { toast } from '../ui/dom.js?v=114';
-import { mergeBundles } from './merge.js?v=114';
-import { compactCheckpoint } from './journal.js?v=114';
-
-export class ServerSync {
-  constructor(store,isOpen=()=>false) { this.store=store; this.isOpen=isOpen; }
-
-  async readCatalog(options){
-    const {items}=await api('/draw/catalog',options);
-    this.catalogPrefetch={items,until:Date.now()+4000};
-    const locals=new Map((await this.store.catalogRecords()).map(row=>[row.kind+':'+row.id,row]));
-    for(const row of items){
-      const existing=locals.get(row.kind+':'+row.id);
-      if(!existing||typeof existing.stamp==="string"&&existing.stamp===existing.base){
-        await this.store.writeCatalog({...row,base:row.stamp},existing?.stamp??null);
-      }
+import{notebookJobs}from"./jobs.js?v=115";import{api}from"../../../js/api.js?v=111";import{applyDelta,forkBundle,fromArchive,fromDelta,toArchive,toDelta}from"../export/files.js?v=115";import{toast}from"../ui/dom.js?v=114";import{mergeBundles}from"./merge.js?v=114";import{compactCheckpoint}from"./journal.js?v=114";export class ServerSync{constructor(store,{isOpen=()=>false,replace=(bundle,revision,options)=>store.replaceRemote(bundle,revision,options).then(()=>true)}={}){this.store=store;this.isOpen=isOpen;this.replace=replace}async books({cached=false}={}){if(cached&&this.bookList?.until>Date.now())return this.bookList.items;const {items}=await api("/draw/books",{timeout:6e3});this.bookList={items,until:Date.now()+12000};return items}async readCatalog(t){const{items:e}=await api("/draw/catalog",t);this.catalogPrefetch={items:e,until:Date.now()+4e3};const a=new Map((await this.store.catalogRecords()).map(t=>[t.kind+":"+t.id,t]));for(const t of e){const e=a.get(t.kind+":"+t.id);(!e||"string"==typeof e.stamp&&e.stamp===e.base)&&await this.store.writeCatalog({...t,base:t.stamp},e?.stamp??null)}}async beforeOpen(t,e){const a=this.store,[{items:s},i,o]=await Promise.all([Promise.race([this.books({cached:true}).then(items=>({items})),new Promise((t,a)=>{e.addEventListener("abort",()=>a(e.reason),{once:!0})})]),a.get("notebooks",t),a.get("settings","server-book:"+t)]),r=s.find(e=>e.id===t);if(!r||r.purged||r.stamp===i?.stamp||r.stamp===o?.stamp)return;const n=i?await a.bundle(t):null,p=n?.journal.at(-1)?.id??n?.book.id,d=n&&p===o?.stamp,m=await this.download(r,d?n:null,e);if(e.throwIfAborted(),!i)return await a.insert(m,{queue:!1,preserveRevision:!0}),void await this.remember(t,r.stamp,m);const l=d?m:mergeBundles(n,m);if(l){await a.replaceRemote(l,i.revision,{server:!0,queue:!d});if(d)await this.remember(t,r.stamp,m);else await a.confirmServer(t,r.stamp,null,m.attachments.map(attachment=>attachment.id),true)}}async catalog(){const t=t=>t.kind+":"+t.id,e=this.catalogPrefetch;this.catalogPrefetch=null;const{items:a}=e&&Date.now()<e.until?e:await api("/draw/catalog"),s=new Map(a.map(e=>[t(e),e]));for(const e of await this.store.catalogRecords()){const a=s.get(t(e));s.delete(t(e));const i=e.base??"";if(a&&e.stamp===a.stamp){i!==a.stamp&&await this.store.writeCatalog({...a,base:a.stamp},e.stamp);continue}if(a&&e.stamp&&e.stamp===i){await this.store.writeCatalog({...a,base:a.stamp},e.stamp??null);continue}if(!a||a.stamp===i){const t=e.stamp??crypto.randomUUID();let a={kind:e.kind,stamp:t,expected:i,data:e.data};if("handwriting"===e.kind){a=new FormData;for(const[s,o]of Object.entries({kind:e.kind,stamp:t,expected:i,profile:JSON.stringify(e.data)}))a.append(s,o)}await api("/draw/catalog/"+e.id,{method:"POST",body:a}),await this.store.writeCatalog({...e,stamp:t,base:t},e.stamp??null);continue}let o=e.data;if("handwriting"===e.kind){const t=Object.entries(o.glyphs).filter(([t,a])=>JSON.stringify(a)!==JSON.stringify(e.baseData?.glyphs?.[t]));o={title:o.title===e.baseData?.title?a.data.title:o.title,glyphs:{...a.data.glyphs,...Object.fromEntries(t)}}}await this.store.writeCatalog({...e,data:o,stamp:crypto.randomUUID(),base:a.stamp,baseData:a.data},e.stamp),this.catalogPending=!0}for(const t of s.values())await this.store.writeCatalog({...t,base:t.stamp},null);this.catalogPending&&(this.catalogPending=!1,await this.catalog())}async download(book,bundle,signal=AbortSignal.timeout(18e4)){
+  const path="/draw/books/"+encodeURIComponent(book.id);
+  const stamp=encodeURIComponent(book.stamp);
+  const archive=async deltaStamp=>{
+    const url="/api/v1"+path+"?stamp="+stamp+(deltaStamp?"&delta="+encodeURIComponent(deltaStamp):"");
+    let response;
+    try{
+      response=await fetch(url,{cache:"no-store",signal});
+    }catch(error){
+      const timedOut=error?.name==="TimeoutError"||error?.name==="AbortError";
+      throw Object.assign(new Error(timedOut?"Истекло время ожидания загрузки архива тетради.":"Не удалось связаться с сервером StudPulse при загрузке архива тетради."),{status:0,code:"DRAW_ARCHIVE_NETWORK",cause:error});
     }
+    if(!response.ok){
+      const body=await response.clone().json().catch(()=>null);
+      const detail=body?.error;
+      const fallback={401:"Сессия StudPulse истекла. Войдите снова.",403:"У аккаунта нет доступа к этой копии тетради.",404:"Архив тетради не найден ни в файловом хранилище, ни в старых данных MySQL.",409:"Версия тетради изменилась во время загрузки. Повторите синхронизацию.",429:"Сервер временно ограничил загрузку. Повторите позже."}[response.status]??`Сервер не смог отдать архив тетради (HTTP ${response.status}).`;
+      throw Object.assign(new Error(typeof detail?.message==="string"&&detail.message?detail.message:fallback),{status:response.status,code:detail?.code??"DRAW_ARCHIVE_DOWNLOAD"});
+    }
+    const file=await response.blob();
+    if(!file.size)throw Object.assign(new Error("Сервер вернул пустой архив тетради."),{status:502,code:"DRAW_ARCHIVE_EMPTY"});
+    return file;
+  };
+  const {items:deltas}=Number(book.delta_count)?await api(path+"/deltas?stamp="+stamp,{signal}):{items:[]};
+  const current=bundle?.journal.at(-1)?.id??bundle?.book.id;
+  const first=deltas.findIndex(delta=>delta.previous_stamp===current);
+  let restored;
+  try{restored=first<0?await fromArchive(await archive(null)):bundle;}catch(error){
+    if(error?.status)throw error;
+    throw Object.assign(new Error(`Архив получен, но не читается как тетрадь Draw: ${error?.message||"содержимое повреждено"}`),{status:502,code:"DRAW_ARCHIVE_INVALID",cause:error});
   }
-
-  async beforeOpen(id,signal){
-    const store=this.store;
-    const [{items},local,last]=await Promise.all([
-      Promise.race([api('/draw/books',{timeout:6000}),new Promise((_,reject)=>{
-        signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
-      })]),store.get('notebooks',id),store.get('settings','server-book:'+id)
-    ]);
-    const row=items.find(item=>item.id===id);
-    if(!row||row.purged||row.stamp===local?.stamp||row.stamp===last?.stamp)return;
-    const bundle=local?await store.bundle(id):null;
-    const stamp=bundle?.journal.at(-1)?.id??bundle?.book.id;
-    const clean=bundle&&stamp===last?.stamp;
-    const version=await this.download(row,clean?bundle:null,signal);
-    signal.throwIfAborted();
-    if(!local){
-      await store.insert(version,{queue:false,preserveRevision:true});
-      await this.remember(id,row.stamp,version);
-      return;
-    }
-    const merged=clean?version:mergeBundles(bundle,version);
-    if(merged){
-      await store.replaceRemote(merged,local.revision,{server:true});
-      if(clean)await this.remember(id,row.stamp,version);
-    }
+  if(restored.book.id!==book.id)throw Object.assign(new Error("Сервер вернул архив другой тетради. Локальные данные не изменены."),{status:502,code:"DRAW_ARCHIVE_WRONG_BOOK"});
+  try{
+    for(const delta of deltas.slice(first<0?0:first))restored=applyDelta(restored,await fromDelta(await archive(delta.stamp)),delta.stamp);
+  }catch(error){
+    throw Object.assign(new Error(`Не удалось восстановить дельту тетради: ${error?.message||"данные дельты повреждены"}`),{status:error?.status??502,code:error?.code??"DRAW_DELTA_INVALID",cause:error});
   }
-
-  async catalog(){
-    const key=row=>row.kind+':'+row.id;
-    const prepared=this.catalogPrefetch;
-    this.catalogPrefetch=null;
-    const {items}=prepared&&Date.now()<prepared.until?prepared:await api('/draw/catalog');
-    const remote=new Map(items.map(row=>[key(row),row]));
-    for(const local of await this.store.catalogRecords()){
-      const other=remote.get(key(local));
-      remote.delete(key(local));
-      const expected=local.base??'';
-      if(other&&local.stamp===other.stamp){
-        if(expected!==other.stamp)await this.store.writeCatalog({...other,base:other.stamp},local.stamp);
-        continue;
-      }
-      if(other&&local.stamp&&local.stamp===expected){
-        await this.store.writeCatalog({...other,base:other.stamp},local.stamp??null);
-        continue;
-      }
-      if(!other||other.stamp===expected){
-        const stamp=local.stamp??crypto.randomUUID();
-        const data={kind:local.kind,stamp,expected,data:local.data};
-        let body=data;
-        if(local.kind==='handwriting'){
-          body=new FormData();
-          for(const [name,value] of Object.entries({kind:local.kind,stamp,expected,profile:JSON.stringify(local.data)}))body.append(name,value);
-        }
-        await api('/draw/catalog/'+local.id,{method:'POST',body});
-        await this.store.writeCatalog({...local,stamp,base:stamp},local.stamp??null);
-        continue;
-      }
-      let data=local.data;
-      if(local.kind==='handwriting'){
-        const changed=Object.entries(data.glyphs).filter(([key,g])=>JSON.stringify(g)!==JSON.stringify(local.baseData?.glyphs?.[key]));
-        data={title:data.title===local.baseData?.title?other.data.title:data.title,
-          glyphs:{...other.data.glyphs,...Object.fromEntries(changed)}};
-      }
-      await this.store.writeCatalog({...local,data,stamp:crypto.randomUUID(),base:other.stamp,baseData:other.data},local.stamp);
-      this.catalogPending=true;
-    }
-    for(const row of remote.values())await this.store.writeCatalog({...row,base:row.stamp},null);
-    if(this.catalogPending){
-      this.catalogPending=false;
-      await this.catalog();
-    }
+  return restored;
+}remember(id,stamp,bundle,keepForDrive=false){return this.store.confirmServer(id,stamp,bundle.book.revision,bundle.attachments.map(attachment=>attachment.id),keepForDrive)}
+async run(editor,{pull=false,keepForDrive=false,fresh=false,onProgress=()=>{}}={}) {
+  const errors=[];
+  let deferred=false;
+  if(pull||(await this.store.catalogRecords()).some(record=>!record.stamp||record.stamp!==record.base)){
+    try{await this.catalog()}catch(error){errors.push(error)}
   }
+  const store=this.store;
+  const [queue,states]=await Promise.all([store.all("queue"),store.all("sync")]);
+  const queuedBooks=new Map(queue.map(entry=>[entry.id,entry]));
+  const pending=queue.filter(entry=>!entry.serverStamp);
+  const purged=states.filter(state=>state.purged&&!state.serverPurged&&(pull||!state.serverPurgeBlocked));
+  if(!pull&&!pending.length&&!purged.length)return {errors,deferred};
 
-  async download(row,local,signal=AbortSignal.timeout(180000)) {
-    const path='/draw/books/'+encodeURIComponent(row.id),stamp=encodeURIComponent(row.stamp);
-    const get=async delta=>{
-      const response=await fetch('/api/v1'+path+'?stamp='+stamp+(delta?'&delta='+encodeURIComponent(delta):''),{cache:'no-store',signal});
-      if(!response.ok)throw Object.assign(new Error('Серверная копия блокнота недоступна.'),{status:response.status});
-      return response.blob();
-    };
-    const {items}=Number(row.delta_count)?await api(path+'/deltas?stamp='+stamp,{signal}):{items:[]};
-    const localStamp=local?.journal.at(-1)?.id??local?.book.id;
-    const start=items.findIndex(item=>item.previous_stamp===localStamp);
-    let bundle=start<0?await fromArchive(await get()):local;
-    if(bundle.book.id!==row.id)throw new Error('Сервер вернул копию другого блокнота.');
-    for(const delta of items.slice(Math.max(0,start))){
-      bundle=applyDelta(bundle,await fromDelta(await get(delta.stamp)),delta.stamp);
-    }
-    return bundle;
-  }
-
-  remember(id,stamp,bundle){
-    return this.store.put('settings',{id:'server-book:'+id,stamp,assets:bundle.attachments.map(item=>item.id)});
-  }
-
-  async run(editor) {
-    const errors=[];
-    try{await this.catalog();}catch(error){errors.push(error);}
-    const remote=new Map((await api('/draw/books',{timeout:6000})).items.map(row=>[row.id,row]));
-    const store=this.store;
-    const local=await store.all('notebooks');
-    const rows=new Map(local.map(book=>[book.id,remote.get(book.id)]));
-    for(const book of local)remote.delete(book.id);
-    const runLocal=async book=>{
-      const other=rows.get(book.id);
-      const key='server-book:'+book.id;
-      const last=await store.get('settings',key);
-      const chainAge=other?.delta_since?Date.now()-Date.parse(other.delta_since.replace(' ','T')+'Z'):0;
-      const stale=chainAge>=30*86_400_000;
-      if(editor?.book.id===book.id&&(editor.pending||editor.failed||other?.stamp!==last?.stamp)) return;
-      if(book.stamp&&book.stamp===other?.stamp&&last?.stamp===book.stamp&&last.assets&&!stale)return;
+  const remote=new Map((await this.books({cached:!fresh&&!pending.length&&!purged.length})).map(book=>[book.id,book]));
+  const local=pull?(await store.all("notebooks")):(await Promise.all(pending.map(entry=>store.get("notebooks",entry.id)))).filter(Boolean);
+  const work=[];
+  const acknowledge=async(id,stamp,bundle)=>{
+    await this.remember(id,stamp,bundle,keepForDrive);
+    if(!bundle.book.deleted)return;
+    const state=await store.get("sync",id);
+    if(state?.pendingPurge===bundle.book.deleted)await store.purge(id,bundle.book.deleted,{confirmedStamp:stamp});
+  };
+  const postpone=()=>{deferred=true};
+  for(const book of local){
+    const other=remote.get(book.id);
+    remote.delete(book.id);
+    work.push({weight:book.pageIds.length,run:async()=>{
+      const queued=queuedBooks.get(book.id);
+      if(!other&&!queued)return;
+      const saved=await store.get("settings","server-book:"+book.id);
+      if(editor?.book.id===book.id&&(editor.pending||editor.failed))return postpone();
+      if(other?.stamp===book.stamp&&saved?.stamp===book.stamp&&saved.assets){
+        const state=states.find(state=>state.id===book.id);
+        if(book.deleted&&state?.pendingPurge===book.deleted)return store.purge(book.id,book.deleted,{confirmedStamp:book.stamp});
+        if(queued&&(!queued.serverStamp||!keepForDrive))await store.confirmServer(book.id,book.stamp,book.revision,saved.assets,keepForDrive);
+        return;
+      }
       let bundle=await store.bundle(book.id);
-      let stamp=bundle.journal.at(-1)?.id??bundle.book.id;
-      if(other?.stamp===stamp) {
-        if(last?.stamp!==stamp||!last?.assets)await this.remember(book.id,stamp,bundle);
-        if(!stale)return;
+      let stamp=bundle.journal.at(-1)?.id??book.id;
+      if(other?.stamp===stamp)return acknowledge(book.id,stamp,bundle);
+      if(!other&&!saved?.stamp&&book.deleted&&states.find(state=>state.id===book.id)?.pendingPurge===book.deleted){
+        await store.purge(book.id,book.deleted,{confirmedStamp:stamp});
+        return;
       }
-      if(other?.stamp!==last?.stamp&&other&&other.stamp!==stamp) {
-        if(this.isOpen(book.id))return;
-        if(other.purged) {
-          if(stamp!==book.id&&stamp!==last?.stamp&&!book.deleted) await store.insert(forkBundle(bundle,book.title.slice(0,95)+' · восстановленная копия',{keepHistory:true}),{preserveRevision:true});
-          if (!book.deleted) await store.apply(book.id,book.revision,'Перемещено в корзину на другом устройстве',[{store:'book',id:'deleted',before:null,after:new Date().toISOString()}]);
-          await store.put('settings',{id:key,stamp:other.stamp});
-          await store.purge(book.id,(await store.get('notebooks',book.id)).deleted);
+      if(!other&&stamp===book.id&&bundle.subject?.seeded&&bundle.journal.length===1&&!bundle.objects.length&&!bundle.attachments.length){
+        return store.clearQueue(book.id,book.revision);
+      }
+      if(other&&other.stamp!==saved?.stamp){
+        if(other.purged){
+          if(this.isOpen(book.id))return postpone();
+          if(stamp!==book.id&&stamp!==saved?.stamp&&!book.deleted){
+            await store.insert(forkBundle(bundle,book.title.slice(0,95)+" · восстановленная копия",{keepHistory:true}),{preserveRevision:true});
+          }
+          const removed=book.deleted|| (await store.apply(book.id,book.revision,"Перемещено в корзину на другом устройстве",[{store:"book",id:"deleted",before:null,after:new Date().toISOString()}])).deleted;
+          await store.purge(book.id,removed);
+          await store.put("settings",{id:"server-book:"+book.id,stamp:other.stamp});
+          const state=await store.get("sync",book.id);
+          await store.put("sync",{...state,id:book.id,serverPurged:true,serverStamp:other.stamp});
           return;
         }
-        const version=await this.download(other,stamp===last?.stamp?bundle:null);
-        if(this.isOpen(book.id))return;
-        if(stamp===last?.stamp) {
-          await store.replaceRemote(version,book.revision,{server:true});
-          await this.remember(book.id,other.stamp,version);
-          return;
-        }
-        const merge=mergeBundles(bundle,version);
-        if(merge){
-          await store.replaceRemote(merge,bundle.book.revision,{server:true});
-          bundle=merge;
-          stamp=merge.journal.at(-1).id;
+        const changedLocally=stamp!==saved?.stamp&&(!!queued||stamp!==book.id);
+        const downloaded=await this.download(other,changedLocally?null:bundle);
+        const combined=changedLocally?mergeBundles(bundle,downloaded):downloaded;
+        if(combined){
+          if(!await this.replace(combined,bundle.book.revision,{server:true,queue:changedLocally}))return postpone();
+          if(!changedLocally)return acknowledge(book.id,other.stamp,combined);
+          await store.confirmServer(book.id,other.stamp,null,downloaded.attachments.map(attachment=>attachment.id),true);
+          bundle=combined;
+          stamp=combined.journal.at(-1)?.id??book.id;
         }else{
-          const conflictKey='server-conflict:'+other.stamp;
-          if(!await store.get('settings',conflictKey)) {
-          const fork=forkBundle(version,version.book.title.slice(0,95)+' · копия с сервера',{keepHistory:true});
-          await store.insert(fork,{preserveRevision:true});
-          await store.put('settings',{id:conflictKey});
-          toast('Версия с другого устройства сохранена отдельным блокнотом.');
+          const key="server-conflict:"+other.stamp;
+          if(!await store.get("settings",key)){
+            await store.insert(forkBundle(downloaded,downloaded.book.title.slice(0,95)+" · копия с сервера",{keepHistory:true}),{preserveRevision:true});
+            await store.put("settings",{id:key});
+            toast("Версия с другого устройства сохранена отдельным блокнотом.");
           }
         }
       }
-      const data=new FormData();
-      const fields={stamp,expected:other?.stamp??'',title:bundle.book.title,subject:bundle.book.subjectId??'',deleted:bundle.book.deleted?'1':'0'};
-      for(const [name,value] of Object.entries(fields)) data.append(name,value);
-      const incremental=other&&other.stamp===last?.stamp&&last.assets&&Number(other.delta_count)<24&&!stale
-        &&bundle.journal.some(entry=>entry.id===other.stamp);
-      if(incremental)data.append('delta','1');
-      if(stale&&other.stamp===stamp)data.append('compact','1');
-      const checkpoint=incremental?bundle:compactCheckpoint(bundle,(await store.get('sync',book.id))?.revision);
-      data.append('file',incremental?await toDelta({bundle,base:other.stamp,known:last.assets}):await toArchive(checkpoint),'notebook.draw');
-      await api('/draw/books/'+book.id,{method:'POST',body:data,signal:AbortSignal.timeout(180000)});
-      if(checkpoint!==bundle)await store.compactHistory(checkpoint.book,checkpoint.journal[0].revision);
-      await this.remember(book.id,stamp,bundle);
-    };
-    const runRemote=async ([id,row])=>{
-      const purge=await store.get('sync',id);
-      if(row.purged){
-        if(!purge?.purged)await store.put('sync',{...purge,id,purged:true,purgedAt:row.deleted_at});
-        return;
+      const base=await store.get("settings","server-book:"+book.id);
+      const useDelta=other&&other.stamp===base?.stamp&&base.assets&&Number(other.delta_count)<24&&bundle.journal.some(entry=>entry.id===other.stamp);
+      const payload=new FormData();
+      for(const [name,value] of Object.entries({stamp,expected:other?.stamp??"",title:bundle.book.title,subject:bundle.book.subjectId??"",deleted:bundle.book.deleted?"1":"0"})){
+        payload.append(name,value);
       }
-      if(purge?.purged) {
-        if(!row.deleted_at) return;
-        const data=new FormData();
-        for(const [name,value] of Object.entries({stamp:purge.serverStamp??crypto.randomUUID(),expected:row.stamp,title:row.title,purged:'1'})) data.append(name,value);
-        if(!purge.serverStamp) await store.put('sync',{...purge,serverStamp:data.get('stamp')});
-        await api('/draw/books/'+id,{method:'POST',body:data});
-        return;
-      }
-      const bundle=await this.download(row);
-      if(!this.isOpen(id)&&!await store.get('notebooks',id)) await store.insert(bundle,{queue:false,preserveRevision:true});
-      await this.remember(id,row.stamp,bundle);
-    };
-    const jobs=[
-      ...local.map(book=>({weight:book.pageIds.length,run:()=>runLocal(book)})),
-      ...Array.from(remote,row=>({weight:Number(row[1].archive_bytes??0)/65536,run:()=>runRemote(row)}))
-    ];
-    jobs.sort((a,b)=>a.weight-b.weight);
-    errors.push(...await notebookJobs(jobs,item=>item.run()));
-    return errors;
+      if(useDelta)payload.append("delta","1");
+      const snapshot=useDelta?bundle:compactCheckpoint(bundle,(await store.get("sync",book.id))?.revision);
+      const bytes=useDelta?await toDelta({bundle,base:other.stamp,known:base.assets}):await toArchive(snapshot);
+      payload.append("file",bytes,"notebook.draw");
+      await api("/draw/books/"+book.id,{method:"POST",body:payload,timeout:18e4});
+      await acknowledge(book.id,stamp,bundle);
+      if(snapshot!==bundle)await store.compactHistory(snapshot.book,snapshot.journal[0].revision);
+    }});
   }
+  const deleted=new Map(purged.map(book=>[book.id,book]));
+  for(const [id,other] of remote){
+    if(!pull&&!deleted.has(id))continue;
+    work.push({weight:Number(other.archive_bytes??0)/65536,run:async()=>{
+      const state=await store.get("sync",id);
+      if(other.purged){
+        if(!state?.serverPurged)await store.put("sync",{...state,id,purged:true,serverPurged:true,serverStamp:other.stamp,purgedAt:state?.purgedAt??other.deleted_at});
+        return;
+      }
+      if(state?.purged){
+        if(!other.deleted_at){
+          if(!state.serverPurgeBlocked)await store.put("sync",{...state,serverPurgeBlocked:true});
+          return;
+        }
+        if(state.serverPurged)return;
+        const stamp=state.serverStamp??crypto.randomUUID();
+        if(!state.serverStamp)await store.put("sync",{...state,serverStamp:stamp});
+        const payload=new FormData();
+        for(const [name,value] of Object.entries({stamp,expected:other.stamp,title:other.title,purged:"1"}))payload.append(name,value);
+        await api("/draw/books/"+id,{method:"POST",body:payload});
+        const latest=await store.get("sync",id);
+        if(latest?.purged)await store.put("sync",{...latest,serverPurged:true});
+        return;
+      }
+      if(this.isOpen(id)||await store.get("notebooks",id))return;
+      const downloaded=await this.download(other);
+      if(this.isOpen(id)||await store.get("notebooks",id))return;
+      await store.insert(downloaded,{queue:false,preserveRevision:true});
+      await acknowledge(id,other.stamp,downloaded);
+    }});
+  }
+  for(const [id,state] of deleted){
+    if(!remote.has(id)){
+      const latest=await store.get("sync",id);
+      if(latest?.purged&&!latest.serverPurged)await store.put("sync",{...latest,serverPurged:true});
+    }
+  }
+  work.sort((a,b)=>a.weight-b.weight);
+  errors.push(...await notebookJobs(work,job=>job.run(),2,progress=>onProgress({phase:"server",...progress})));
+  return {errors,deferred};
+}
 }

@@ -1,265 +1,35 @@
-import { defaults, makeNotebook, makePage, localDay, stableId, uuid } from './core/model.js?v=114';
-import { Store } from './storage/db.js?v=114';
-import { DriveSync } from './sync/drive.js?v=115';
-import { ServerSync } from './sync/server.js?v=115';
-import { Library } from './ui/library.js?v=115';
-import { dialog, esc, toast } from './ui/dom.js?v=114';
-import { forkBundle, fromArchive } from './export/files.js?v=115';
-import { api, setCsrf } from '../../js/api.js?v=111';
-import { applyAppearance, bindDrawOfflineOwner, drawOfflineOwner } from '../../js/offline.js?v=113';
-
-const ownerKey='sp-draw-owner';
-const params=new URLSearchParams(location.search);
-const uid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const back=()=>{
-  const value=params.get('back')??'';
-  return /^\/(?:schedule|homework|subjects\/[a-f0-9-]{36})(?:[?][^#]*)?$/i.test(value)?value:'/schedule';
-};
-
-
-class App {
-  media=matchMedia('(prefers-color-scheme: dark)');
-
-  async identify(){
-    const cached=drawOfflineOwner();
-    const offline=()=>{
-      const owner=drawOfflineOwner();
-      if(owner)return {owner,online:false};
-      throw new Error('Срок офлайн-доступа истёк или устройство ещё не подключалось. Войдите в StudPulse с интернетом.');
-    };
-    if(!navigator.onLine)return offline();
-    const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),cached?4500:15000);
+import{defaults,makeNotebook,makePage,localDay,stableId,uuid}from"./core/model.js?v=114";import{Store}from"./storage/db.js?v=115";import{DriveSync}from"./sync/drive.js?v=117";import{ServerSync}from"./sync/server.js?v=117";import{Library}from"./ui/library.js?v=117";import{dialog,esc,toast}from"./ui/dom.js?v=114";import{forkBundle,fromArchive}from"./export/files.js?v=115";import{api,setCsrf}from"../../js/api.js?v=111";import{applyAppearance,bindDrawOfflineOwner,drawOfflineOwner}from"../../js/offline.js?v=113";
+import{SyncIndicator}from"./ui/sync-indicator.js?v=1";const ownerKey="sp-draw-owner",params=new URLSearchParams(location.search),uid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,back=()=>{const e=params.get("back")??"";return/^\/(?:schedule|homework|subjects\/[a-f0-9-]{36})(?:[?][^#]*)?$/i.test(e)?e:"/schedule"};class App{media=matchMedia("(prefers-color-scheme: dark)");async identify(){const e=drawOfflineOwner(),t=()=>{const e=drawOfflineOwner();if(e)return{owner:e,online:!1};throw new Error("Срок офлайн-доступа истёк или устройство ещё не подключалось. Войдите в StudPulse с интернетом.")};if(!navigator.onLine)return t();const s=new AbortController,i=setTimeout(()=>s.abort(),e?4500:15e3);try{const e=await api("/session",{signal:s.signal});if(!e.user||!uid.test(e.user.id))throw Object.assign(new Error("Войдите в StudPulse, чтобы открыть блокноты."),{status:401});setCsrf(e.csrf),bindDrawOfflineOwner(e.user);return{owner:{id:e.user.id,until:e.user.offlineUntil},online:!0}}catch(e){if(401===e.status||403===e.status)throw bindDrawOfflineOwner(null),e;if(!navigator.onLine||[0,502,503,504].includes(e.status))return t();throw e}finally{clearTimeout(i)}}async start(){const{owner:e,online:t}=await this.identify();this.online=t,this.sessionCheckedAt=t?Date.now():0,this.owner=e.id,this.store=await(new Store).open(this.owner);const s=await this.store.get("settings","app");this.settings=defaults(s?.value),s&&JSON.stringify(s.value)!==JSON.stringify(this.settings)&&await this.store.put("settings",{...s,value:this.settings});const i=await this.store.get("settings","studpulse-appearance");if(this.appearance=i?.value,this.appearance){const{theme:e,accent:t,neon:s,lessonColors:a,menu:n,hiddenMenu:r}=this.appearance;this.appearance={theme:e,accent:t,neon:s,lessonColors:a,menu:n,hiddenMenu:r},JSON.stringify(i.value)!==JSON.stringify(this.appearance)&&await this.store.put("settings",{...i,value:this.appearance})}const a=t?api("/settings",{timeout:2200}).then(async e=>{this.appearance=e.preferences,await Promise.all([this.pullPens(e.preferences.drawPens),this.store.put("settings",{id:"studpulse-appearance",value:this.appearance})]),applyAppearance(this.appearance)}).catch(()=>{}):null;if(applyAppearance(this.appearance),this.media.addEventListener("change",()=>applyAppearance(this.appearance)),"BroadcastChannel"in window){new BroadcastChannel("studpulse-auth").addEventListener("message",e=>{"logout"===e.data?.type?(bindDrawOfflineOwner(null),this.lock()):this.verifySession().catch(()=>{})})}addEventListener("storage",({key:e})=>{e===ownerKey&&drawOfflineOwner()?.id!==this.owner&&this.lock()}),this.server=new ServerSync(this.store,{isOpen:e=>e===this.editor?.book.id||e===this.openingId,replace:(...args)=>this.replaceFromServer(...args)}),this.sync=new DriveSync(this),this.syncIndicator=new SyncIndicator(this,this.store),this.library=new Library(this),await Promise.all([this.store.purgeExpired(),t?this.server.readCatalog({timeout:1600}).catch(()=>{}):null,a]),await this.library.refresh();for(const e of document.querySelectorAll(".draw-return"))e.href=back();document.querySelector("#draw-loading").hidden=!0,this.library.root.hidden=!1,"serviceWorker"in navigator&&navigator.serviceWorker.register("/service-worker.js",{updateViaCache:"none"}).catch(()=>{});const n=params.get("book");uid.test(n??"")?await this.open(n).catch(e=>toast(e.message,!0)):this.context(),this.sync.start(),t&&this.seedSubjects().then(()=>{this.sync.schedule();if(!this.editor)return this.library.refresh()}).catch(()=>{})}lock(){document.querySelector("#library").hidden=!0,document.querySelector("#editor").hidden=!0,location.replace("/login")}async verifySession(){try{const{owner:e,online:t}=await this.identify();if(e.id!==this.owner)throw this.lock(),new Error("Аккаунт StudPulse изменился.");return this.online=t,this.sessionCheckedAt=t?Date.now():0,t}catch(e){if(e.status===401||e.status===403)this.lock();throw e}}async seedSubjects(){const{items:e}=await api("/subjects");for(const t of e){if(!uid.test(t.id))continue;const e=await stableId(this.owner+":"+(t.term_id??"")+":"+t.id),s="seed:"+e,i=await this.store.get("subjects",t.id);if(i?.deleted||i?.seeded)continue;const a=await this.store.get("notebooks",e),n={id:t.id,title:i?.title??t.title.slice(0,120),color:i?.color??"#dfb875",seeded:!0};if(await this.store.get("settings",s)||a||(await this.store.get("sync",e))?.purged){await this.store.saveSubject(n);continue}const r=makeNotebook(t.title.slice(0,120),t.id,"#dfb875");r.id=e;const o=makePage(r.id,{});o.id=await stableId(r.id+":first-page");try{await this.store.insert({book:{...r,pageIds:[o.id]},subject:n,pages:[o]},{initialStamp:r.id,queue:false})}catch(e){if("ConstraintError"!==e.name)throw e}i&&await this.store.saveSubject(n),await this.store.put("settings",{id:s})}}context(){const e=params.get("subject"),t=this.library.subjects.filter(e=>e.title===(params.get("subjectTitle")||"")),s=e||(1===t.length?t[0].id:null);if(!(params.get("lesson")||params.get("homework")))return;const i=this.library.books.filter(e=>!(e.deleted||s&&e.subjectId!==s)),a=(params.get("title")||"Учебная запись").slice(0,120),n=document.createElement("section");if(n.className="draw-context",n.innerHTML="<strong>"+esc(a)+"</strong>",i.length){const e=document.createElement("select");e.setAttribute("aria-label","Блокнот");for(const t of i)e.add(new Option(t.title,t.id));const t=document.createElement("button");t.type="button",t.className="primary",t.textContent="Добавить страницу",t.onclick=async()=>{t.disabled=!0;try{await this.appendContext(e.value,a)}catch(e){toast(e.message,!0)}finally{t.disabled=!1}},n.append(e,t)}else{const e=document.createElement("p");e.textContent="Создайте блокнот, затем выберите его для записи.",n.append(e)}document.querySelector(".draw-context")?.remove(),this.library.view.before(n)}async appendContext(e,t){const s=await this.store.get("notebooks",e);if(!s||s.deleted)throw new Error("Этот блокнот недоступен.");const i=await this.store.get("pages",s.pageIds.at(-1)),a=makePage(s.id,i);a.studpulse=params.has("homework")?{homeworkId:params.get("homework")}:{lessonRef:params.get("lesson"),date:params.get("date"),teacher:params.get("teacher"),type:params.get("type"),number:params.get("number")};const n=[t,params.get("type"),params.get("teacher"),params.get("number")?"пара "+params.get("number"):null].filter(Boolean).join(" · ").slice(0,120),r=params.get("date"),o=/^\d{4}-\d{2}-\d{2}$/.test(r??"")&&Number.isFinite(Date.parse(r))?r:localDay(),c=(params.get("type")||"").toLocaleLowerCase("ru"),d=params.has("homework")?"homework":c.includes("лаборатор")?"lab":c.includes("лекц")?"lecture":"practice",l={id:uuid(),bookId:s.id,pageId:a.id,type:"flag",created:(new Date).toISOString(),order:Date.now(),category:d,title:n,date:o+"T12:00:00.000Z",x:24,y:24,w:144,h:34};await this.store.apply(s.id,s.revision,params.has("homework")?"Домашнее задание: "+t:"Занятие: "+t,[{store:"pages",id:a.id,before:null,after:a},{store:"book",id:"pageIds",before:s.pageIds,after:[...s.pageIds,a.id]},{store:"objects",id:l.id,before:null,after:l}],{pageId:a.id}),this.sync.schedule(),await this.open(s.id,a.id)}async pullPens(e){const t=this.settings.pendingPens??{},s={...this.settings.pens,...e,...t};this.settings={...this.settings,pens:s,pen:s[this.settings.pen.kind]},await this.store.put("settings",{id:"app",value:this.settings}),this.editor?.optionsOpen&&this.editor.paintOptions()}async syncPens(){let e=await api("/settings",{timeout:4500});for(let t=0;t<2;t++){const s=this.settings.pendingPens??{};if(!Object.keys(s).length)return void await this.pullPens(e.preferences.drawPens);try{const t=await api("/settings",{method:"PATCH",body:{revision:e.revision,preferences:{...e.preferences,drawPens:{...e.preferences.drawPens,...s}}}}),i={...this.settings.pendingPens};for(const[e,t]of Object.entries(s))i[e]===t&&delete i[e];return this.settings={...this.settings,pendingPens:i},void await this.pullPens(t.preferences.drawPens)}catch(s){if("VERSION_CONFLICT"!==s.code||1===t)throw s;e=await api("/settings",{timeout:4500})}}}async set(e){const t=this.settings,s={...t.pendingPens};for(const[i,a]of Object.entries(e.pens??{}))t.pens[i]!==a&&(s[i]=a);const i={...t,...e,pendingPens:s};this.settings=i;try{await this.store.put("settings",{id:"app",value:i})}catch(e){throw this.settings===i&&(this.settings=t),e}if(e.autoSync===true&&!t.autoSync)this.sync?.schedule(0,{pull:true,drive:true,reconnect:true});else if(e.pens&&Object.keys(s).length)this.sync?.schedule()}async replaceFromServer(bundle,revision,options){
+  const id=bundle.book.id;
+  const editor=this.editor;
+  if(this.openingId===id)return false;
+  if(editor?.book.id!==id){
+    await this.store.replaceRemote(bundle,revision,options);
+    return true;
+  }
+  if(editor.book.revision!==revision||editor.busyForSync())return false;
+  editor.syncingRemote=true;
+  editor.root.inert=true;
+  try{
+    await editor.rememberPosition(true);
+    if(this.editor!==editor||editor.busyForSync())return false;
+    await this.store.replaceRemote(bundle,revision,options);
+    editor.destroy();
+    this.editor=null;
+    if(bundle.book.deleted){
+      await this.library.refresh();
+      this.library.root.hidden=false;
+      return true;
+    }
+    const current=await this.store.get("notebooks",id);
+    this.editor=new editor.constructor(this,current,bundle.attachments);
     try{
-      const session=await api('/session',{signal:controller.signal});
-      if(!session.user||!uid.test(session.user.id))throw Object.assign(new Error('Войдите в StudPulse, чтобы открыть блокноты.'),{status:401});
-      setCsrf(session.csrf);
-      bindDrawOfflineOwner(session.user);
-      const owner={id:session.user.id,until:session.user.offlineUntil};
-      return {owner, online:true};
+      await this.editor.mount();
     }catch(error){
-      if(error.status===401||error.status===403){bindDrawOfflineOwner(null);throw error;}
-      if(!navigator.onLine||[0,502,503,504].includes(error.status))return offline();
-      throw error;
-    }finally{
-      clearTimeout(timeout);
-    }
-  }
-
-  async start(){
-    const {owner,online}=await this.identify();
-    this.online=online;
-    this.owner=owner.id;
-    this.store=await new Store().open(this.owner);
-    const savedSettings=await this.store.get('settings','app');
-    this.settings=defaults(savedSettings?.value);
-    if(savedSettings&&JSON.stringify(savedSettings.value)!==JSON.stringify(this.settings))await this.store.put('settings',{...savedSettings,value:this.settings});
-    const savedAppearance=await this.store.get('settings','studpulse-appearance');
-    this.appearance=savedAppearance?.value;
-    if(this.appearance){
-      const {theme,accent,neon,lessonColors,menu,hiddenMenu}=this.appearance;
-      this.appearance={theme,accent,neon,lessonColors,menu,hiddenMenu};
-      if(JSON.stringify(savedAppearance.value)!==JSON.stringify(this.appearance))await this.store.put('settings',{...savedAppearance,value:this.appearance});
-    }
-    const appearancePromise=online?api('/settings',{timeout:2200}).then(async state=>{
-      this.appearance=state.preferences;
-      await Promise.all([
-        this.pullPens(state.preferences.drawPens),
-        this.store.put('settings',{id:'studpulse-appearance',value:this.appearance})
-      ]);
-      applyAppearance(this.appearance);
-    }).catch(()=>{}):null;
-    applyAppearance(this.appearance);
-    this.media.addEventListener('change',()=>applyAppearance(this.appearance));
-    if('BroadcastChannel' in window){
-      const channel=new BroadcastChannel('studpulse-auth');
-      channel.addEventListener('message',event=>{
-        if(event.data?.type==='logout'){bindDrawOfflineOwner(null);this.lock();}
-        else this.verifySession().catch(()=>{});
-      });
-    }
-    addEventListener('storage',({key})=>{
-      if(key!==ownerKey||drawOfflineOwner()?.id===this.owner)return;
-      this.lock();
-    });
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.verifySession().catch(()=>{});});
-    this.server=new ServerSync(this.store,id=>id===this.editor?.book.id||id===this.openingId);
-    this.sync=new DriveSync(this);
-    this.library=new Library(this);
-    await Promise.all([
-      this.store.purgeExpired(),
-      online?this.server.readCatalog({timeout:1600}).catch(()=>{}):null,
-      appearancePromise
-    ]);
-    await this.library.refresh();
-    for(const link of document.querySelectorAll('.draw-return'))link.href=back();
-    document.querySelector('#draw-loading').hidden=true;
-    this.library.root.hidden=false;
-    this.sync.start();
-    if('serviceWorker' in navigator)navigator.serviceWorker.register('/service-worker.js',{updateViaCache:'none'}).catch(()=>{});
-    const book=params.get('book');
-    if(uid.test(book??''))await this.open(book).catch(error=>toast(error.message,true));
-    else this.context();
-    if(online)this.seedSubjects().then(()=>{if(!this.editor)return this.library.refresh();}).catch(()=>{});
-  }
-
-  lock(){
-    document.querySelector('#library').hidden=true;
-    document.querySelector('#editor').hidden=true;
-    location.replace('/login');
-  }
-
-  async verifySession(){
-    try{
-      const {owner,online}=await this.identify();
-      if(owner.id!==this.owner){this.lock();throw new Error('Аккаунт StudPulse изменился.');}
-      this.online=online;
-      return online;
-    }catch(error){
-      if(error.status===401||error.status===403||!navigator.onLine)this.lock();
+      await this.close();
       throw error;
     }
-  }
-
-  async seedSubjects(){
-    const {items}=await api('/subjects');
-    for(const subject of items){
-      if(!uid.test(subject.id))continue;
-      const bookId=await stableId(this.owner+':'+(subject.term_id??'')+':'+subject.id);
-      const marker='seed:'+bookId;
-      const entry=await this.store.get('subjects',subject.id);
-      if(entry?.deleted||entry?.seeded)continue;
-      const current=await this.store.get('notebooks',bookId);
-      const catalog={id:subject.id,title:entry?.title??subject.title.slice(0,120),color:entry?.color??'#dfb875',seeded:true};
-      if(await this.store.get('settings',marker)||current||(await this.store.get('sync',bookId))?.purged){
-        await this.store.saveSubject(catalog);
-        continue;
-      }
-      const book=makeNotebook(subject.title.slice(0,120),subject.id,'#dfb875');
-      book.id=bookId;
-      const page=makePage(book.id,{});
-      page.id=await stableId(book.id+':first-page');
-      try{await this.store.insert({book:{...book,pageIds:[page.id]},subject:catalog,pages:[page]},{initialStamp:book.id});}
-      catch(error){if(error.name!=='ConstraintError')throw error;}
-      if(entry)await this.store.saveSubject(catalog);
-      await this.store.put('settings',{id:marker});
-    }
-  }
-
-  context(){
-    const explicit=params.get('subject');
-    const matches=this.library.subjects.filter(item=>item.title===(params.get('subjectTitle')||''));
-    const subject=explicit||(matches.length===1?matches[0].id:null);
-    const lesson=params.get('lesson')||params.get('homework');
-    if(!lesson)return;
-    const books=this.library.books.filter(book=>!book.deleted&&(!subject||book.subjectId===subject));
-    const label=(params.get('title')||'Учебная запись').slice(0,120);
-    const row=document.createElement('section');
-    row.className='draw-context';row.innerHTML='<strong>'+esc(label)+'</strong>';
-    if(!books.length){
-      const info=document.createElement('p');
-      info.textContent='Создайте блокнот, затем выберите его для записи.';
-      row.append(info);
-    }else{
-      const select=document.createElement('select');select.setAttribute('aria-label','Блокнот');
-      for(const book of books)select.add(new Option(book.title,book.id));
-      const button=document.createElement('button');button.type='button';button.className='primary';button.textContent='Добавить страницу';
-      button.onclick=async()=>{
-        button.disabled=true;
-        try{await this.appendContext(select.value,label);}catch(error){toast(error.message,true);}finally{button.disabled=false;}
-      };
-      row.append(select,button);
-    }
-    document.querySelector('.draw-context')?.remove();
-    this.library.view.before(row);
-  }
-
-  async appendContext(bookId,label){
-    const book=await this.store.get('notebooks',bookId);
-    if(!book||book.deleted)throw new Error('Этот блокнот недоступен.');
-    const previous=await this.store.get('pages',book.pageIds.at(-1));
-    const page=makePage(book.id,previous);
-    page.studpulse=params.has('homework')?{homeworkId:params.get('homework')}:{lessonRef:params.get('lesson'),date:params.get('date'),teacher:params.get('teacher'),type:params.get('type'),number:params.get('number')};
-    const info=[label,params.get('type'),params.get('teacher'),params.get('number')?'пара '+params.get('number'):null].filter(Boolean).join(' · ').slice(0,120);
-    const day=params.get('date');
-    const date=/^\d{4}-\d{2}-\d{2}$/.test(day??'')&&Number.isFinite(Date.parse(day))?day:localDay();
-    const type=(params.get('type')||'').toLocaleLowerCase('ru');
-    const category=params.has('homework')?'homework':type.includes('лаборатор')?'lab':type.includes('лекц')?'lecture':'practice';
-    const flag={id:uuid(),bookId:book.id,pageId:page.id,type:'flag',created:new Date().toISOString(),order:Date.now(),category,title:info,date:date+'T12:00:00.000Z',x:24,y:24,w:144,h:34};
-    await this.store.apply(book.id,book.revision,params.has('homework')?'Домашнее задание: '+label:'Занятие: '+label,[
-      {store:'pages',id:page.id,before:null,after:page},
-      {store:'book',id:'pageIds',before:book.pageIds,after:[...book.pageIds,page.id]},
-      {store:'objects',id:flag.id,before:null,after:flag}
-    ],{pageId:page.id});
-    this.sync.schedule();
-    await this.open(book.id,page.id);
-  }
-
-  async pullPens(remote){
-    const pending=this.settings.pendingPens??{};
-    const pens={...this.settings.pens,...remote,...pending};
-    this.settings={...this.settings,pens,pen:pens[this.settings.pen.kind]};
-    await this.store.put('settings',{id:'app',value:this.settings});
-    if(this.editor?.optionsOpen)this.editor.paintOptions();
-  }
-
-  async syncPens(){
-    let state=await api('/settings',{timeout:4500});
-    for(let attempt=0;attempt<2;attempt++){
-      const pending=this.settings.pendingPens??{};
-      if(!Object.keys(pending).length){await this.pullPens(state.preferences.drawPens);return;}
-      try{
-        const saved=await api('/settings',{method:'PATCH',body:{revision:state.revision,
-          preferences:{...state.preferences,drawPens:{...state.preferences.drawPens,...pending}}}});
-        const remaining={...this.settings.pendingPens};
-        for(const [kind,profile] of Object.entries(pending))if(remaining[kind]===profile)delete remaining[kind];
-        this.settings={...this.settings,pendingPens:remaining};
-        await this.pullPens(saved.preferences.drawPens);
-        return;
-      }catch(error){
-        if(error.code!=='VERSION_CONFLICT'||attempt===1)throw error;
-        state=await api('/settings',{timeout:4500});
-      }
-    }
-  }
-
-  async set(patch){
-    const previous=this.settings;
-    const pendingPens={...previous.pendingPens};
-    for(const [kind,profile] of Object.entries(patch.pens??{}))if(previous.pens[kind]!==profile)pendingPens[kind]=profile;
-    const value={...previous,...patch,pendingPens};
-    this.settings=value;
-    try{await this.store.put('settings',{id:'app',value});}
-    catch(error){if(this.settings===value)this.settings=previous;throw error;}
-    if(patch.pens)this.sync?.schedule();
-  }
-  async open(id,pageId=null){
-    if(this.editor||this.opening)return;
-    this.opening=true;
-    this.openingId=id;
-    try{
-      if(this.online&&navigator.onLine)await this.server.beforeOpen(id,AbortSignal.timeout(1500)).catch(()=>{});
-      const [book,attachments,{Editor}]=await Promise.all([this.store.get('notebooks',id),this.store.by('attachments','bookId',id),import('./ui/editor.js?v=115')]);
-      if(!book||book.deleted)throw new Error('Тетрадь недоступна.');
-      await this.store.opened(id);
-      const editor=new Editor(this,book,attachments);
-      this.editor=editor;this.library.root.hidden=true;
-      try{await editor.mount();if(pageId)await editor.show(pageId);}
-      catch(error){await this.close();throw error;}
-    }finally{this.opening=false;this.openingId=null;}
-  }
-  async close(settings=false){
-    this.editor?.thumbnailObserver?.disconnect();
-    this.editor?.destroy();this.editor=null;
-    this.library.root.hidden=false;
-    if(settings)this.library.go('settings');
-    await this.library.refresh();this.context();this.sync.schedule();
-  }
+    return true;
+  }finally{editor.syncingRemote=false;editor.root.inert=false}
 }
-
-new App().start().catch(error=>{
-  const place=document.querySelector('#draw-loading');
-  place.textContent=error.message||'Не удалось открыть блокноты.';
-  const link=document.createElement('a');link.href='/login';link.textContent='Войти в StudPulse';
-  place.append(' ',link);
-});
+async open(e,t=null){if(!this.editor&&!this.opening){this.opening=!0,this.openingId=e;try{if(this.online&&navigator.onLine)try{await this.server.beforeOpen(e,AbortSignal.timeout(1500))}catch(error){toast(error.message||"Не удалось проверить копию тетради.",!0)};const[s,i,{Editor:a}]=await Promise.all([this.store.get("notebooks",e),this.store.by("attachments","bookId",e),import("./ui/editor.js?v=116")]);if(!s||s.deleted)throw new Error("Тетрадь недоступна.");await this.store.opened(e);const n=new a(this,s,i);this.editor=n,this.library.root.hidden=!0;try{await n.mount(),t&&await n.show(t)}catch(e){throw await this.close(),e}}finally{this.opening=!1,this.openingId=null}}}async close(e=!1){this.editor?.thumbnailObserver?.disconnect(),this.editor?.destroy(),this.editor=null,e&&this.library.go("settings"),await this.library.refresh(),this.library.root.hidden=!1,this.context();if(this.sync.deferred)this.sync.schedule(0,{pull:true,drive:true,reconnect:true})}}(new App).start().catch(e=>{const t=document.querySelector("#draw-loading");t.textContent=e.message||"Не удалось открыть блокноты.";const s=document.createElement("a");s.href="/login",s.textContent="Войти в StudPulse",t.append(" ",s)});
