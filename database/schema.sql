@@ -21,9 +21,19 @@ CREATE TABLE `api_tokens` (
   `token_hash` char(64) NOT NULL,
   `scopes` json NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `expires_at` datetime(6) NOT NULL,
+  `expires_at` datetime(6) DEFAULT NULL,
   `last_used_at` datetime(6) DEFAULT NULL,
   `revoked_at` datetime(6) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `scriptable_widgets` (
+  `id` char(36) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `name` varchar(80) NOT NULL,
+  `config` json NOT NULL,
+  `revision` int NOT NULL DEFAULT '1',
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `disabled_at` datetime(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `assessments` (
   `id` char(36) NOT NULL,
@@ -70,7 +80,8 @@ CREATE TABLE `bars_rating_points` (
   `metric` varchar(20) NOT NULL,
   `observed_date` date NOT NULL,
   `value` decimal(16,6) NOT NULL,
-  `observed_at` datetime(6) NOT NULL
+  `observed_at` datetime(6) NOT NULL,
+  `explanation_json` json DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `buildings` (
   `id` char(36) NOT NULL,
@@ -81,14 +92,6 @@ CREATE TABLE `buildings` (
   `lon` decimal(10,7) DEFAULT NULL,
   `source_url` varchar(500) DEFAULT NULL,
   `location_verified` tinyint(1) NOT NULL DEFAULT '0'
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `calendar_exports` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `provider` varchar(40) NOT NULL,
-  `external_calendar_id` varchar(191) DEFAULT NULL,
-  `event_key` varchar(191) NOT NULL,
-  `last_etag` varchar(191) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `calendar_subscriptions` (
   `id` char(36) NOT NULL,
@@ -119,14 +122,6 @@ CREATE TABLE `class_meetings` (
   `last_synced_at` datetime(6) NOT NULL,
   `revision` int NOT NULL DEFAULT '1'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `consent_events` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `purpose` varchar(60) NOT NULL,
-  `policy_version` varchar(30) NOT NULL,
-  `granted_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `revoked_at` datetime(6) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `content_reports` (
   `id` char(36) NOT NULL,
   `user_id` char(36) NOT NULL,
@@ -134,14 +129,6 @@ CREATE TABLE `content_reports` (
   `target_id` char(36) NOT NULL,
   `reason` varchar(500) NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `dashboard_widgets` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `widget_type` varchar(30) NOT NULL,
-  `position` int NOT NULL,
-  `is_visible` tinyint(1) NOT NULL DEFAULT '1',
-  `options_json` json DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `drive_sync_entries` (
   `id` char(36) NOT NULL,
@@ -174,7 +161,8 @@ CREATE TABLE `drive_sync_events` (
   `direction` varchar(12) NOT NULL,
   `event` varchar(32) NOT NULL,
   `name` varchar(240) DEFAULT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `error_code` varchar(60) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `drive_sync_roots` (
   `id` char(36) NOT NULL,
@@ -185,12 +173,12 @@ CREATE TABLE `drive_sync_roots` (
   `folder_id` varchar(160) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `folder_name` varchar(255) NOT NULL,
   `page_token` text,
-  `auto_sync` tinyint(1) NOT NULL DEFAULT '0',
   `active` tinyint(1) NOT NULL DEFAULT '1',
   `last_success_at` datetime(6) DEFAULT NULL,
   `backup_hash` char(64) DEFAULT NULL,
   `next_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `tree_ready` tinyint(1) NOT NULL DEFAULT 0
+  `tree_ready` tinyint(1) NOT NULL DEFAULT 0,
+  `subjects_seeded` tinyint(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `drive_sync_runs` (
   `id` char(36) NOT NULL,
@@ -212,17 +200,12 @@ CREATE TABLE `drive_sync_versions` (
   `remote_id` varchar(160) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
   `revision_id` varchar(160) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `favorite_subjects` (
-  `user_id` char(36) NOT NULL,
-  `subject_id` char(36) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `google_backup_jobs` (
   `id` char(36) NOT NULL,
   `user_id` char(36) NOT NULL,
   `status` varchar(40) NOT NULL,
   `started_at` datetime(6) DEFAULT NULL,
   `finished_at` datetime(6) DEFAULT NULL,
-  `manifest_version` int NOT NULL DEFAULT '1',
   `remote_file_id` varchar(191) DEFAULT NULL,
   `error_redacted` varchar(240) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -290,13 +273,20 @@ CREATE TABLE `group_rating_profiles` (
   `user_id` char(36) NOT NULL,
   `group_id` char(36) DEFAULT NULL,
   `term_id` char(36) DEFAULT NULL,
-  `visibility` enum('average','grades','hidden') NOT NULL,
-  `generation` char(36) NOT NULL,
   `average_score` decimal(4,2) DEFAULT NULL,
   `subjects_json` json DEFAULT NULL,
   `absence_count` int unsigned DEFAULT NULL,
+  `attendance_json` json DEFAULT NULL,
   `attendance_observed_at` datetime DEFAULT NULL,
   `observed_at` datetime DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `group_rating_reports` (
+  `group_id` char(36) NOT NULL,
+  `term_id` char(36) NOT NULL,
+  `roster` json NOT NULL,
+  `report_at` datetime(6) DEFAULT NULL,
+  `checked_at` datetime(6) NOT NULL,
+  PRIMARY KEY (`group_id`,`term_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `headman_attendance_drafts` (
   `id` char(36) NOT NULL,
@@ -345,14 +335,6 @@ CREATE TABLE `homework_attachments` (
   `homework_id` char(36) NOT NULL,
   `material_id` char(36) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `homework_comments` (
-  `id` char(36) NOT NULL,
-  `homework_id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `body` text NOT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `deleted_at` datetime(6) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `homework_completions` (
   `homework_id` char(36) NOT NULL,
   `user_id` char(36) NOT NULL,
@@ -388,14 +370,6 @@ CREATE TABLE `lesson_teachers` (
   `meeting_id` char(36) NOT NULL,
   `teacher_id` char(36) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `login_links` (
-  `id` char(36) NOT NULL,
-  `email` varchar(191) NOT NULL,
-  `token_hash` char(64) NOT NULL,
-  `expires_at` datetime(6) NOT NULL,
-  `used_at` datetime(6) DEFAULT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `materials` (
   `id` char(36) NOT NULL,
   `owner_user_id` char(36) NOT NULL,
@@ -426,7 +400,7 @@ CREATE TABLE `material_files` (
   `size_bytes` bigint UNSIGNED NOT NULL,
   `checksum_sha256` char(64) NOT NULL,
   `version` int NOT NULL,
-  `scan_status` varchar(24) NOT NULL,
+  `file_status` enum('available','deleted') NOT NULL DEFAULT 'available',
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `material_lessons` (
@@ -443,10 +417,6 @@ CREATE TABLE `mpei_mail_connections` (
   `uid_next` bigint UNSIGNED NOT NULL,
   `last_synced_at` datetime(6) DEFAULT NULL,
   `next_check_at` datetime(6) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `note_materials` (
-  `note_id` char(36) NOT NULL,
-  `material_id` char(36) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `notifications` (
   `id` char(36) NOT NULL,
@@ -471,36 +441,6 @@ CREATE TABLE `oauth_states` (
   `expires_at` datetime(6) NOT NULL,
   `used_at` datetime(6) DEFAULT NULL,
   `session_id` char(36) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `official_attendance_snapshots` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `meeting_id` char(36) NOT NULL,
-  `status` varchar(40) NOT NULL,
-  `source_updated_at` datetime(6) DEFAULT NULL,
-  `observed_at` datetime(6) NOT NULL,
-  `source` varchar(40) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `official_grade_snapshots` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `subject_id` char(36) NOT NULL,
-  `assessment_id` char(36) NOT NULL,
-  `snapshot_time` datetime(6) NOT NULL,
-  `raw_score` decimal(16,6) DEFAULT NULL,
-  `max_score` decimal(16,6) DEFAULT NULL,
-  `source_hash` char(64) NOT NULL,
-  `source` varchar(40) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `personal_notes` (
-  `id` char(36) NOT NULL,
-  `owner_user_id` char(36) NOT NULL,
-  `subject_id` char(36) DEFAULT NULL,
-  `meeting_id` char(36) DEFAULT NULL,
-  `title` varchar(180) NOT NULL,
-  `body` mediumtext NOT NULL,
-  `revision` int NOT NULL DEFAULT '1',
-  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `provider_connections` (
   `id` char(36) NOT NULL,
@@ -529,15 +469,6 @@ CREATE TABLE `push_subscriptions` (
   `last_mail_success_at` datetime(6) DEFAULT NULL,
   `session_id` char(36) DEFAULT NULL,
   `subscribed_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `ranking_snapshots` (
-  `id` char(36) NOT NULL,
-  `user_id` char(36) NOT NULL,
-  `term_id` char(36) NOT NULL,
-  `source` varchar(40) NOT NULL,
-  `value` decimal(16,6) DEFAULT NULL,
-  `criteria` varchar(240) DEFAULT NULL,
-  `observed_at` datetime(6) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `rate_limits` (
   `bucket` char(64) NOT NULL,
@@ -571,12 +502,6 @@ CREATE TABLE `subjects` (
   `short_title` varchar(60) DEFAULT NULL,
   `topics` json DEFAULT NULL,
   `archived_at` datetime(6) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `subject_title_history` (
-  `id` char(36) NOT NULL,
-  `subject_id` char(36) NOT NULL,
-  `title` varchar(180) NOT NULL,
-  `valid_from` datetime(6) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `sync_runs` (
   `id` char(36) NOT NULL,
@@ -616,18 +541,13 @@ CREATE TABLE `universities` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `users` (
   `id` char(36) NOT NULL,
-  `email` varchar(191) DEFAULT NULL,
   `external_subject` varchar(191) DEFAULT NULL,
   `provider` varchar(40) DEFAULT NULL,
   `display_name` varchar(120) NOT NULL,
   `app_role` varchar(20) NOT NULL DEFAULT 'student',
-  `email_verified_at` datetime(6) DEFAULT NULL,
   `university_verified_at` datetime(6) DEFAULT NULL,
-  `official_authorized_until` datetime(6) DEFAULT NULL,
   `status` varchar(20) NOT NULL DEFAULT 'active',
-  `fixture` tinyint(1) NOT NULL DEFAULT '0',
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `last_login_at` datetime(6) DEFAULT NULL
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `user_preferences` (
   `user_id` char(36) NOT NULL,
@@ -637,8 +557,6 @@ CREATE TABLE `user_preferences` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `user_profiles` (
   `user_id` char(36) NOT NULL,
-  `preferred_locale` varchar(8) NOT NULL DEFAULT 'ru',
-  `privacy_ack_at` datetime(6) DEFAULT NULL,
   `avatar_jpeg` mediumblob,
   `avatar_version` char(36) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -655,7 +573,7 @@ CREATE TABLE `user_sessions` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ALTER TABLE `academic_groups`
   ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `university_id` (`university_id`,`canonical_code`,`admission_year`,`academic_year`);
+  ADD UNIQUE KEY `university_id` (`university_id`,`canonical_code`,`academic_year`);
 ALTER TABLE `announcement_materials`
   ADD PRIMARY KEY (`announcement_id`,`material_id`),
   ADD KEY `material_id` (`material_id`);
@@ -663,6 +581,9 @@ ALTER TABLE `api_tokens`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `token_hash` (`token_hash`),
   ADD KEY `user_id` (`user_id`,`revoked_at`);
+ALTER TABLE `scriptable_widgets`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `scriptable_widgets_user_state` (`user_id`,`disabled_at`,`updated_at`);
 ALTER TABLE `assessments`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `subject_id` (`subject_id`,`external_id`);
@@ -683,9 +604,6 @@ ALTER TABLE `bars_rating_points`
 ALTER TABLE `buildings`
   ADD PRIMARY KEY (`id`),
   ADD KEY `university_id` (`university_id`);
-ALTER TABLE `calendar_exports`
-  ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `user_id` (`user_id`,`provider`,`event_key`);
 ALTER TABLE `calendar_subscriptions`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `token_hash` (`token_hash`),
@@ -699,15 +617,9 @@ ALTER TABLE `class_meetings`
   ADD KEY `subject_id` (`subject_id`),
   ADD KEY `room_id` (`room_id`),
   ADD KEY `subgroup_id` (`subgroup_id`);
-ALTER TABLE `consent_events`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `user_id` (`user_id`);
 ALTER TABLE `content_reports`
   ADD PRIMARY KEY (`id`),
   ADD KEY `user_id` (`user_id`);
-ALTER TABLE `dashboard_widgets`
-  ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `user_id` (`user_id`,`widget_type`);
 ALTER TABLE `drive_sync_entries`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `drive_sync_file` (`root_id`,`remote_id`),
@@ -732,9 +644,6 @@ ALTER TABLE `drive_sync_runs`
 ALTER TABLE `drive_sync_versions`
   ADD PRIMARY KEY (`root_id`,`file_id`),
   ADD KEY `file_id` (`file_id`);
-ALTER TABLE `favorite_subjects`
-  ADD PRIMARY KEY (`user_id`,`subject_id`),
-  ADD KEY `subject_id` (`subject_id`);
 ALTER TABLE `google_backup_jobs`
   ADD PRIMARY KEY (`id`),
   ADD KEY `user_id` (`user_id`);
@@ -785,10 +694,6 @@ ALTER TABLE `homework`
 ALTER TABLE `homework_attachments`
   ADD PRIMARY KEY (`homework_id`,`material_id`),
   ADD KEY `material_id` (`material_id`);
-ALTER TABLE `homework_comments`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `user_id` (`user_id`),
-  ADD KEY `homework_id` (`homework_id`,`created_at`);
 ALTER TABLE `homework_completions`
   ADD PRIMARY KEY (`homework_id`,`user_id`),
   ADD KEY `user_id` (`user_id`);
@@ -806,9 +711,6 @@ ALTER TABLE `idempotency_keys`
 ALTER TABLE `lesson_teachers`
   ADD PRIMARY KEY (`meeting_id`,`teacher_id`),
   ADD KEY `teacher_id` (`teacher_id`);
-ALTER TABLE `login_links`
-  ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `token_hash` (`token_hash`);
 ALTER TABLE `materials`
   ADD PRIMARY KEY (`id`),
   ADD KEY `term_id` (`term_id`),
@@ -826,9 +728,6 @@ ALTER TABLE `mpei_mail_connections`
   ADD PRIMARY KEY (`session_id`),
   ADD KEY `mpei_mail_due` (`poll_enabled`,`next_check_at`),
   ADD KEY `mpei_mail_expiry` (`expires_at`);
-ALTER TABLE `note_materials`
-  ADD PRIMARY KEY (`note_id`,`material_id`),
-  ADD KEY `material_id` (`material_id`);
 ALTER TABLE `notifications`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `recipient_user_id` (`recipient_user_id`,`dedupe_key`),
@@ -838,21 +737,6 @@ ALTER TABLE `oauth_states`
   ADD UNIQUE KEY `hashed_nonce` (`hashed_nonce`),
   ADD KEY `user_id` (`user_id`),
   ADD KEY `fk_oauth_browser_session` (`session_id`);
-ALTER TABLE `official_attendance_snapshots`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `meeting_id` (`meeting_id`),
-  ADD KEY `user_id` (`user_id`,`observed_at`);
-ALTER TABLE `official_grade_snapshots`
-  ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `user_id` (`user_id`,`assessment_id`,`source_hash`),
-  ADD KEY `subject_id` (`subject_id`),
-  ADD KEY `assessment_id` (`assessment_id`),
-  ADD KEY `user_id_2` (`user_id`,`subject_id`,`snapshot_time`);
-ALTER TABLE `personal_notes`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `subject_id` (`subject_id`),
-  ADD KEY `meeting_id` (`meeting_id`),
-  ADD KEY `owner_user_id` (`owner_user_id`,`updated_at`);
 ALTER TABLE `provider_connections`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `user_id` (`user_id`,`provider`);
@@ -863,10 +747,6 @@ ALTER TABLE `push_subscriptions`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `endpoint_hash` (`endpoint_hash`),
   ADD KEY `user_id` (`user_id`);
-ALTER TABLE `ranking_snapshots`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `term_id` (`term_id`),
-  ADD KEY `user_id` (`user_id`,`term_id`,`observed_at`);
 ALTER TABLE `rate_limits`
   ADD PRIMARY KEY (`bucket`,`window_start`);
 ALTER TABLE `rooms`
@@ -883,9 +763,6 @@ ALTER TABLE `subjects`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `group_id` (`group_id`,`term_id`,`provider`,`external_id`),
   ADD KEY `term_id` (`term_id`);
-ALTER TABLE `subject_title_history`
-  ADD PRIMARY KEY (`id`),
-  ADD KEY `subject_id` (`subject_id`);
 ALTER TABLE `sync_runs`
   ADD PRIMARY KEY (`id`),
   ADD KEY `user_id` (`user_id`,`started_at`);
@@ -900,7 +777,6 @@ ALTER TABLE `universities`
   ADD UNIQUE KEY `code` (`code`);
 ALTER TABLE `users`
   ADD PRIMARY KEY (`id`),
-  ADD UNIQUE KEY `email` (`email`),
   ADD UNIQUE KEY `provider` (`provider`,`external_subject`);
 ALTER TABLE `user_preferences`
   ADD PRIMARY KEY (`user_id`);
@@ -919,6 +795,8 @@ ALTER TABLE `announcement_materials`
   ADD CONSTRAINT `announcement_materials_ibfk_2` FOREIGN KEY (`material_id`) REFERENCES `materials` (`id`);
 ALTER TABLE `api_tokens`
   ADD CONSTRAINT `api_tokens_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+ALTER TABLE `scriptable_widgets`
+  ADD CONSTRAINT `scriptable_widgets_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `assessments`
   ADD CONSTRAINT `assessments_ibfk_1` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`);
 ALTER TABLE `bars_academic_watch`
@@ -927,8 +805,6 @@ ALTER TABLE `bars_rating_points`
   ADD CONSTRAINT `bars_rating_points_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `buildings`
   ADD CONSTRAINT `buildings_ibfk_1` FOREIGN KEY (`university_id`) REFERENCES `universities` (`id`);
-ALTER TABLE `calendar_exports`
-  ADD CONSTRAINT `calendar_exports_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `calendar_subscriptions`
   ADD CONSTRAINT `calendar_subscriptions_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `calendar_subscriptions_ibfk_2` FOREIGN KEY (`membership_id`) REFERENCES `group_memberships` (`id`);
@@ -938,12 +814,8 @@ ALTER TABLE `class_meetings`
   ADD CONSTRAINT `class_meetings_ibfk_3` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`),
   ADD CONSTRAINT `class_meetings_ibfk_4` FOREIGN KEY (`room_id`) REFERENCES `rooms` (`id`),
   ADD CONSTRAINT `class_meetings_ibfk_5` FOREIGN KEY (`subgroup_id`) REFERENCES `student_subgroups` (`id`);
-ALTER TABLE `consent_events`
-  ADD CONSTRAINT `consent_events_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `content_reports`
   ADD CONSTRAINT `content_reports_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`);
-ALTER TABLE `dashboard_widgets`
-  ADD CONSTRAINT `dashboard_widgets_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `drive_sync_entries`
   ADD CONSTRAINT `drive_sync_entries_ibfk_1` FOREIGN KEY (`root_id`) REFERENCES `drive_sync_roots` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `drive_sync_entries_ibfk_2` FOREIGN KEY (`material_id`) REFERENCES `materials` (`id`) ON DELETE SET NULL,
@@ -961,9 +833,6 @@ ALTER TABLE `drive_sync_runs`
 ALTER TABLE `drive_sync_versions`
   ADD CONSTRAINT `drive_sync_versions_ibfk_1` FOREIGN KEY (`root_id`) REFERENCES `drive_sync_roots` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `drive_sync_versions_ibfk_2` FOREIGN KEY (`file_id`) REFERENCES `material_files` (`id`) ON DELETE CASCADE;
-ALTER TABLE `favorite_subjects`
-  ADD CONSTRAINT `favorite_subjects_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `favorite_subjects_ibfk_2` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`);
 ALTER TABLE `google_backup_jobs`
   ADD CONSTRAINT `google_backup_jobs_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `google_connections`
@@ -986,6 +855,9 @@ ALTER TABLE `group_rating_profiles`
   ADD CONSTRAINT `group_rating_group` FOREIGN KEY (`group_id`) REFERENCES `academic_groups` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `group_rating_semester` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `group_rating_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+ALTER TABLE `group_rating_reports`
+  ADD CONSTRAINT `group_rating_reports_group` FOREIGN KEY (`group_id`) REFERENCES `academic_groups` (`id`) ON DELETE CASCADE,
+  ADD CONSTRAINT `group_rating_reports_term` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`) ON DELETE CASCADE;
 ALTER TABLE `headman_attendance_drafts`
   ADD CONSTRAINT `headman_attendance_drafts_ibfk_1` FOREIGN KEY (`group_id`) REFERENCES `academic_groups` (`id`),
   ADD CONSTRAINT `headman_attendance_drafts_ibfk_2` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`),
@@ -1005,9 +877,6 @@ ALTER TABLE `homework`
 ALTER TABLE `homework_attachments`
   ADD CONSTRAINT `homework_attachments_ibfk_1` FOREIGN KEY (`homework_id`) REFERENCES `homework` (`id`),
   ADD CONSTRAINT `homework_attachments_ibfk_2` FOREIGN KEY (`material_id`) REFERENCES `materials` (`id`);
-ALTER TABLE `homework_comments`
-  ADD CONSTRAINT `homework_comments_ibfk_1` FOREIGN KEY (`homework_id`) REFERENCES `homework` (`id`),
-  ADD CONSTRAINT `homework_comments_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`);
 ALTER TABLE `homework_completions`
   ADD CONSTRAINT `homework_completions_ibfk_1` FOREIGN KEY (`homework_id`) REFERENCES `homework` (`id`),
   ADD CONSTRAINT `homework_completions_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
@@ -1035,34 +904,17 @@ ALTER TABLE `material_lessons`
   ADD CONSTRAINT `material_lessons_ibfk_2` FOREIGN KEY (`meeting_id`) REFERENCES `class_meetings` (`id`);
 ALTER TABLE `mpei_mail_connections`
   ADD CONSTRAINT `mpei_mail_session` FOREIGN KEY (`session_id`) REFERENCES `user_sessions` (`id`) ON DELETE CASCADE;
-ALTER TABLE `note_materials`
-  ADD CONSTRAINT `note_materials_ibfk_1` FOREIGN KEY (`note_id`) REFERENCES `personal_notes` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `note_materials_ibfk_2` FOREIGN KEY (`material_id`) REFERENCES `materials` (`id`);
 ALTER TABLE `notifications`
   ADD CONSTRAINT `notifications_ibfk_1` FOREIGN KEY (`recipient_user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `oauth_states`
   ADD CONSTRAINT `fk_oauth_browser_session` FOREIGN KEY (`session_id`) REFERENCES `user_sessions` (`id`) ON DELETE CASCADE,
   ADD CONSTRAINT `oauth_states_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
-ALTER TABLE `official_attendance_snapshots`
-  ADD CONSTRAINT `official_attendance_snapshots_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `official_attendance_snapshots_ibfk_2` FOREIGN KEY (`meeting_id`) REFERENCES `class_meetings` (`id`);
-ALTER TABLE `official_grade_snapshots`
-  ADD CONSTRAINT `official_grade_snapshots_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `official_grade_snapshots_ibfk_2` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`),
-  ADD CONSTRAINT `official_grade_snapshots_ibfk_3` FOREIGN KEY (`assessment_id`) REFERENCES `assessments` (`id`);
-ALTER TABLE `personal_notes`
-  ADD CONSTRAINT `personal_notes_ibfk_1` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `personal_notes_ibfk_2` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`),
-  ADD CONSTRAINT `personal_notes_ibfk_3` FOREIGN KEY (`meeting_id`) REFERENCES `class_meetings` (`id`);
 ALTER TABLE `provider_connections`
   ADD CONSTRAINT `provider_connections_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `provider_credentials`
   ADD CONSTRAINT `provider_credentials_ibfk_1` FOREIGN KEY (`connection_id`) REFERENCES `provider_connections` (`id`) ON DELETE CASCADE;
 ALTER TABLE `push_subscriptions`
   ADD CONSTRAINT `push_subscriptions_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
-ALTER TABLE `ranking_snapshots`
-  ADD CONSTRAINT `ranking_snapshots_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  ADD CONSTRAINT `ranking_snapshots_ibfk_2` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`);
 ALTER TABLE `rooms`
   ADD CONSTRAINT `rooms_ibfk_1` FOREIGN KEY (`building_id`) REFERENCES `buildings` (`id`);
 ALTER TABLE `student_subgroups`
@@ -1074,8 +926,6 @@ ALTER TABLE `subgroup_memberships`
 ALTER TABLE `subjects`
   ADD CONSTRAINT `subjects_ibfk_1` FOREIGN KEY (`group_id`) REFERENCES `academic_groups` (`id`),
   ADD CONSTRAINT `subjects_ibfk_2` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`);
-ALTER TABLE `subject_title_history`
-  ADD CONSTRAINT `subject_title_history_ibfk_1` FOREIGN KEY (`subject_id`) REFERENCES `subjects` (`id`);
 ALTER TABLE `sync_runs`
   ADD CONSTRAINT `sync_runs_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `teachers`
@@ -1119,7 +969,7 @@ CREATE TABLE `mpei_mail_messages` (
   `move_copy` json DEFAULT NULL,
   PRIMARY KEY (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`uid`),
   KEY `mpei_message_date` (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`received_at`,`uid`),
-  KEY `mpei_body_due` (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`body_checked_at`,`uid`),
+  KEY `mpei_body_expiry` (`body_checked_at`),
   CONSTRAINT `mpei_message_folder` FOREIGN KEY (`user_id`,`mailbox_key`,`folder`)
     REFERENCES `mpei_mail_folders` (`user_id`,`mailbox_key`,`folder`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -1172,5 +1022,89 @@ CREATE TABLE `drive_sync_repairs` (
   FOREIGN KEY (`root_id`) REFERENCES `drive_sync_roots` (`id`) ON DELETE CASCADE,
   FOREIGN KEY (`file_id`) REFERENCES `material_files` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE `drive_sync_events` ADD COLUMN `error_code` varchar(60) DEFAULT NULL;
 COMMIT;
+CREATE TABLE `draw_notebooks` (
+  `user_id` char(36) NOT NULL,
+  `id` char(36) NOT NULL,
+  `stamp` char(36) NOT NULL,
+  `title` varchar(180) NOT NULL,
+  `subject_id` char(36) DEFAULT NULL,
+  `revision` int unsigned NOT NULL,
+  `deleted_at` datetime(6) DEFAULT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `file_key` binary(16) DEFAULT NULL,
+  `file_sha256` binary(32) DEFAULT NULL,
+  `file_bytes` bigint unsigned DEFAULT NULL,
+  PRIMARY KEY (`user_id`,`id`),
+  KEY `draw_notebooks_updated` (`user_id`,`updated_at`),
+  CONSTRAINT `draw_notebook_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_drive_receipts` (
+  `user_id` char(36) NOT NULL,
+  `account_hash` char(64) NOT NULL,
+  `notebook_id` char(36) NOT NULL,
+  `file_id` varchar(160) NOT NULL,
+  `file_version` varchar(24) NOT NULL,
+  `change_stamp` char(36) NOT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`account_hash`,`notebook_id`),
+  KEY `draw_drive_receipts_owner` (`user_id`),
+  CONSTRAINT `draw_drive_receipts_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_drive_item_ids` (
+  `user_id` char(36) NOT NULL,
+  `account_hash` char(64) NOT NULL,
+  `item_hash` char(64) NOT NULL,
+  `file_id` varchar(160) NOT NULL,
+  `confirmed` tinyint(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`account_hash`,`item_hash`),
+  KEY `draw_drive_item_ids_owner` (`user_id`),
+  CONSTRAINT `draw_drive_item_ids_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_drive_jobs` (
+  `id` char(64) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `account_key` varchar(255) NOT NULL,
+  `parameters` json NOT NULL,
+  `result` json DEFAULT NULL,
+  `attempts` int unsigned NOT NULL DEFAULT 0,
+  `next_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `file_key` binary(16) DEFAULT NULL,
+  `file_sha256` binary(32) DEFAULT NULL,
+  `file_bytes` bigint unsigned DEFAULT NULL,
+  `is_pending` tinyint GENERATED ALWAYS AS (result IS NULL) STORED,
+  PRIMARY KEY (`id`),
+  KEY `draw_jobs_due` (`is_pending`,`next_at`,`id`),
+  KEY `draw_jobs_owner` (`user_id`),
+  CONSTRAINT `draw_job_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_catalog` (
+  `user_id` char(36) NOT NULL,
+  `kind` enum('subject','handwriting') NOT NULL,
+  `id` char(36) NOT NULL,
+  `stamp` char(36) NOT NULL,
+  `data` json NOT NULL,
+  PRIMARY KEY (`user_id`,`kind`,`id`),
+  CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_book_deltas` (
+  `user_id` char(36) NOT NULL,
+  `book_id` char(36) NOT NULL,
+  `stamp` char(36) NOT NULL,
+  `previous_stamp` char(36) NOT NULL,
+  `revision` int unsigned NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `file_key` binary(16) DEFAULT NULL,
+  `file_sha256` binary(32) DEFAULT NULL,
+  `file_bytes` bigint unsigned DEFAULT NULL,
+  PRIMARY KEY (`user_id`,`book_id`,`stamp`),
+  UNIQUE KEY `draw_delta_revision` (`user_id`,`book_id`,`revision`),
+  CONSTRAINT `draw_delta_book` FOREIGN KEY (`user_id`,`book_id`) REFERENCES `draw_notebooks` (`user_id`,`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `draw_drive_resumable` (
+  `job_id` char(64) NOT NULL,
+  `session_cipher` varbinary(4096) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`job_id`),
+  CONSTRAINT `draw_resumable_job` FOREIGN KEY (`job_id`) REFERENCES `draw_drive_jobs` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

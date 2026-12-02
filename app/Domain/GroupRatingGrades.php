@@ -1,1 +1,66 @@
-<?php declare(strict_types=1);namespace StudPulse\Domain;use StudPulse\Bars\ProviderResult;final class GroupRatingGrades{public static function summarize(ProviderResult$result):array{$subjects=[];foreach($result->details['subjects']??[]as$subject){$title=trim($subject['title']??'');if($title==='')continue;$subjects[$subject['id']??$title]=self::subject($title,$subject);}$retakes=0;$seen=[];foreach($result->items as$item){$kind=$item['kind']??'';$title=trim($item['subject_title']??'');if($title===''||!in_array($kind,['current','exam','final','assessment','control_week'],true))continue;$course=$item['course_id']??$item['subject_id']??$title;$subjects[$course]??=self::subject($title,[]);$raw=(string)($item['source_score']??$item['display_score']??$item['raw_score']??'');[$current,$previous]=self::marks($raw);if($current===null)continue;if(in_array($kind,['current','exam','final'],true)){$subjects[$course][$kind]=$kind==='current'?self::current($current):$current;continue;}$name=trim($item['assessment_title']??'');if($name==='')continue;$key=$item['assessment_id']??implode('|',[$course,$kind,$name,$item['week']??'']);if(isset($seen[$key]))continue;$seen[$key]=true;$subjects[$course]['assessments'][]=['title'=>mb_substr($name,0,200),'mark'=>$current];if($kind!=='assessment')continue;if(is_numeric($previous)&&is_numeric($current)&&(float)$previous<3&&(float)$current>=3)$retakes++;}$averaged=[];foreach($subjects as$subject){if($subject['current']!==null)$averaged[]=$subject['current'];}$subjects=array_values(array_filter($subjects,static fn(array$subject):bool=>$subject['current']!==null||$subject['final']!==null||$subject['exam']!==null||$subject['assessments']!==[]));$count=count($averaged);$average=$count?round(array_sum($averaged)/$count,2):null;$progress=self::studyProgress($subjects);$achievements=self::achievements($average,progress:$progress);if($retakes>0)$achievements[]='retake';if($retakes>=3)$achievements[]='threeRetakes';return['average'=>$average,'count'=>$count,'subjects'=>$subjects,'achievements'=>$achievements,'progress'=>[...$progress,'retake'=>$retakes]];}public static function studyProgress(array$subjects):array{$progress=['fives'=>0,'subjects'=>0,'credits'=>0,'closed'=>0,'twos'=>0];foreach($subjects as$subject){if(isset($subject['current']))$progress['subjects']++;$result=$subject['final']??$subject['exam']??null;if($result==='Зачёт')$progress['credits']++;if((string)$result==='5')$progress['fives']++;if((string)$result==='2')$progress['twos']++;if($result==='Зачёт'||in_array((string)$result,['3','4','5'],true))$progress['closed']++;foreach($subject['assessments']??[]as$item){if((string)($item['mark']??'')==='5')$progress['fives']++;if((string)($item['mark']??'')==='2')$progress['twos']++;}}return$progress;}public static function achievements(?float$average,?int$position=null,int$participants=0,array$progress=[]):array{$badges=[];if($position===1&&$participants>1)$badges[]='leader';if($position!==null&&$position<=3&&$participants>=3)$badges[]='podium';if($average!==null&&$average>=4.5)$badges[]='excellent';if($average!==null&&$average>=4.0)$badges[]='steady';if($average!==null&&$average>=4.75)$badges[]='honors';foreach(['fives'=>['fives',3],'tenFives'=>['fives',10],'subjects'=>['subjects',5],'credits'=>['credits',2],'firstClosed'=>['closed',1],'fiveClosed'=>['closed',5]]as$badge=>[$key,$threshold]){if(($progress[$key]??0)>=$threshold)$badges[]=$badge;}return$badges;}private static function subject(string$title,array$subject):array{return['title'=>mb_substr($title,0,200),'current'=>self::current(self::marks((string)($subject['current_score']??''))[0]),'exam'=>self::marks((string)($subject['exam_score']??''))[0],'final'=>self::marks((string)($subject['final_score']??''))[0],'assessments'=>[],];}private static function current(?string$mark):?float{return is_numeric($mark)&&(float)$mark>=0&&(float)$mark<=5?(float)$mark:null;}private static function marks(string$source):array{$parts=preg_split('/\s*пересдан[ао]?\s*:\s*/iu',trim($source),2);return[self::mark($parts[0]??''),self::mark($parts[1]??'')];}private static function mark(string$value):?string{if(preg_match('/^(\d{1,4}(?:[.,]\d{1,8})?)(?:\s*\(?\d{2}\.\d{2}\.\d{2,4}\)?)?$/D',trim($value),$match)){$score=str_replace(',','.',$match[1]);return str_contains($score,'.')?rtrim(rtrim($score,'0'),'.'):$score;}$value=str_replace('ё','е',mb_strtolower(trim(preg_replace('/\s+/u',' ',$value))));return match($value){'зачет','зачтено'=>'Зачёт','не зачет','незачет','не зачтено'=>'Незачёт',default=>null,};}}
+<?php declare(strict_types=1);namespace StudPulse\Domain;use StudPulse\Bars\ProviderResult;final class GroupRatingGrades{public static function summarize(ProviderResult$result):array
+{
+    $subjects=[];
+    foreach($result->details['subjects']??[]as$subject){$title=trim($subject['title']??'');if($title!=='')$subjects[$subject['id']??$title]=self::subject($title,$subject);}
+    $seen=[];
+    foreach($result->items as$item){
+        $kind=$item['kind']??'';$title=trim($item['subject_title']??'');
+        if($title===''||!in_array($kind,['current','exam','final','assessment','control_week'],true))continue;
+        $course=$item['course_id']??$item['subject_id']??$title;$subjects[$course]??=self::subject($title,[]);
+        [$current]=self::marks((string)($item['source_score']??$item['display_score']??$item['raw_score']??''));if($current===null)continue;
+        if(in_array($kind,['current','exam','final'],true)){$subjects[$course][$kind]=$kind==='current'?self::current($current):$current;continue;}
+        $name=trim($item['assessment_title']??'');$key=$item['assessment_id']??implode('|',[$course,$kind,$name,$item['week']??'']);
+        if($name===''||isset($seen[$key]))continue;$seen[$key]=true;$subjects[$course]['assessments'][]=['title'=>mb_substr($name,0,200),'mark'=>$current];
+    }
+    $averaged=array_filter(array_column($subjects,'current'),static fn($mark):bool=>$mark!==null);
+    $subjects=array_values(array_filter($subjects,static fn(array$subject):bool=>isset($subject['current'])||isset($subject['final'])||isset($subject['exam'])||$subject['assessments']!==[]));
+    $count=count($averaged);$average=$count?round(array_sum($averaged)/$count,2):null;
+    return['average'=>$average,'count'=>$count,'subjects'=>$subjects];
+}
+
+public static function subjectPlaces(array $subjects, array $cohort): array
+{
+    $score = static function (mixed $value): ?float {
+        if (!is_string($value) && !is_int($value) && !is_float($value)) return null;
+        return self::current(str_replace(',','.',(string)$value));
+    };
+    $key = static function (array $subject): ?string {
+        $id = $subject['subjectId'] ?? null;
+        if (is_string($id)) return 'id:'.$id;
+        return isset($subject['comparisonKey']) ? 'title:'.$subject['comparisonKey'] : null;
+    };
+    $ownKeys = [];
+    foreach ($subjects as $subject) {
+        $id = $key($subject);
+        if ($id !== null) $ownKeys[$id] = ($ownKeys[$id] ?? 0) + 1;
+    }
+    $histogram = [];
+    foreach ($cohort as $list) {
+        $unique = [];
+        foreach ($list as $subject) {
+            $id = $key($subject);
+            if ($id === null) continue;
+            $unique[$id] = array_key_exists($id, $unique) ? null : $score($subject['current'] ?? null);
+        }
+        foreach ($unique as $id => $value) if ($value !== null) $histogram[$id][] = $value;
+    }
+    foreach ($subjects as &$subject) {
+        $id = $key($subject);
+        $value = $score($subject['current'] ?? null);
+        $scores = is_string($id) ? ($histogram[$id] ?? []) : [];
+        $subject['place'] = count($scores) < 2 || $value === null || ($ownKeys[$id] ?? 0) !== 1 ? null : 1 + count(array_filter($scores, static fn (float $candidate): bool => $candidate > $value));
+        unset($subject['subjectId'], $subject['rankKey'], $subject['reportSubject'], $subject['comparisonKey']);
+    }
+    unset($subject);
+    return $subjects;
+}
+public static function reportAverage(array $subjects): ?float
+{
+    $scores = [];
+    foreach ($subjects as $subject) {
+        $score = $subject['current'] ?? null;
+        if (is_numeric($score) && ($current = self::current((string)$score)) !== null) $scores[] = $current;
+    }
+    return $scores ? round(array_sum($scores) / count($scores), 2) : null;
+}
+private static function current(?string$mark):?float{return is_numeric($mark)&&(float)$mark>=0&&(float)$mark<=5?(float)$mark:null;}public static function marks(string$source):array{$parts=preg_split('/\s*пересдан[ао]?\s*:\s*/iu',trim($source),2);return[self::mark($parts[0]??''),self::mark($parts[1]??'')];}private static function mark(string$value):?string{if(preg_match('/^(\d{1,4}(?:[.,]\d{1,8})?)(?:\s*\(?\d{2}\.\d{2}\.\d{2,4}\)?)?$/D',trim($value),$match)){$score=str_replace(',','.',$match[1]);return str_contains($score,'.')?rtrim(rtrim($score,'0'),'.'):$score;}$value=str_replace('ё','е',mb_strtolower(trim(preg_replace('/\s+/u',' ',$value))));return match($value){'зачет','зачтено'=>'Зачёт','не зачет','незачет','не зачтено'=>'Незачёт',default=>null,};}}

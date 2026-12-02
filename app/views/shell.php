@@ -3,21 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-title" content="StudPulse">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#181818">
   <meta name="description" content="StudPulse — учебное пространство студента: расписание, домашние задания и материалы.">
   <title>StudPulse</title>
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/icon.svg?v=2">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=39">
+  <link rel="stylesheet" href="/assets/css/app.css?v=114">
   <?php if(($path??'')==='/login'):?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=49">
-  <link rel="modulepreload" href="/assets/js/api.js?v=37">
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=110">
+  <link rel="modulepreload" href="/assets/js/api.js?v=111">
   <link rel="modulepreload" href="/runtime-config.js">
   <?php else:?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=52">
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=113">
   <?php endif;?>
-  <script type="module" src="/assets/js/app.js?v=91"></script>
+  <script type="module" src="/assets/js/app.js?v=114"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

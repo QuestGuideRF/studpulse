@@ -2,6 +2,11 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+if [[ ! -f .env ]]; then
+    echo "Создайте и заполните .env по инструкции в README.md, затем повторите настройку." >&2
+    exit 1
+fi
+
 for command in flock timeout; do
     if ! command -v -- "$command" >/dev/null 2>&1; then
         printf 'Не найдена команда %s. Проверьте PHP_CLI_PATH, util-linux (flock) и GNU coreutils (timeout) на хостинге.\n' "$command" >&2
@@ -25,14 +30,9 @@ elif command -v composer >/dev/null 2>&1; then
 else
     echo "Рабочие зависимости StudPulse входят в PHP. Composer можно указать через COMPOSER_PHAR."
 fi
-mkdir -p -- storage/{files,logs,mail,notifications}
-if [[ ! -f .env ]]; then
-    "${worker_php[@]}" bin/setup.php
-    echo "Заполните .env параметрами хостинга (MySQL, HTTPS и почта), затем повторите настройку."
-    exit 1
-fi
+storage_path=$("${worker_php[@]}" bin/preflight.php --storage-path)
+mkdir -p -- "$storage_path"/{files,logs,mail,notifications}
 echo "Проверяю конфигурацию, MySQL и закрытое хранилище…"
-"${worker_php[@]}" bin/migrate.php
 mail_paths=$("${worker_php[@]}" bin/preflight.php --mail-install-paths)
 mail_failed=0
 if [[ -n "$mail_paths" ]]; then

@@ -1,48 +1,151 @@
-<?php declare(strict_types=1);namespace StudPulse\Domain;use StudPulse\Bars\ProviderResult;use StudPulse\Database\DB;use StudPulse\Http\ApiError;final class GroupRating{private const MEMBER_JOINS="JOIN academic_groups g ON g.id=m.group_id AND g.archived_at IS NULL
+<?php declare(strict_types=1);namespace StudPulse\Domain;use DateTimeImmutable;use DateTimeZone;use PDOException;use StudPulse\Bars\{BarsStatistics,ProviderResult};use StudPulse\Database\DB;final class GroupRating{private const MEMBER_JOINS="JOIN academic_groups g ON g.id=m.group_id AND g.archived_at IS NULL
         JOIN universities v ON v.id=g.university_id AND v.code='mpei'
         JOIN terms t ON t.id=m.term_id AND t.university_id=g.university_id AND t.archived_at IS NULL
             AND REPLACE(t.academic_year,'/','-')=REPLACE(g.academic_year,'/','-')
-            AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at";private const MEMBER_DATES='m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6) AND m.verified_at<=UTC_TIMESTAMP(6)';private const VISIBILITY="COALESCE(p.preferences->>'$.ratingVisibility', IF(r.visibility='hidden','hidden','grades'))";public static function scope(string$user):?array{$rows=DB::all("SELECT DISTINCT m.group_id,m.term_id,g.canonical_code,t.academic_year,t.season
+            AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at";private const MEMBER_DATES='m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6) AND m.verified_at<=UTC_TIMESTAMP(6)';public static function scope(string$user):?array{$rows=DB::all("SELECT DISTINCT m.group_id,m.term_id,g.canonical_code,t.academic_year,t.season,t.begins_at,t.ends_at
             FROM group_memberships m ".self::MEMBER_JOINS."
             JOIN users u ON u.id=m.user_id AND u.status='active' AND u.provider='bars'
-                AND u.fixture=0 AND u.university_verified_at IS NOT NULL
-            WHERE m.user_id=? AND ".self::MEMBER_DATES.' LIMIT 2',[$user]);return count($rows)===1?$rows[0]:null;}public static function visibility(string$user):string{return DB::one('SELECT '.self::VISIBILITY.' AS visibility FROM users u
-            LEFT JOIN user_preferences p ON p.user_id=u.id
-            LEFT JOIN group_rating_profiles r ON r.user_id=u.id WHERE u.id=?',[$user])['visibility']??'hidden';}public static function setVisibility(string$user,string$visibility):void{DB::transaction(function()use($user,$visibility):void{DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);if($visibility!=='hidden'&&!self::scope($user)){throw new ApiError(403,'GROUP_RATING_MEMBERSHIP','Для публикации нужна подтверждённая учебная группа.');}DB::run("INSERT INTO user_preferences(user_id,preferences,revision)
-                VALUES(?,JSON_OBJECT('ratingVisibility',?),0) AS incoming
-                ON DUPLICATE KEY UPDATE preferences=JSON_MERGE_PATCH(user_preferences.preferences,incoming.preferences)",[$user,$visibility]);if($visibility==='hidden'){self::erase($user);}elseif($visibility==='average'){DB::run('UPDATE group_rating_profiles SET subjects_json=NULL,absence_count=NULL,attendance_observed_at=NULL WHERE user_id=?',[$user]);}});}public static function erase(string$user):void{try{DB::run('DELETE FROM group_rating_profiles WHERE user_id=?',[$user]);}catch(\PDOException$error){if((int)($error->errorInfo[1]??0)!==1146)throw$error;}}public static function board(array$scope):array{return self::ranked($scope);}public static function card(array$scope,string$user):?array{return self::ranked($scope,$user)[0]??null;}public static function mayView(string$viewer,string$user):bool{$own=self::scope($viewer);$other=self::scope($user);return$own!==null&&$other!==null&&$own['group_id']===$other['group_id']&&$own['term_id']===$other['term_id']&&self::visibility($user)!=='hidden';}private static function ranked(array$scope,?string$target=null):array{$params=[$scope['group_id'],$scope['term_id']];$rows=DB::all("WITH candidates AS (
-                SELECT DISTINCT m.user_id,m.group_id,m.term_id,u.display_name
-                FROM group_memberships m
-                JOIN users u ON u.id=m.user_id AND u.status='active' AND u.provider='bars'
-                    AND u.fixture=0 AND u.university_verified_at IS NOT NULL
-                WHERE m.group_id=? AND m.term_id=? AND ".self::MEMBER_DATES."
-            ), verified AS (
-                SELECT m.user_id FROM group_memberships m JOIN candidates c ON c.user_id=m.user_id ".self::MEMBER_JOINS.' WHERE '.self::MEMBER_DATES."
-                GROUP BY m.user_id
-                HAVING COUNT(DISTINCT m.group_id,m.term_id)=1 AND MAX(m.group_id=c.group_id AND m.term_id=c.term_id)=1
-            ), visible AS (
-                SELECT c.*,
-                    ".self::VISIBILITY." AS visibility,
-                    CASE WHEN r.group_id=c.group_id AND r.term_id=c.term_id THEN r.average_score END AS average_score,
-                    CASE WHEN r.group_id=c.group_id AND r.term_id=c.term_id THEN r.observed_at END AS observed_at,
-                    CASE WHEN r.group_id=c.group_id AND r.term_id=c.term_id AND ".self::VISIBILITY."='grades' THEN r.subjects_json END AS subjects_json,
-                    CASE WHEN r.group_id=c.group_id AND r.term_id=c.term_id AND ".self::VISIBILITY."='grades'
-                        THEN r.absence_count END AS absences
-                FROM candidates c JOIN verified v ON v.user_id=c.user_id
-                LEFT JOIN group_rating_profiles r ON r.user_id=c.user_id
-                LEFT JOIN user_preferences p ON p.user_id=c.user_id
-                WHERE ".self::VISIBILITY."<>'hidden'
-            ), ranked AS (
-                SELECT visible.*,RANK() OVER (ORDER BY average_score DESC) AS place,COUNT(average_score) OVER () AS scored,
-                    MAX(absences) OVER () AS max_absences,COUNT(absences) OVER () AS with_attendance
-                FROM visible
-            )
-            SELECT * FROM ranked ORDER BY average_score DESC,display_name,user_id",$params);$twos=[];foreach($rows as&$row){$row['subjects']=$row['subjects_json']===null?null:json_decode($row['subjects_json'],true,32,JSON_THROW_ON_ERROR);$row['progress']=$row['subjects']===null?[]:GroupRatingGrades::studyProgress($row['subjects']);if($row['subjects']!==null)$twos[$row['user_id']]=$row['progress']['twos'];}unset($row);$maxTwos=count($twos)>=2?max($twos):0;if($target!==null)$rows=array_filter($rows,static fn(array$row):bool=>$row['user_id']===$target);return array_values(array_map(static function(array$row)use($target,$maxTwos):array{$average=$row['average_score']===null?null:(float)$row['average_score'];$position=$average===null?null:(int)$row['place'];$badges=GroupRatingGrades::achievements($average,$position,(int)$row['scored'],$row['progress']);if($maxTwos>0&&($row['progress']['twos']??null)===$maxTwos)$badges[]='twos';if($row['with_attendance']>=2&&$row['absences']>0&&(int)$row['absences']===(int)$row['max_absences'])$badges[]='mostAbsences';if($row['absences']!==null&&(int)$row['absences']===0)$badges[]='perfectAttendance';$profile=['id'=>$row['user_id'],'name'=>$row['display_name'],'visibility'=>$row['visibility'],'average'=>$average,'position'=>$position,'observedAt'=>$row['observed_at']===null?null:gmdate('c',strtotime($row['observed_at'].' UTC')),'achievements'=>$badges,];if($target!==null&&$row['visibility']==='grades')$profile['subjects']=$row['subjects']??[];return$profile;},$rows));}public static function matchesTerm(array$scope,?string$label):bool{if(!preg_match('~\b(\d{4})\s*[/–-]\s*(\d{4})\s*,?\s*(осенний|весенний|осень|весна)\b~iu',$label??'',$parts))return false;$season=str_starts_with(mb_strtolower($parts[3]),'ос')?'autumn':'spring';$scopeSeason=$scope['season']==='fall'?'autumn':$scope['season'];return str_replace('/','-',$scope['academic_year'])==="$parts[1]-$parts[2]"&&$scopeSeason===$season;}public static function attendanceProgress(string$user,array$scope,ProviderResult$result):?int{$attendance=$result->details['attendance']??[];if($result->fixture||!$result->observedAt||!empty($result->details['stale'])||empty($attendance['summaryAvailable']))return null;$count=(int)$attendance['total'];$bounds=DB::one('SELECT begins_at,ends_at FROM terms WHERE id=?',[$scope['term_id']]);if(!$bounds)return null;$observed=new \DateTimeImmutable($result->observedAt);$day=$observed->setTimezone(new \DateTimeZone('Europe/Moscow'))->format('Y-m-d');if($day<$bounds['begins_at']||$day>$bounds['ends_at'])return null;$dates=array_column($attendance['absences'],'date');if($dates&&(min($dates)<$bounds['begins_at']||max($dates)>$bounds['ends_at']))return null;if($count===0&&($dates||(empty($attendance['summaryFromTotals'])&&empty($attendance['detailsAvailable']))))return null;if($count>0&&count($dates)!==$count)return null;DB::transaction(function()use($user,$scope,$count,$observed):void{DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);if(self::visibility($user)!=='grades')return;$at=$observed->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');DB::run('UPDATE group_rating_profiles SET absence_count=?,attendance_observed_at=?
-                WHERE user_id=? AND group_id=? AND term_id=? AND (attendance_observed_at IS NULL OR attendance_observed_at<=?)',[$count,$at,$user,$scope['group_id'],$scope['term_id'],$at]);});return$count;}public static function capture(string$user,ProviderResult$result):void{if($result->fixture||!$result->observedAt||!empty($result->details['stale'])||empty($result->details['semester']))return;try{$data=GroupRatingGrades::summarize($result);$observed=gmdate('Y-m-d H:i:s',strtotime($result->observedAt));DB::transaction(function()use($user,$result,$data,$observed):void{DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);$visibility=self::visibility($user);if($visibility==='hidden')return;$scope=self::scope($user);if(!$scope||!self::matchesTerm($scope,$result->details['semester']))return;$previous=DB::one('SELECT group_id,term_id,observed_at FROM group_rating_profiles WHERE user_id=? FOR UPDATE',[$user]);if($previous&&$previous['group_id']===$scope['group_id']&&$previous['term_id']===$scope['term_id']&&$previous['observed_at']!==null&&$previous['observed_at']>$observed)return;$subjects=$visibility==='grades'?json_encode($data['subjects'],JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE):null;DB::run('INSERT INTO group_rating_profiles(user_id,group_id,term_id,visibility,generation,average_score,subjects_json,observed_at)
-                    VALUES(?,?,?,?,?,?,CAST(CONVERT(? USING utf8mb4) AS JSON),?) AS incoming
-                    ON DUPLICATE KEY UPDATE absence_count=IF(group_rating_profiles.group_id=incoming.group_id
-                        AND group_rating_profiles.term_id=incoming.term_id,absence_count,NULL),
-                        attendance_observed_at=IF(group_rating_profiles.group_id=incoming.group_id
-                        AND group_rating_profiles.term_id=incoming.term_id,attendance_observed_at,NULL),
-                        group_id=incoming.group_id,term_id=incoming.term_id,visibility=incoming.visibility,
-                        average_score=incoming.average_score,subjects_json=incoming.subjects_json,observed_at=incoming.observed_at',[$user,$scope['group_id'],$scope['term_id'],$visibility,DB::id(),$data['average'],$subjects,$observed]);});}catch(\PDOException$error){if((int)($error->errorInfo[1]??0)!==1146){error_log('StudPulse group rating snapshot: '.(int)($error->errorInfo[1]??0));}}}}
+                AND u.university_verified_at IS NOT NULL
+            WHERE m.user_id=? AND ".self::MEMBER_DATES.' LIMIT 2',[$user]);return count($rows)===1?$rows[0]:null;}public static function reportCandidates(int $retrySeconds, int $freshSeconds): array
+    {
+        return DB::all("SELECT u.id,u.external_subject,u.provider,u.display_name,m.group_id,m.term_id,g.canonical_code
+            FROM group_memberships m ".self::MEMBER_JOINS."
+            JOIN users u ON u.id=m.user_id AND u.status='active' AND u.provider='bars' AND u.university_verified_at IS NOT NULL
+            JOIN provider_connections c ON c.user_id=u.id AND c.provider='bars' AND c.connection_status='connected'
+            JOIN provider_credentials s ON s.connection_id=c.id AND s.expires_at>UTC_TIMESTAMP(6)
+            LEFT JOIN group_rating_reports r ON r.group_id=m.group_id AND r.term_id=m.term_id
+            WHERE ".self::MEMBER_DATES."
+              AND (r.checked_at IS NULL OR r.checked_at<=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)))
+              AND (r.report_at IS NULL OR r.report_at<=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)))
+            ORDER BY r.checked_at,g.id,t.id,(m.role IN ('headman','deputy')) DESC,
+                CRC32(CONCAT(m.user_id,COALESCE(r.checked_at,'')))
+            LIMIT 40", [-$retrySeconds,-$freshSeconds]);
+    }
+
+    public static function erase(string$user):void{DB::run('DELETE FROM group_rating_profiles WHERE user_id=?',[$user]);}public static function board(array$scope,?array$report=null):array{return self::ranked($scope,null,$report);}public static function card(array$scope,string$user,?array$report=null,?array$ownSubjects=null):?array{return self::ranked($scope,$user,$report,$ownSubjects)[0]??null;}public static function mayView(string$viewer,string$user):bool{$own=self::scope($viewer);$other=self::scope($user);return$own!==null&&$other!==null&&$own['group_id']===$other['group_id']&&$own['term_id']===$other['term_id'];}public static function ownSubjectPlaces(array $scope,string $user,array $subjects,?array $report):array{return self::ranked($scope,$user,$report,$subjects)[0]['subjects']??GroupRatingGrades::subjectPlaces($subjects,[]);}private static function ranked(array$scope,?string$target,?array$report,?array$ownSubjects=null):array
+{
+    $rows=DB::all("WITH candidates AS (
+            SELECT DISTINCT m.user_id,m.group_id,m.term_id,u.display_name,u.external_subject
+            FROM group_memberships m
+            JOIN users u ON u.id=m.user_id AND u.status='active' AND u.provider='bars'
+                AND u.university_verified_at IS NOT NULL
+            WHERE m.group_id=? AND m.term_id=? AND ".self::MEMBER_DATES."
+        ), verified AS (
+            SELECT m.user_id FROM group_memberships m JOIN candidates c ON c.user_id=m.user_id ".self::MEMBER_JOINS."
+            WHERE ".self::MEMBER_DATES."
+            GROUP BY m.user_id
+            HAVING COUNT(DISTINCT m.group_id,m.term_id)=1 AND MAX(m.group_id=c.group_id AND m.term_id=c.term_id)=1
+        )
+        SELECT c.*,r.average_score,r.observed_at,r.subjects_json,r.absence_count AS absences,
+            r.attendance_json,r.attendance_observed_at
+        FROM candidates c JOIN verified v ON v.user_id=c.user_id
+        LEFT JOIN group_rating_profiles r ON r.user_id=c.user_id AND r.group_id=c.group_id AND r.term_id=c.term_id",
+        [$scope['group_id'],$scope['term_id']]);
+
+    if($report!==null)$rows=GroupRatingReport::merge($rows,$scope,$report);
+    usort($rows,static fn(array$left,array$right):int=>(($right['average_score']!==null)<=>($left['average_score']!==null))
+        ?:((float)$right['average_score']<=>(float)$left['average_score'])
+        ?:strnatcmp(mb_strtolower($left['display_name']),mb_strtolower($right['display_name']))
+        ?:strcmp($left['user_id'],$right['user_id']));
+
+    $subjectIds=$target!==null?GroupRatingReport::subjectIds($scope):[];
+    $cohort=[];
+    foreach($rows as&$row){
+        $row['subjects']=self::decode($row['subjects_json']??null);
+        $row['attendance']=self::decode($row['attendance_json']??null);
+        if($target!==null){
+            $row['subjects']=GroupRatingReport::bindSubjectIds($row['subjects'],$subjectIds);
+            $rankSubjects=isset($row['rank_subjects'])?GroupRatingReport::bindSubjectIds($row['rank_subjects'],$subjectIds):$row['subjects'];
+            $cohort[$row['user_id']]=$rankSubjects;
+        }
+    }
+    unset($row);
+
+    $items=[];$scored=0;$position=null;$previous=null;
+    foreach($rows as$row){
+        $score=$row['average_score']===null?null:(float)$row['average_score'];
+        if($score!==null){
+            if($previous===null||$score!==$previous)$position=$scored+1;
+            $previous=$score;$scored++;
+        }
+        if($target!==null&&$row['user_id']!==$target)continue;
+        $profile=[
+            'id'=>$row['user_id'],'name'=>$row['display_name'],'average'=>$score,
+            'position'=>$score===null?null:$position,
+            'observedAt'=>empty($row['observed_at'])?null:gmdate('c',strtotime($row['observed_at'].' UTC'))
+        ];
+        if($target!==null){
+            $subjects=$ownSubjects!==null?GroupRatingReport::bindSubjectIds($ownSubjects,$subjectIds):$row['subjects'];
+            $profile['subjects']=GroupRatingGrades::subjectPlaces($subjects,[$target=>$subjects]+$cohort);
+            $count=isset($row['absences'])?(int)$row['absences']:null;
+            $profile['attendance']=$row['attendance']?:($count===null?null:['total'=>$count,'subjects'=>[]]);
+        }
+        $items[]=$profile;
+    }
+    return$items;
+}
+
+public static function matchesTerm(array $scope, ?string $label): bool
+{
+    $season = match ($scope['season']) {
+        'autumn', 'fall' => 'осень',
+        'spring' => 'весна',
+        default => null,
+    };
+    return $season !== null && BarsStatistics::semesterKey($label ?? '') === str_replace('-', '/', $scope['academic_year']).', '.$season;
+}
+public static function ownProgress(string$user,array$scope,?array$report=null):array
+{
+    $row=DB::one('SELECT r.absence_count,r.attendance_json,r.attendance_observed_at,u.external_subject
+        FROM users u LEFT JOIN group_rating_profiles r ON r.user_id=u.id AND r.group_id=? AND r.term_id=?
+        WHERE u.id=?',[$scope['group_id'],$scope['term_id'],$user]);
+    $attendance=self::decode($row['attendance_json']??null);
+    if($report&&isset($row['external_subject']))foreach(GroupRatingReport::entries($report)as$entry){
+        if(($key=GroupRatingReport::externalKey($entry['externalId']??null))!==null&&$key===GroupRatingReport::externalKey($row['external_subject'])){
+            $attendance=GroupRatingReport::preferredAttendance($entry,$row['attendance_observed_at']??null)??$attendance;break;
+        }
+    }
+    return['absenceCount'=>isset($attendance['total'])?(int)$attendance['total']:(isset($row['absence_count'])?(int)$row['absence_count']:null),
+        'excusedAbsences'=>$attendance['excused']??null,'excusedAbsenceUnit'=>$attendance['unit']??null];
+}
+
+public static function captureAttendance(string$user,ProviderResult$result):void
+{
+    $attendance=$result->details['attendance']??[];
+    if(!$result->observedAt||!empty($result->details['stale'])||empty($attendance['summaryAvailable']))return;
+    $total=(int)$attendance['total'];$dates=array_column($attendance['absences']??[],'date');
+    if(empty($attendance['summaryFromTotals'])&&(empty($attendance['detailsAvailable'])||count($dates)!==$total))return;
+    $observed=new DateTimeImmutable($result->observedAt);$day=$observed->setTimezone(new DateTimeZone('Europe/Moscow'))->format('Y-m-d');$at=$observed->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    try{DB::transaction(static function()use($user,$attendance,$dates,$day,$at,$total):void{
+        DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);$scope=self::scope($user);
+        if(!$scope||$day<$scope['begins_at']||$day>$scope['ends_at']||($dates&&(min($dates)<$scope['begins_at']||max($dates)>$scope['ends_at'])))return;
+        $row=self::profileForWrite($user,$scope);if(isset($row['attendance_observed_at'])&&$row['attendance_observed_at']>$at)return;
+        $summary=self::encode(array_intersect_key($attendance,array_flip(['total','excused','unclassified','unit','subjects'])));
+        DB::run('UPDATE group_rating_profiles SET absence_count=?,attendance_json=?,attendance_observed_at=? WHERE user_id=?',[$total,$summary,$at,$user]);
+    });}catch(PDOException$error){error_log('StudPulse group attendance snapshot: '.(int)($error->errorInfo[1]??0));}
+}
+
+public static function capture(string$user,ProviderResult$result):void
+{
+    if(!$result->observedAt||!empty($result->details['stale'])||empty($result->details['semester']))return;
+    $data=GroupRatingGrades::summarize($result);$observed=gmdate('Y-m-d H:i:s',strtotime($result->observedAt));
+    try{DB::transaction(static function()use($user,$result,$data,$observed):void{
+        DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);$scope=self::scope($user);
+        if(!$scope||!self::matchesTerm($scope,$result->details['semester']))return;
+        $row=self::profileForWrite($user,$scope);if(isset($row['observed_at'])&&$row['observed_at']>$observed)return;
+        DB::run('UPDATE group_rating_profiles SET average_score=?,subjects_json=?,observed_at=? WHERE user_id=?',[$data['average'],self::encode($data['subjects']),$observed,$user]);
+    });}catch(PDOException$error){error_log('StudPulse group rating snapshot: '.(int)($error->errorInfo[1]??0));}
+}
+
+private static function profileForWrite(string$user,array$scope):array
+{
+    $row=DB::one('SELECT group_id,term_id,observed_at,attendance_observed_at FROM group_rating_profiles WHERE user_id=? FOR UPDATE',[$user]);
+    if($row&&$row['group_id']===$scope['group_id']&&$row['term_id']===$scope['term_id'])return$row;
+    DB::run('INSERT INTO group_rating_profiles(user_id,group_id,term_id) VALUES(?,?,?) AS incoming
+        ON DUPLICATE KEY UPDATE group_id=incoming.group_id,term_id=incoming.term_id,
+        average_score=NULL,subjects_json=NULL,observed_at=NULL,absence_count=NULL,attendance_json=NULL,attendance_observed_at=NULL',
+        [$user,$scope['group_id'],$scope['term_id']]);
+    return[];
+}
+
+private static function decode(?string$value):array{return$value===null?[]:json_decode($value,true,32,JSON_THROW_ON_ERROR);}private static function encode(array$value):string{return json_encode($value,JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);}}

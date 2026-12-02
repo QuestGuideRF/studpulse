@@ -1,1 +1,97 @@
-import{icon as a}from"./icons.js?v=13";import{empty as t,esc as n,heading as e}from"./ui.js?v=34";import{avatarHtml as s}from"./profile-photo.js?v=1";const r=[["bars","Мой рейтинг БАРС","/rating"],["group","Рейтинг группы","/rating?view=group"],["achievements","Достижения","/rating?view=achievements"]],i={leader:["Лидер по баллу","Займите первое место среди хотя бы двух участников с баллами.","trophy"],podium:["В тройке","Войдите в тройку группы, когда в рейтинге есть хотя бы три участника с баллами.","medal"],excellent:["Отличный результат","Доведите средний балл до 4,50.","rating"],honors:["Почти идеально","Доведите средний балл до 4,75.","medal"],steady:["Уверенный результат","Доведите средний балл до 4,00.","bolt"],fives:["Три пятёрки","Получите три оценки «5» за контрольные работы, ПА или по итогам дисциплины.","grades"],tenFives:["Десять пятёрок","Получите десять пятёрок за семестр.","trophy"],subjects:["Пять дисциплин","Получите текущий балл по пяти дисциплинам.","book"],credits:["Зачтено","Получите «Зачёт» по двум дисциплинам.","check"],firstClosed:["Первый предмет закрыт","Получите зачёт или положительную итоговую оценку по одной дисциплине.","book"],fiveClosed:["Пять закрытых предметов","Получите зачёт или положительную итоговую оценку по пяти дисциплинам.","grades"],retake:["Мастер пересдач","Пересдайте хотя бы одно КМ с неудовлетворительной оценки на положительную. Видно только вам.","refresh"],threeRetakes:["Камбэк","Исправьте три неудовлетворительные оценки за КМ. Видно только вам.","refresh"],twos:["Король двоек","Больше всего действующих двоек среди одногруппников с открытыми оценками. Нужны данные хотя бы двух участников.","flag"],mostAbsences:["Король пропусков","Больше всего пропусков за семестр среди одногруппников с открытой карточкой и загруженной посещаемостью. Нужны данные хотя бы двух участников.","flag"],perfectAttendance:["Всегда на месте","Ноль пропусков по загруженным данным БАРС за текущий семестр.","attendance"]},o=a=>null==a?"—":Number(a).toLocaleString("ru",{minimumFractionDigits:2,maximumFractionDigits:2}),c=a=>"string"==typeof a?a.replace(/^(\d+)\.(\d+)$/,"$1,$2"):o(a),d=a=>null==a?"—":`№ ${Number(a)}`,l=a=>({1:"place-gold",2:"place-silver",3:"place-bronze"}[Number(a)]||"");export function ratingTabs(a){return`<nav class="tabs study-source-tabs rating-tabs" aria-label="Разделы рейтинга">\n    ${r.map(([t,n,e])=>`<a class="tab ${a===t?"active":""}" href="${e}" ${a===t?'aria-current="page"':""}>${n}</a>`).join("")}\n  </nav>`}function g(t){return t.filter(a=>Object.hasOwn(i,a)).map(t=>{const[n,,e]=i[t];return`<button class="rating-award" type="button" data-action="ratingAward" data-value="${t}">\n      <span class="rating-award-icon">${a(e)}</span><span>${n}</span>\n    </button>`}).join("")}function u(t){t.actions.ratingAward=e=>{const s=e.dataset.value;if(!Object.hasOwn(i,s))return;const[r,o,c]=i[s];t.modal(r,`<div class="rating-award-detail"><span class="rating-award-icon">${a(c)}</span><p>${n(o)}</p></div>`)}}function p(a,t){return`<div class="group-rating-personal">\n    <div><p class="muted">Средний балл</p><strong class="group-rating-number">${n(o(a))}</strong></div>\n    <div><p class="muted">Место в группе</p><strong class="group-rating-number ${l(t)}">${n(d(t))}</strong></div>\n  </div>`}function m(e,s){return e.items.length?e.items.map(t=>`<a class="group-rating-student" href="/rating?view=group&amp;student=${encodeURIComponent(t.id)}">\n    <span class="group-rating-position ${l(t.position)}" aria-label="Место ${n(t.position??"пока не определено")}">${n(d(t.position))}</span>\n    <span class="group-rating-student-name"><strong>${n(t.name)}</strong>${t.id===s?'<span class="muted small">Вы</span>':""}</span>\n    <span class="group-rating-score" aria-label="Средний балл ${n(o(t.average))}"><strong>${n(o(t.average))}</strong>${a("chevron")}</span>\n  </a>`).join(""):t(e.group?"Участников пока нет":"Группа не подтверждена","","rating")}function v(a){return a.length?a.map(a=>`<details class="group-rating-subject">\n    <summary><strong>${n(a.title)}</strong><span>${n(c(a.current??a.final??a.exam))}</span></summary>\n    <dl class="group-rating-marks">\n      ${[["Текущий балл",a.current],["Оценка ПА",a.exam],["Итоговая оценка",a.final]].filter(([,a])=>null!=a).map(([a,t])=>`<div><dt>${n(a)}</dt><dd>${n(c(t))}</dd></div>`).join("")}\n      ${a.assessments.map(a=>`<div><dt>${n(a.title)}</dt><dd>${n(c(a.mark))}</dd></div>`).join("")}\n    </dl>\n  </details>`).join(""):'<p class="muted">Выставленных оценок пока нет.</p>'}export async function renderGroupRating(r,i){const o=i.get("student");if(/^[a-f0-9-]{36}$/i.test(o||""))return async function(r,i){const o=`<a class="btn rating-back" href="/rating?view=group">${a("left")}К рейтингу группы</a>`;try{const a=await r.api(`/rating/group/students/${encodeURIComponent(i)}`);return u(r),`${ratingTabs("group")}<div class="stack group-rating-layout">\n      <div>${o}</div>\n      <section class="card card-pad stack group-rating-profile">\n        ${s(a.id||i,a.name,a.avatarVersion,"large")}\n        <h1>${n(a.name)}</h1>\n        ${p(a.average,a.position)}\n      </section>\n      <section class="card card-pad stack">\n        <h2>Достижения</h2>\n        ${a.achievements.length?`<div class="rating-awards">${g(a.achievements)}</div>`:'<p class="muted">Пока нет достижений.</p>'}\n      </section>\n      <details class="card card-pad group-rating-own-grades">\n        <summary><strong>Оценки</strong></summary>\n        ${"grades"===a.visibility?v(a.subjects||[]):'<p class="muted">Оценки скрыты.</p>'}\n      </details>\n    </div>`}catch(a){if("GROUP_RATING_CARD"!==a.code)throw a;return ratingTabs("group")+e("Рейтинг группы","",o)+`<section class="card">${t("Карточка недоступна","","rating")}</section>`}}(r,o);const c=await r.api("/rating/group"),d=r.state.user.id,l="hidden"===c.visibility;async function $(a){await r.api("/rating/group/visibility",{method:"PATCH",body:{visibility:a}}),await r.refresh()}r.actions.toggleRatingGhost=()=>$(l?"grades":"hidden"),r.actions.toggleRatingGrades=()=>$("grades"===c.visibility?"average":"grades");let b=0;async function h(a=!1){const t=document.querySelector("[data-rating-own]");if(!t)return;const n=++b,e=()=>t.isConnected&&n===b;a&&(t.textContent="Обновляем оценки…");try{const n=await r.api("/rating/group/me"+(a?"?fresh=1":""));if(!e())return;if(c.group&&!l&&n.groupTermMatches&&!n.stale){const a=await r.api("/rating/group").catch(()=>null),t=document.querySelector("[data-rating-board]");a&&e()&&t&&(c.items=a.items,t.innerHTML=m(c,d))}e()&&(t.innerHTML=function(a,t,n){const e=t.items.find(a=>a.id===n),s=t.group&&"hidden"!==t.visibility,r="grades"===t.visibility;return`${p(a.average,e?.position)}\n    <details class="group-rating-own-grades"><summary>Мои оценки</summary>\n      ${s?`<button type="button" class="btn" data-action="toggleRatingGrades" aria-pressed="${r}">${r?"Скрыть оценки от группы":"Показать оценки группе"}</button>`:""}\n      ${v(a.subjects)}\n    </details>`}(n,c,d))}catch(a){e()&&(t.textContent=a.message)}}return r.actions.refreshGroupRating=()=>h(!0),r.mounted=()=>{h()},`${ratingTabs("group")}${e("Рейтинг группы",c.group||"")}\n    <div class="stack group-rating-layout">\n      <section class="card card-pad stack">\n        <div class="between"><h2>Моя карточка</h2>\n          <button class="icon-btn" type="button" data-action="refreshGroupRating" aria-label="Обновить мои оценки">${a("refresh")}</button></div>\n        ${c.group?`<button class="rating-ghost" type="button" role="switch" aria-checked="${l}" data-action="toggleRatingGhost">\n          ${a("ghost")}<span>Режим призрака</span><span class="rating-switch" aria-hidden="true"></span>\n        </button>`:""}\n        <div class="stack" data-rating-own aria-live="polite"><p class="muted">Загружаем оценки…</p></div>\n      </section>\n      <section class="card card-pad stack">\n        <h2>Участники группы</h2>\n        <div class="stack" data-rating-board>${m(c,d)}</div>\n      </section>\n    </div>`}export async function renderRatingAchievements(a){const t=await a.api("/rating/group/me?attendance=1"),s=(await a.api("/rating/group")).items.filter(a=>null!=a.position),r=s.find(t=>t.id===a.state.user.id),c=new Set([...t.achievements,...r?.achievements||[]]);0===t.absenceCount&&c.add("perfectAttendance"),u(a);const d=Number(1===r?.position)+Number(Boolean(r)&&s.length>=2),l=Number(null!=r&&r.position<=3)+Number(Boolean(r)&&s.length>=3),p=r?`Место ${r.position} · участников с баллом ${s.length}`:"Место пока не определено",m=(a,n)=>[a,t.progress?.[a]??0,n,`${Math.min(t.progress?.[a]??0,n)} из ${n}`],v=(a,t,n)=>[a,...m(t,n).slice(1)],$=null==t.absenceCount?"Данные о пропусках ещё недоступны":`Пропусков: ${t.absenceCount}`,b=[["leader",d,2,p],["podium",l,2,p],["excellent",t.average??0,4.5,`${o(t.average)} из 4,50`],["steady",t.average??0,4,`${o(t.average)} из 4,00`],["honors",t.average??0,4.75,`${o(t.average)} из 4,75`],m("fives",3),v("tenFives","fives",10),m("subjects",5),m("credits",2),v("firstClosed","closed",1),v("fiveClosed","closed",5),m("retake",1),v("threeRetakes","retake",3),["twos",null,null,`Действующих двоек: ${t.progress?.twos??"—"}`],["mostAbsences",null,null,$],["perfectAttendance",null,null,$]];return`${ratingTabs("achievements")}${e("Достижения")}\n    <div class="rating-achievements">\n      ${b.map(([a,t,e,s])=>`<article class="card card-pad stack">\n        <div class="between">${g([a])}${c.has(a)?'<span class="badge accent">Получено</span>':""}</div>\n        <p class="muted">${i[a][1]}</p>\n        ${e?`<progress aria-label="${i[a][0]}" value="${Math.min(t,e)}" max="${e}"></progress>`:""}\n        <p class="small muted">${n(s)}</p>\n      </article>`).join("")}\n    </div>`}
+import{icon}from"./icons.js?v=113";
+import{empty,esc,heading}from"./ui.js?v=110";
+import{avatarHtml}from"./profile-photo.js?v=110";
+import{renderAbsenceBars}from"./pages-statistics.js?v=114";
+
+const TABS=[["bars","Мой рейтинг БАРС","/rating"],["group","Рейтинг группы","/rating?view=group"]];
+const averageFormat=new Intl.NumberFormat("ru",{minimumFractionDigits:2,maximumFractionDigits:2});
+const markFormat=new Intl.NumberFormat("ru",{maximumFractionDigits:2});
+const averageLabel=value=>value==null?"—":averageFormat.format(value);
+const placeLabel=value=>value==null?"—":`№ ${Number(value)}`;
+const placeClass=value=>({1:"place-gold",2:"place-silver",3:"place-bronze"}[value]||"");
+const podiumAttributes=place=>place>=1&&place<=3?` data-podium="${place}"`:"";
+
+export function ratingTabs(active){
+  return `<nav class="tabs study-source-tabs rating-tabs" aria-label="Разделы рейтинга">${TABS.map(([key,title,url])=>`<a class="tab ${active===key?"active":""}" href="${url}" ${active===key?'aria-current="page"':""}>${title}</a>`).join("")}</nav>`;
+}
+function personalStats(average,position){
+  return `<div class="group-rating-personal"><div><p class="muted">Средний балл</p><strong class="group-rating-number">${esc(averageLabel(average))}</strong></div><div><p class="muted">Место в группе</p><strong class="group-rating-number ${placeClass(position)}">${esc(placeLabel(position))}</strong></div></div>`;
+}
+function studentList(board,currentUser){
+  return board.items.length?board.items.map(person=>`<a class="group-rating-student"${podiumAttributes(person.position)} href="/rating?view=group&amp;student=${encodeURIComponent(person.id)}"><span class="group-rating-position ${placeClass(person.position)}" aria-label="Место ${esc(person.position??"пока не определено")}"><span>${esc(placeLabel(person.position))}</span></span><span class="group-rating-student-name"><strong>${esc(person.name||"—")}</strong>${person.id===currentUser?'<span class="muted small">Вы</span>':""}</span><span class="group-rating-score" aria-label="Средний балл ${esc(averageLabel(person.average))}"><strong>${esc(averageLabel(person.average))}</strong>${icon("chevron")}</span></a>`).join(""):empty(board.group?"Участников пока нет":"Группа не подтверждена","","rating");
+}
+function gradeMark(value){
+  const text=String(value??"").trim(),number=Number(text.replace(",","."));
+  const tone=Number.isFinite(number)?number>=4.5?"good":number>=3?"pass":"low":/^зач[её]т$/i.test(text)?"good":/^не\s*зач[её]т$/i.test(text)?"low":"";
+  const label=Number.isFinite(number)?markFormat.format(number):text;
+  return `<span class="grade-score group-rating-mark-small ${tone}${label.length>4?" grade-score-text":""}">${esc(label||"—")}</span>`;
+}
+function subjectGrades(subjects){
+  return subjects.length?`<div class="group-rating-subjects">${subjects.map(subject=>{
+    const marks=[["Текущий балл",subject.current],["Промежуточная аттестация",subject.exam],["Итоговая оценка",subject.final],...(subject.assessments||[]).map(item=>[item.title,item.mark])].filter(([,value])=>value!=null&&value!=="");
+    return `<section class="group-rating-subject"><header class="group-rating-subject-head"><h3>${esc(subject.title||"—")}</h3><span class="group-rating-subject-place ${placeClass(subject.place)}" aria-label="${subject.place==null?"Место по предмету не определено":esc(`Место по предмету ${subject.place}`)}">${esc(placeLabel(subject.place))}</span></header>${marks.length?`<dl class="group-rating-marks">${marks.map(([title,value])=>`<div><dt>${esc(title)}</dt><dd>${gradeMark(value)}</dd></div>`).join("")}</dl>`:'<p class="muted small">Оценок пока нет.</p>'}</section>`;
+  }).join("")}</div>`:'<p class="muted">Выставленных оценок пока нет.</p>';
+}
+const pairPlural=new Intl.PluralRules("ru"),pairNumber=new Intl.NumberFormat("ru",{maximumFractionDigits:1}),pairForms={one:"пара",few:"пары",many:"пар",other:"пары"};
+function absenceWithPairs(count,isHours,suffix=""){
+  const pairs=isHours?count/2:count;
+  return `${count}${suffix} (${pairNumber.format(pairs)} ${pairForms[pairPlural.select(pairs)]})`;
+}
+function attendanceSummary(attendance){
+  if(attendance?.total==null)return '<p class="muted">Пропуски пока не загружены из БАРС.</p>';
+  if(attendance.total===0)return `<p class="group-rating-no-absences">${icon("check")} Пропусков нет</p>`;
+  const hours=attendance.unit==="hours",suffix=hours?" ч":"";
+  const total=`<p class="row group-rating-absence-total">${hours?"Пропущено часов":"Всего пропусков"} <strong>${esc(absenceWithPairs(attendance.total,hours))}</strong></p>`;
+  if(!Number.isInteger(attendance.excused))return `${total}<p class="muted">БАРС пока не указал причины пропусков.</p>`;
+  const excused=attendance.excused>0?`<p class="muted small">По уважительной причине — ${esc(absenceWithPairs(attendance.excused,hours,suffix))}</p>`:"";
+  const unclassified=attendance.unclassified||0,unexcused=Math.max(0,attendance.total-attendance.excused-unclassified);
+  if(unexcused===0)return total+excused+(unclassified?'<p class="muted">Пропуски без уважительной причины пока не подтверждены.</p>':`<p class="group-rating-no-absences">${icon("check")} Пропусков без уважительной причины нет</p>`);
+  const bars=renderAbsenceBars(attendance.subjects||[],"unexcused",value=>absenceWithPairs(value,hours,suffix));
+  return `${total}${excused}<p class="row group-rating-absence-total">Без уважительной причины <strong>${esc(absenceWithPairs(unexcused,hours,suffix))}</strong></p>${bars||'<p class="muted small">Разбивка по предметам пока недоступна.</p>'}`;
+}
+async function studentCard(ctx,id){
+  const back='<a class="btn rating-back" href="/rating?view=group">'+icon("left")+'К рейтингу группы</a>';
+  try{
+    const person=await ctx.api(`/rating/group/students/${encodeURIComponent(id)}`),podium=podiumAttributes(person.position),wings=person.position===1?icon("podiumWings","podium-symbol"):"";
+    return `${ratingTabs("group")}<div class="stack group-rating-layout"><div>${back}</div><section class="card card-pad stack group-rating-profile"${podium}><div class="group-rating-portrait">${wings}${avatarHtml(person.id||id,person.name,person.avatarVersion,"large")}</div><h1>${esc(person.name||"—")}</h1>${personalStats(person.average,person.position)}</section><section class="card card-pad stack group-rating-attendance"><h2>Пропуски</h2>${attendanceSummary(person.attendance)}</section><section class="card card-pad stack"><h2>Оценки</h2>${subjectGrades(person.subjects||[])}</section></div>`;
+  }catch(error){
+    if(error.code!=="GROUP_RATING_CARD")throw error;
+    return ratingTabs("group")+heading("Рейтинг группы","",back)+`<section class="card">${empty("Карточка недоступна","","rating")}</section>`;
+  }
+}
+
+export async function renderGroupRating(ctx,query){
+  const student=query.get("student");
+  if(/^[a-f0-9-]{36}$/i.test(student??""))return studentCard(ctx,student);
+  let board=await ctx.api("/rating/group");
+  const user=ctx.state.user,id=user.id;
+  const when=value=>value?"Обновлено "+new Date(value).toLocaleString("ru-RU"):"Время обновления пока неизвестно";
+  const own=profile=>{
+    const person=board.items.find(item=>item.id===id),node=document.querySelector("[data-rating-own]");
+    if(!node?.isConnected)return;
+    const version=user.avatarVersion,avatar=version?'<img class="avatar" alt="" src="/api/v1/profile/avatar/'+encodeURIComponent(id)+'?v='+encodeURIComponent(version)+'">':'';
+    node.innerHTML=avatar+'<strong>'+esc(user.displayName??person?.name??"")+'</strong>'+personalStats(profile.average,person?.position)+'<p class="muted">Пропуски · '+esc(profile.absenceCount??"—")+'</p><details class="group-rating-own-grades"><summary>Мои оценки</summary>'+subjectGrades(profile.subjects??[])+'</details>';
+  };
+  let refreshing=false;
+  const refreshReport=async(force)=>{
+    const status=document.querySelector("[data-rating-report-status]");
+    if(refreshing||!status)return;
+    refreshing=true;
+    status.textContent="Получаем данные из БАРС…";
+    try{
+      const response=await ctx.api("/rating/group/report",{method:"POST",body:{force},timeout:55000});
+      if(!status.isConnected)return;board=response.board;
+      document.querySelector("[data-rating-board]").innerHTML=studentList(board,id);
+      if(response.own)own(response.own);
+      status.textContent=[when(board.reportAt),response.warning].filter(Boolean).join(" · ");
+    }catch(error){if(status.isConnected)status.textContent=[when(board.reportAt),error.message].join(" · ");}
+    finally{refreshing=false;}
+  };
+  ctx.actions.refreshRatingReport=()=>refreshReport(true);
+  ctx.mounted=async()=>{
+    const node=document.querySelector("[data-rating-own]");
+    try{const profile=await ctx.api("/rating/group/me");if(node.isConnected)own(profile);}catch(error){if(node.isConnected)node.textContent=error.message;}
+    if(node.isConnected&&board.reportDue&&navigator.onLine)await refreshReport(false);
+  };
+  return ratingTabs("group")+heading("Рейтинг группы",board.group??"")+`<div class="stack group-rating-layout"><section class="card card-pad stack group-rating-own-card"><h2>Моя карточка</h2><div class="stack" data-rating-own aria-live="polite"><p class="muted">Загружаем оценки…</p></div></section><section class="card card-pad group-rating-own-card"><button class="btn" type="button" data-action="refreshRatingReport" data-online-only>${icon("refresh")} Обновить ведомость</button><p class="muted small mt-sm" data-rating-report-status role="status">${esc(when(board.reportAt))}</p></section><section class="card card-pad stack"><h2>Участники группы</h2><div class="stack" data-rating-board>${studentList(board,id)}</div></section></div>`;
+}

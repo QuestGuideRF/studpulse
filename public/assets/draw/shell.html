@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru" class="draw-document" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171b24">
+  <meta name="description" content="Draw — рукописные тетради.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/assets/css/app.css?v=114">
+  <link rel="stylesheet" href="/assets/draw/css/app.css?v=113">
+  <title>Мои блокноты · StudPulse</title>
+</head>
+<body>
+  <div class="shell" id="library" hidden>
+    <aside class="draw-sidebar" id="sidebar">
+      <a class="wordmark" href="#home" aria-label="Draw — тетради"><span class="brand-icon" data-icon="feather"></span>Draw</a>
+      <a class="draw-return" href="/schedule">← В StudPulse</a>
+      <nav class="nav-block" aria-label="Библиотека">
+        <button data-route="home"><span data-icon="book"></span> Тетради</button>
+        <button data-route="history"><span data-icon="history"></span> История</button>
+        <button data-route="trash"><span data-icon="trash"></span> Корзина <span id="trash-count" class="count" hidden></span></button>
+      </nav>
+      <div class="nav-block subjects">
+        <div class="nav-caption">ПРЕДМЕТЫ <button class="icon-button" id="add-subject" title="Добавить предмет" aria-label="Добавить предмет" data-icon="plus"></button></div>
+        <div id="subject-list"></div>
+      </div>
+      <div class="sidebar-bottom">
+        <button class="side-setting" data-route="settings"><span data-icon="settings"></span> Настройки</button>
+      </div>
+    </aside>
+    <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Закрыть меню" hidden></button>
+    <main class="draw-workspace">
+      <header class="draw-topbar">
+        <button class="icon-button mobile-menu" id="mobile-menu" title="Меню" aria-label="Меню" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
+        <h1 id="library-title">Мои блокноты</h1>
+        <div class="top-actions">
+          <a class="draw-return" href="/schedule">В StudPulse</a>
+          <div id="library-options"></div>
+          <button class="secondary draw-sync-button" id="library-sync" type="button" title="Синхронизировать" aria-label="Синхронизировать"><span data-icon="cloud"></span><span>Синхронизировать</span></button>
+          <button class="icon-button top-button" id="import-top" title="Импорт .draw или PDF" aria-label="Импорт .draw или PDF" data-icon="upload"></button>
+          <button class="primary" id="create-book" title="Новая тетрадь" aria-label="Новая тетрадь"><span data-icon="plus"></span><span>Новая тетрадь</span></button>
+        </div>
+      </header>
+      <div class="content" id="view"></div>
+    </main>
+  </div>
+  <main id="editor" class="editor" hidden></main>
+  <dialog id="dialog" class="dialog"></dialog>
+  <div id="toasts" class="toast-area" role="status" aria-live="polite"></div>
+  <input type="file" id="file-import" accept=".draw,.pdf,application/pdf" hidden>
+  <p id="draw-loading" role="status">Открываем блокноты…</p>
+  <script src="/assets/draw/js/main.js?v=115" type="module"></script>
+</body>
+</html>

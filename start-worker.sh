@@ -7,6 +7,20 @@ script="$PWD/start-worker.sh"
 mkdir -p -- "$state" || exit 1
 command -v flock >/dev/null 2>&1 || { echo "Для запуска нужен flock (util-linux)." >&2; exit 1; }
 exec 9>"$state/worker.lock" || exit 1
+run_daily_maintenance() {
+    local day previous
+    day=$(date -u +%F) || return
+    previous=
+    if [[ -f "$state/maintenance-day" ]]; then
+        read -r previous < "$state/maintenance-day" || true
+    fi
+    [[ "$previous" == "$day" ]] && return
+    if timeout --kill-after=5s 45s "${worker_php[@]}" bin/maintenance.php --purge-expired; then
+        printf '%s\n' "$day" > "$state/maintenance-day"
+    else
+        echo "Ежедневная очистка не завершилась. Следующий проход повторит попытку." >&2
+    fi
+}
 case "${1:-}" in
     --status)
         if flock -n 9; then
@@ -28,6 +42,7 @@ case "${1:-}" in
         select_worker_php || exit 1
         timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
         result=$?
+        run_daily_maintenance
         if (( result == 75 )); then exit 0; fi
         exit "$result"
         ;;
@@ -81,6 +96,7 @@ case "${1:-}" in
             echo "Проверяю уведомления и задачи библиотеки…"
             timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
             result=$?
+            if (( ! stopping )); then run_daily_maintenance; fi
             delay=$interval
             case "$result" in
                 0) echo "Проверка завершена." ;;
