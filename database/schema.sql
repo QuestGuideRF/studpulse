@@ -946,7 +946,6 @@ CREATE TABLE `mpei_mail_folders` (
   `next_uid` bigint unsigned NOT NULL DEFAULT 0,
   `scan_before` bigint unsigned NOT NULL DEFAULT 0,
   `unread_total` int unsigned DEFAULT NULL,
-  `can_move` tinyint(1) NOT NULL DEFAULT 0,
   `checked_at` datetime(6) DEFAULT NULL,
   `scanned_at` datetime(6) DEFAULT NULL,
   `next_sync_at` datetime(6) DEFAULT NULL,
@@ -966,9 +965,10 @@ CREATE TABLE `mpei_mail_messages` (
   `envelope` text NOT NULL,
   `body_ciphertext` mediumtext DEFAULT NULL,
   `body_checked_at` datetime(6) DEFAULT NULL,
-  `move_copy` json DEFAULT NULL,
+  `visible` tinyint(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`uid`),
   KEY `mpei_message_date` (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`received_at`,`uid`),
+  KEY `mpei_message_visibility` (`user_id`,`mailbox_key`,`visible`,`received_at`),
   KEY `mpei_body_expiry` (`body_checked_at`),
   CONSTRAINT `mpei_message_folder` FOREIGN KEY (`user_id`,`mailbox_key`,`folder`)
     REFERENCES `mpei_mail_folders` (`user_id`,`mailbox_key`,`folder`) ON DELETE CASCADE
@@ -1031,25 +1031,15 @@ CREATE TABLE `draw_notebooks` (
   `subject_id` char(36) DEFAULT NULL,
   `revision` int unsigned NOT NULL,
   `deleted_at` datetime(6) DEFAULT NULL,
+  `archive_cleared_at` datetime(6) DEFAULT NULL,
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `file_key` binary(16) DEFAULT NULL,
   `file_sha256` binary(32) DEFAULT NULL,
   `file_bytes` bigint unsigned DEFAULT NULL,
   PRIMARY KEY (`user_id`,`id`),
   KEY `draw_notebooks_updated` (`user_id`,`updated_at`),
+  KEY `draw_notebooks_trash` (`archive_cleared_at`,`deleted_at`),
   CONSTRAINT `draw_notebook_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `draw_drive_receipts` (
-  `user_id` char(36) NOT NULL,
-  `account_hash` char(64) NOT NULL,
-  `notebook_id` char(36) NOT NULL,
-  `file_id` varchar(160) NOT NULL,
-  `file_version` varchar(24) NOT NULL,
-  `change_stamp` char(36) NOT NULL,
-  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`account_hash`,`notebook_id`),
-  KEY `draw_drive_receipts_owner` (`user_id`),
-  CONSTRAINT `draw_drive_receipts_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `draw_drive_item_ids` (
   `user_id` char(36) NOT NULL,
@@ -1061,22 +1051,26 @@ CREATE TABLE `draw_drive_item_ids` (
   KEY `draw_drive_item_ids_owner` (`user_id`),
   CONSTRAINT `draw_drive_item_ids_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `draw_drive_jobs` (
-  `id` char(64) NOT NULL,
+CREATE TABLE `draw_drive_backups` (
   `user_id` char(36) NOT NULL,
-  `account_key` varchar(255) NOT NULL,
-  `parameters` json NOT NULL,
-  `result` json DEFAULT NULL,
+  `book_id` char(36) NOT NULL,
+  `account_key` varchar(191) NOT NULL,
+  `target_stamp` char(36) DEFAULT NULL,
+  `expected_version` varchar(24) NOT NULL DEFAULT '',
+  `archive_id` varchar(160) DEFAULT NULL,
+  `archive_version` varchar(24) DEFAULT NULL,
+  `archive_stamp` char(36) DEFAULT NULL,
+  `pdf_version` varchar(24) DEFAULT NULL,
+  `backup_stamp` char(36) DEFAULT NULL,
+  `legacy_cleaned` tinyint(1) NOT NULL DEFAULT 0,
   `attempts` int unsigned NOT NULL DEFAULT 0,
-  `next_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `file_key` binary(16) DEFAULT NULL,
-  `file_sha256` binary(32) DEFAULT NULL,
-  `file_bytes` bigint unsigned DEFAULT NULL,
-  `is_pending` tinyint GENERATED ALWAYS AS (result IS NULL) STORED,
-  PRIMARY KEY (`id`),
-  KEY `draw_jobs_due` (`is_pending`,`next_at`,`id`),
-  KEY `draw_jobs_owner` (`user_id`),
-  CONSTRAINT `draw_job_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+  `next_at` datetime(6) DEFAULT NULL,
+  `error_code` varchar(64) DEFAULT NULL,
+  `session_cipher` varbinary(4096) DEFAULT NULL,
+  `session_at` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`user_id`,`book_id`),
+  KEY `draw_backup_due` (`next_at`,`user_id`,`book_id`),
+  CONSTRAINT `draw_backup_book` FOREIGN KEY (`user_id`,`book_id`) REFERENCES `draw_notebooks` (`user_id`,`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `draw_catalog` (
   `user_id` char(36) NOT NULL,
@@ -1087,24 +1081,4 @@ CREATE TABLE `draw_catalog` (
   PRIMARY KEY (`user_id`,`kind`,`id`),
   CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `draw_book_deltas` (
-  `user_id` char(36) NOT NULL,
-  `book_id` char(36) NOT NULL,
-  `stamp` char(36) NOT NULL,
-  `previous_stamp` char(36) NOT NULL,
-  `revision` int unsigned NOT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  `file_key` binary(16) DEFAULT NULL,
-  `file_sha256` binary(32) DEFAULT NULL,
-  `file_bytes` bigint unsigned DEFAULT NULL,
-  PRIMARY KEY (`user_id`,`book_id`,`stamp`),
-  UNIQUE KEY `draw_delta_revision` (`user_id`,`book_id`,`revision`),
-  CONSTRAINT `draw_delta_book` FOREIGN KEY (`user_id`,`book_id`) REFERENCES `draw_notebooks` (`user_id`,`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `draw_drive_resumable` (
-  `job_id` char(64) NOT NULL,
-  `session_cipher` varbinary(4096) NOT NULL,
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`job_id`),
-  CONSTRAINT `draw_resumable_job` FOREIGN KEY (`job_id`) REFERENCES `draw_drive_jobs` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
