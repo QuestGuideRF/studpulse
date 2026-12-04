@@ -1,7 +1,6 @@
 .env
 .env.*
 !.env.example
-/database/migrations/
 /storage/
 /vendor/
 /node_modules/
