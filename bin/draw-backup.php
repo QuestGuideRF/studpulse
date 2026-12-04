@@ -1,0 +1,1 @@
+<?php declare(strict_types=1);if(PHP_SAPI!=='cli')exit(1);require dirname(__DIR__).'/app/bootstrap.php';try{\StudPulse\Draw\CloudJobs::tick(microtime(true)+175);}catch(\StudPulse\Http\ApiError$error){fwrite(STDERR,$error->errorCode.' · '.$error->getMessage().PHP_EOL);exit(1);}
