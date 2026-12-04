@@ -9,14 +9,14 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=116">
-  <link rel="stylesheet" href="/assets/draw/css/app.css?v=114">
+  <link rel="stylesheet" href="/assets/css/app.css?v=120">
+  <link rel="stylesheet" href="/assets/draw/css/app.css?v=121">
   <title>Мои блокноты · StudPulse</title>
 </head>
 <body>
   <div class="shell" id="library" hidden>
     <aside class="draw-sidebar" id="sidebar">
-      <a class="draw-return" href="/schedule">← В StudPulse</a>
+      <a class="draw-return" href="/schedule"><span data-icon="left" aria-hidden="true"></span><span>В StudPulse</span></a>
       <nav class="nav-block" aria-label="Библиотека">
         <button data-route="home"><span data-icon="book"></span> Тетради</button>
         <button data-route="history"><span data-icon="history"></span> История</button>
@@ -36,7 +36,7 @@
         <button class="icon-button mobile-menu" id="mobile-menu" title="Меню" aria-label="Меню" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
         <h1 id="library-title">Мои блокноты</h1>
         <div class="top-actions">
-          <a class="draw-return" href="/schedule">В StudPulse</a>
+          <a class="draw-return" href="/schedule"><span data-icon="left" aria-hidden="true"></span><span>В StudPulse</span></a>
           <div id="library-options"></div>
           <button class="secondary draw-sync-indicator" id="library-sync" type="button" data-sync-state="waiting" title="Статус синхронизации" aria-label="Ожидание синхронизации. Нажмите, чтобы открыть подробности." aria-haspopup="dialog"><span data-icon="cloud"></span><span class="draw-sync-dot" aria-hidden="true"></span><span class="draw-sync-label" id="draw-sync-label">Ожидание синхронизации</span></button>
           <button class="icon-button top-button" id="import-top" title="Импорт .draw или PDF" aria-label="Импорт .draw или PDF" data-icon="upload"></button>
@@ -51,6 +51,6 @@
   <div id="toasts" class="toast-area" role="status" aria-live="polite"></div>
   <input type="file" id="file-import" accept=".draw,.pdf,application/pdf" hidden>
   <p id="draw-loading" role="status">Открываем блокноты…</p>
-  <script src="/assets/draw/js/main.js?v=117" type="module"></script>
+  <script src="/assets/draw/js/main.js?v=129" type="module"></script>
 </body>
 </html>
