@@ -1,0 +1,160 @@
+{
+  "types": {
+    "schedule_today": {
+      "label": "Расписание на сегодня",
+      "name": "Расписание на сегодня",
+      "fields": {
+        "start": ["Время начала занятия", true,"time"],
+        "end": ["Время окончания занятия", false],
+        "room": ["Аудитория", true,"room"],
+        "classType": ["Тип занятия", true,"classType"],
+        "teacher": ["Преподаватель", false,"teacher"],
+        "date": ["Дата", true,"date"]
+      }
+    },
+    "schedule_tomorrow": {
+      "label": "Расписание на завтра",
+      "name": "Расписание на завтра",
+      "fields": {
+        "start": ["Время начала занятия", true,"time"],
+        "end": ["Время окончания занятия", false],
+        "room": ["Аудитория", true,"room"],
+        "classType": ["Тип занятия", true,"classType"],
+        "teacher": ["Преподаватель", false,"teacher"],
+        "date": ["Дата", true,"date"]
+      }
+    },
+    "next_class": {
+      "label": "Ближайшая пара",
+      "name": "Ближайшая пара",
+      "fields": {
+        "start": ["Время начала", true,"time"],
+        "end": ["Время окончания", false],
+        "countdown": ["Время до начала занятия", true,"time"],
+        "room": ["Аудитория", true,"room"],
+        "classType": ["Тип занятия", true,"classType"],
+        "teacher": ["Преподаватель", false,"teacher"],
+        "date": ["Дата", true,"date"]
+      }
+    },
+    "current_class": {
+      "label": "Текущая пара",
+      "name": "Текущая пара",
+      "fields": {
+        "start": ["Время начала", true,"time"],
+        "end": ["Время окончания", false],
+        "countdown": ["Оставшееся время до окончания", true,"time"],
+        "room": ["Аудитория", true,"room"],
+        "classType": ["Тип занятия", true,"classType"],
+        "teacher": ["Преподаватель", false,"teacher"]
+      }
+    },
+    "group_rating": {
+      "label": "Рейтинг группы",
+      "name": "Рейтинг",
+      "fields": {
+        "place": ["Место в группе", true],
+        "average": ["Средний балл", true,"average"],
+        "absences": ["Количество пропусков", true,"absences"],
+        "date": ["Дата обновления данных", false],
+        "time": ["Время обновления данных", false]
+      }
+    },
+    "mail": {
+      "label": "Почта",
+      "name": "Почта",
+      "fields": {
+        "unread": ["Количество непрочитанных писем", true],
+        "date": ["Дата обновления", false],
+        "time": ["Время обновления", false]
+      }
+    },
+    "notifications": {
+      "label": "Уведомления",
+      "name": "Уведомления",
+      "fields": {
+        "title": ["Заголовок уведомления", true],
+        "body": ["Текст уведомления", true,"notificationBody"],
+        "category": ["Категория", false],
+        "date": ["Дата", false],
+        "time": ["Время", false]
+      }
+    },
+    "combined": {
+      "label": "Комбинированный виджет",
+      "name": "Комбинированный"
+    }
+  },
+  "families": {
+    "small": {
+      "label": "Маленький",
+      "width": 158,
+      "height": 158,
+      "blocks": 1,
+      "rows": 8
+    },
+    "medium": {
+      "label": "Средний",
+      "width": 338,
+      "height": 158,
+      "blocks": 2,
+      "rows": 8
+    },
+    "large": {
+      "label": "Большой",
+      "width": 338,
+      "height": 354,
+      "blocks": 3,
+      "rows": 19
+    },
+    "extraLarge": {
+      "label": "Большой горизонтальный · iPad",
+      "width": 634,
+      "height": 305,
+      "blocks": 4,
+      "rows": 16
+    },
+    "extraLargePortrait": {
+      "label": "Большой вертикальный · iPad",
+      "width": 456,
+      "height": 608,
+      "blocks": 4,
+      "rows": 24
+    },
+    "accessoryCircular": {
+      "label": "Круглый · экран блокировки",
+      "width": 72,
+      "height": 72,
+      "blocks": 1,
+      "rows": 1
+    },
+    "accessoryRectangular": {
+      "label": "Прямоугольный · экран блокировки",
+      "width": 160,
+      "height": 72,
+      "blocks": 1,
+      "rows": 3
+    },
+    "accessoryInline": {
+      "label": "Строка над часами",
+      "width": 234,
+      "height": 26,
+      "blocks": 1,
+      "rows": 1
+    }
+  },
+  "colors": {
+    "primary": ["Основной цвет", "#7c8cff", "#4352c8"],
+    "text": ["Цвет текста", "#f7f8ff", "#171a25"],
+    "background": ["Цвет фона", "#171a25", "#f3f5fb"]
+  },
+  "defaults": {
+    "name": "Расписание",
+    "type": "schedule_today",
+    "family": "medium",
+    "theme": "system",
+    "fontSize": 13,
+    "blocks": ["schedule_today", "next_class", "group_rating"],
+    "background": null
+  }
+}
