@@ -11,15 +11,15 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=114">
+  <link rel="stylesheet" href="/assets/css/app.css?v=120">
   <?php if(($path??'')==='/login'):?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=110">
-  <link rel="modulepreload" href="/assets/js/api.js?v=111">
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=118">
+  <link rel="modulepreload" href="/assets/js/api.js?v=119">
   <link rel="modulepreload" href="/runtime-config.js">
   <?php else:?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=113">
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=122">
   <?php endif;?>
-  <script type="module" src="/assets/js/app.js?v=114"></script>
+  <script type="module" src="/assets/js/app.js?v=128"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
