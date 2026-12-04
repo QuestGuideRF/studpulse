@@ -1,201 +1,24 @@
-<?php
-declare(strict_types=1);
-
-namespace StudPulse\Draw;
-
-use PDO;
-use StudPulse\Database\DB;
-use StudPulse\Http\ApiError;
-
-final class Archives
-{
-    private const MAP = [
-        'notebook' => ['draw_notebooks', ['user_id', 'id']],
-        'delta' => ['draw_book_deltas', ['user_id', 'book_id', 'stamp']],
-        'drive_job' => ['draw_drive_jobs', ['id']],
-    ];
-
-    private const LEGACY = [
-        'notebook' => ['draw_archive_parts', ['user_id', 'book_id']],
-        'delta' => ['draw_delta_parts', ['user_id', 'book_id', 'stamp']],
-        'drive_job' => ['draw_drive_job_parts', ['job_id']],
-    ];
-
-    /** @var array<string, bool> */
-    private static array $legacyTables = [];
-
-    private static function binding(string $kind, array $keys): array
-    {
-        [$table, $columns] = self::MAP[$kind] ?? throw new \InvalidArgumentException('Unknown Draw archive kind');
-        if (count($keys) !== count($columns)) {
-            throw new \InvalidArgumentException('Invalid Draw archive key');
-        }
-        $where = implode(' AND ', array_map(static fn (string $column): string => "$column=?", $columns));
-        return [$table, $where];
-    }
-
-    public static function notebookExistsSql(): string
-    {
-        $file = 'b.file_key IS NOT NULL';
-        if (!self::legacyTableExists('draw_archive_parts')) {
-            return "($file)";
-        }
-        return "($file OR EXISTS (SELECT 1 FROM draw_archive_parts p WHERE p.user_id=b.user_id AND p.book_id=b.id))";
-    }
-
-    public static function hasArchive(string $book, string $owner): bool
-    {
-        return (bool) DB::one(
-            'SELECT 1 FROM draw_notebooks b WHERE b.user_id=? AND b.id=? AND '.self::notebookExistsSql(),
-            [$owner, $book],
-        );
-    }
-
-    public static function write($file, string $kind, array $keys): void
-    {
-        [$table, $where] = self::binding($kind, $keys);
-        DB::transaction(static function () use ($file, $table, $keys, $where): void {
-            $owner = DB::one("SELECT user_id FROM $table WHERE $where", $keys)['user_id'] ?? null;
-            if (!$owner || !DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$owner])) {
-                throw new ApiError(404, 'DRAW_ARCHIVE', 'Владелец архива недоступен.');
-            }
-
-            $reference = ArchiveFiles::write($file, $owner);
-            $changed = DB::run(
-                "UPDATE $table SET file_key=UNHEX(?),file_sha256=UNHEX(?),file_bytes=? WHERE $where AND user_id=?",
-                [$reference['key'], $reference['sha256'], $reference['bytes'], ...$keys, $owner],
-            );
-            if ($changed->rowCount() !== 1) {
-                throw new ApiError(409, 'DRAW_ARCHIVE', 'Архив Draw изменился во время записи.');
-            }
-        });
-    }
-
-    public static function read(string $kind, array $keys)
-    {
-        [$table, $where] = self::binding($kind, $keys);
-        $reference = DB::one(
-            "SELECT user_id,LOWER(HEX(file_key)) AS file_key,LOWER(HEX(file_sha256)) AS sha256,file_bytes
-             FROM $table WHERE $where",
-            $keys,
-        );
-        if (!$reference) {
-            throw new ApiError(404, 'DRAW_ARCHIVE_MISSING', 'Блокнот или его архив недоступен этому аккаунту.');
-        }
-
-        $key = $reference['file_key'];
-        $hasMetadata = $key !== null || $reference['sha256'] !== null || $reference['file_bytes'] !== null;
-        if ($hasMetadata) {
-            if ($key === null || $reference['sha256'] === null || $reference['file_bytes'] === null) {
-                throw new ApiError(503, 'DRAW_ARCHIVE_METADATA', 'Ссылка на файл архива Draw заполнена не полностью. Проверьте перенос архивов.');
-            }
-            return ArchiveFiles::open(
-                $reference['user_id'],
-                $key,
-                $reference['sha256'],
-                (int) $reference['file_bytes'],
-            );
-        }
-
-        return self::readLegacy($kind, $keys);
-    }
-
-    /** Read-only compatibility for records awaiting the manual BLOB transfer. */
-    private static function readLegacy(string $kind, array $keys)
-    {
-        [$table, $columns] = self::LEGACY[$kind] ?? throw new \InvalidArgumentException('Unknown Draw archive kind');
-        if (count($keys) !== count($columns)) {
-            throw new \InvalidArgumentException('Invalid Draw archive key');
-        }
-        if (!self::legacyTableExists($table)) {
-            throw new ApiError(404, 'DRAW_ARCHIVE_MISSING', 'Архив этой тетради ещё не перенесён в файловое хранилище и отсутствует в старых данных MySQL.');
-        }
-
-        $where = implode(' AND ', array_map(static fn (string $column): string => "$column=?", $columns));
-        $file = tmpfile();
-        if (!$file) {
-            throw new ApiError(507, 'DRAW_ARCHIVE_TEMPORARY', 'Не удалось открыть временное хранилище для чтения старого архива.');
-        }
-
-        $pdo = DB::connection();
-        $buffered = $pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
-        $query = null;
-        try {
-            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
-            $query = DB::run("SELECT part,bytes FROM $table WHERE $where ORDER BY part", $keys);
-            $expectedPart = 0;
-            $bytes = 0;
-            while ($row = $query->fetch()) {
-                $chunk = $row['bytes'];
-                if ((string) $row['part'] !== (string) $expectedPart++ || !is_string($chunk) || $chunk === '') {
-                    throw new ApiError(503, 'DRAW_ARCHIVE_LEGACY_INCOMPLETE', 'Старая копия тетради неполная: отсутствует или повреждена часть архива.');
+<?php declare(strict_types=1);namespace StudPulse\Draw;use StudPulse\Database\DB;use StudPulse\Http\ApiError;use ZipArchive;final class Archives{public const COLUMNS='id,stamp,title,subject_id,revision,deleted_at,archive_cleared_at,updated_at,
+        LOWER(HEX(file_key)) AS archive_key,LOWER(HEX(file_sha256)) AS sha256,file_bytes AS archive_bytes';public static function lookup(string$owner,string$book,string$lock=''):?array{return DB::one('SELECT '.self::COLUMNS.' FROM draw_notebooks WHERE user_id=? AND id=?'.$lock,[$owner,$book]);}public static function open(string$owner,array$row){if(!empty($row['archive_cleared_at'])||empty($row['archive_key'])||empty($row['sha256'])||!$row['archive_bytes']){throw new ApiError(404,'DRAW_ARCHIVE_MISSING','Тетрадь или её полный архив недоступны.');}return ArchiveFiles::open($owner,$row['archive_key'],$row['sha256'],(int)$row['archive_bytes']);}public static function state(string$owner,array$row,bool$verify=false):string{if(empty($row['archive_key'])||empty($row['sha256']))return'missing';try{if($verify)fclose(self::open($owner,$row));elseif(!ArchiveFiles::present(ArchiveFiles::directory($owner),$row['archive_key'],(int)$row['archive_bytes']))return'missing';return'available';}catch(ApiError$error){return in_array($error->errorCode,['DRAW_ARCHIVE_FILE_MISSING','DRAW_ARCHIVE_HASH_MISMATCH','DRAW_ARCHIVE_SIZE_MISMATCH'],true)?'missing':'unavailable';}}public static function replace(string$owner,string$book,$file,?string$previous):array{$reference=ArchiveFiles::write($file,$owner);ArchiveCleanup::scheduleReplaced($owner,$reference['key']);DB::run('UPDATE draw_notebooks SET file_key=UNHEX(?),file_sha256=UNHEX(?),file_bytes=? WHERE user_id=? AND id=?',[$reference['key'],$reference['sha256'],$reference['bytes'],$owner,$book]);if($previous!==null)ArchiveCleanup::scheduleReplaced($owner,$previous);return$reference;}public static function referencedFiles(string$owner,array$keys):array{if(!$keys)return[];$slots=implode(',',array_fill(0,count($keys),'UNHEX(?)'));return array_fill_keys(array_column(DB::all("SELECT LOWER(HEX(file_key)) AS file_key FROM draw_notebooks WHERE user_id=? AND file_key IN ($slots)",[$owner,...$keys]),'file_key'),true);}public static function recoveryManifest($file,string$id,string$stamp,string$expected,bool$allowEmpty=false,bool$allowDeleted=false):array{$invalid=static fn()=>new ApiError(422,'DRAW_REPAIR_INVALID','Для восстановления нужна полная копия этой тетради с подходящей историей.');$zip=new ZipArchive();if($zip->open(stream_get_meta_data($file)['uri'],ZipArchive::RDONLY|ZipArchive::CHECKCONS)!==true)throw$invalid();try{$manifest=$zip->statName('notebook.json');$limit=ini_parse_quantity((string)ini_get('memory_limit'));$max=$limit>0?min(32*1024*1024,intdiv($limit,12)):32*1024*1024;if(!$manifest||$manifest['size']<2||$manifest['size']>$max)throw$invalid();$json=$zip->getFromName('notebook.json');if($json===false||hash('crc32b',$json)!==sprintf('%08x',$manifest['crc']))throw$invalid();$data=json_decode($json,true,80);unset($json);$book=$data['book']??[];$journal=$data['journal']??null;$pages=$data['pages']??null;$assets=$data['attachments']??null;$objects=$data['objects']??null;if(($data['format']??null)!=='draw'||($data['version']??null)!==1||($book['id']??null)!==$id||!is_array($journal)||!array_is_list($journal)||!is_array($pages)||!$pages||!is_array($assets)||!is_array($objects)||!is_int($book['revision']??null)||!is_array($book['pageIds']??null)||!is_string($book['title']??null)||(!$allowDeleted&&!empty($book['deleted'])))throw$invalid();$uuid=static fn($value):bool=>is_string($value)&&ArchiveFiles::validOwner($value);$assetIds=[];foreach($assets as$asset){$key=$asset['id']??null;if(!$uuid($key)||isset($assetIds[$key]))throw$invalid();$entry=$zip->statName('assets/'.$key);if(!$entry||$entry['size']<1||$entry['size']!==($asset['size']??null))throw$invalid();$stream=$zip->getStream('assets/'.$key);if(!$stream)throw$invalid();try{$crc=hash_init('crc32b');
+                $prefix = fread($stream, min(1024, $entry['size']));
+                if ($prefix === false || $prefix === '' || !self::validAttachmentHeader($asset['type'] ?? null, $prefix)) {
+                    throw $invalid();
                 }
-                $offset = 0;
-                $length = strlen($chunk);
-                while ($offset < $length) {
-                    $written = fwrite($file, substr($chunk, $offset));
-                    if ($written === false || $written === 0) {
-                        throw new ApiError(507, 'DRAW_ARCHIVE_TEMPORARY', 'Не удалось собрать старый архив во временном хранилище.');
-                    }
-                    $offset += $written;
-                }
-                $bytes += $length;
-            }
-
-            if ($expectedPart === 0 || $bytes === 0) {
-                throw new ApiError(404, 'DRAW_ARCHIVE_MISSING', 'Архив этой тетради не найден ни в файловом хранилище, ни в старых данных MySQL.');
-            }
-            if (!rewind($file)) {
-                throw new ApiError(507, 'DRAW_ARCHIVE_TEMPORARY', 'Не удалось прочитать собранный архив тетради.');
-            }
-            return $file;
-        } catch (\Throwable $error) {
-            fclose($file);
-            throw $error;
-        } finally {
-            $query?->closeCursor();
-            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $buffered);
-        }
-    }
-
-    private static function legacyTableExists(string $table): bool
+                hash_update($crc, $prefix);
+                if (strlen($prefix) + @hash_update_stream($crc, $stream) !== $entry['size']
+                    || hash_final($crc) !== sprintf('%08x', $entry['crc'])) throw $invalid();
+}finally{fclose($stream);}$assetIds[$key]=true;}if($zip->numFiles!==count($assets)+1+(int)($zip->statName('assets/')!==false)||(isset($book['cover'])&&(!is_string($book['cover'])||!isset($assetIds[$book['cover']]))))throw$invalid();$pageIds=[];$hasPdf=false;foreach($pages as$page){$key=$page['id']??null;if(!$uuid($key)||isset($pageIds[$key])||($page['bookId']??null)!==$id||!is_numeric($page['width']??null)||!is_numeric($page['height']??null)||$page['width']<=0||$page['height']<=0)throw$invalid();if(!empty($page['pdf'])){$attachment=$page['pdf']['attachment']??null;if(!$uuid($attachment)||!isset($assetIds[$attachment])||!is_int($page['pdf']['index']??null)||$page['pdf']['index']<0)throw$invalid();$hasPdf=true;}$pageIds[$key]=true;}if(count($pageIds)!==count($book['pageIds']))throw$invalid();foreach($book['pageIds']as$key){if(!$uuid($key)||!isset($pageIds[$key]))throw$invalid();}if(count(array_unique($book['pageIds']))!==count($pageIds))throw$invalid();$objectIds=[];foreach($objects as$object){$key=$object['id']??null;if(!$uuid($key)||isset($objectIds[$key])||($object['bookId']??null)!==$id||!$uuid($object['pageId']??null)||!isset($pageIds[$object['pageId']]))throw$invalid();foreach(['attachment','fontAttachment']as$field){if(isset($object[$field])&&(!$uuid($object[$field])||!isset($assetIds[$object[$field]])))throw$invalid();}$objectIds[$key]=true;}$last=null;$ancestor=false;$seen=[];foreach($journal as$entry){$key=$entry['id']??null;$revision=$entry['revision']??null;if(!$uuid($key)||isset($seen[$key])||($entry['bookId']??null)!==$id||!is_int($revision)||$revision<0||($last!==null&&$revision<=$last)||($ancestor&&$revision!==$last+1)||!is_array($entry['changes']??null))throw$invalid();$last=$revision;$seen[$key]=true;if($key===$expected)$ancestor=true;}$head=$journal?$journal[array_key_last($journal)]['id']:$id;if($head!==$stamp||($last!==null&&$last!==$book['revision'])||($stamp!==$expected&&!$ancestor)||(!$allowEmpty&&!$journal&&!$objects&&!$hasPdf))throw$invalid();return$book;}finally{$zip->close();}}
+    private static function validAttachmentHeader(mixed $type, string $prefix): bool
     {
-        return self::$legacyTables[$table] ??= (bool) DB::one(
-            'SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?',
-            [$table],
-        );
+        return match ($type) {
+            'application/pdf' => preg_match('/%PDF-\d\.\d/', $prefix) === 1,
+            'image/png' => str_starts_with($prefix, "\x89PNG\r\n\x1a\n"),
+            'image/jpeg' => str_starts_with($prefix, "\xff\xd8\xff"),
+            'image/gif' => str_starts_with($prefix, 'GIF87a') || str_starts_with($prefix, 'GIF89a'),
+            'image/webp' => str_starts_with($prefix, 'RIFF') && substr($prefix, 8, 4) === 'WEBP',
+            'image/avif' => substr($prefix, 4, 4) === 'ftyp' && (str_contains($prefix, 'avif') || str_contains($prefix, 'avis')),
+            default => is_string($type) && (str_starts_with($type, 'font/') || $type === 'application/vnd.studpulse.draw.glyphs+json'),
+        };
     }
 
-    public static function clear(string $kind, array $keys): void
-    {
-        [$table, $where] = self::binding($kind, $keys);
-        DB::run("UPDATE $table SET file_key=NULL,file_sha256=NULL,file_bytes=NULL WHERE $where", $keys);
-    }
-
-    public static function referencedFiles(string $owner, array $keys): array
-    {
-        if (!$keys) {
-            return [];
-        }
-        $queries = [];
-        $params = [];
-        $in = implode(',', array_fill(0, count($keys), 'UNHEX(?)'));
-        foreach (self::MAP as [$table]) {
-            $queries[] = "SELECT LOWER(HEX(file_key)) AS file_key FROM $table WHERE user_id=? AND file_key IN ($in)";
-            array_push($params, $owner, ...$keys);
-        }
-        return array_fill_keys(array_column(DB::all(implode(' UNION ALL ', $queries), $params), 'file_key'), true);
-    }
-
-    public static function download($file): never
-    {
-        header('Cache-Control: private, no-store');
-        header('Content-Type: application/zip');
-        header('Content-Disposition: attachment; filename="notebook.draw"');
-        header('Content-Length: '.fstat($file)['size']);
-        rewind($file);
-        fpassthru($file);
-        fclose($file);
-        exit;
-    }
-}
+public static function download($file):never{header('Cache-Control: private, no-store');header('Content-Type: application/zip');header('Content-Disposition: attachment; filename="notebook.draw"');header('Content-Length: '.fstat($file)['size']);rewind($file);fpassthru($file);fclose($file);exit;}}
