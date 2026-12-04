@@ -2,7 +2,10 @@
 set -u
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")" || exit 1
-state="$PWD/storage/notifications"
+source scripts/worker-php.sh || exit 1
+select_worker_php || exit 1
+storage_path=$("${worker_php[@]}" bin/preflight.php --storage-path) || exit 1
+state="$storage_path/notifications"
 script="$PWD/start-worker.sh"
 mkdir -p -- "$state" || exit 1
 command -v flock >/dev/null 2>&1 || { echo "Для запуска нужен flock (util-linux)." >&2; exit 1; }
@@ -21,6 +24,9 @@ run_daily_maintenance() {
         echo "Ежедневная очистка не завершилась. Следующий проход повторит попытку." >&2
     fi
 }
+run_draw_backups() {
+    timeout --kill-after=5s 182s "${worker_php[@]}" bin/draw-backup.php
+}
 case "${1:-}" in
     --status)
         if flock -n 9; then
@@ -38,10 +44,9 @@ case "${1:-}" in
             echo "Планировщик уже занят. Этот проход пропущен."
             exit 0
         fi
-        source scripts/worker-php.sh || exit 1
-        select_worker_php || exit 1
         timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
         result=$?
+        run_draw_backups
         run_daily_maintenance
         if (( result == 75 )); then exit 0; fi
         exit "$result"
@@ -61,7 +66,7 @@ case "${1:-}" in
             exit 1
         fi
         kill -TERM "$pid" || exit 1
-        if flock -w 105 9; then
+        if flock -w 290 9; then
             echo "Планировщик остановлен."
         else
             echo "Планировщик ещё завершает текущую проверку." >&2
@@ -74,8 +79,6 @@ case "${1:-}" in
             exit 1
         fi
         interval=${STUDPULSE_NOTIFY_INTERVAL:-60}
-        source scripts/worker-php.sh || exit 1
-        select_worker_php || exit 1
         if ! command -v timeout >/dev/null 2>&1; then
             echo "Для запуска нужен timeout (GNU coreutils)." >&2
             exit 1
@@ -96,7 +99,7 @@ case "${1:-}" in
             echo "Проверяю уведомления и задачи библиотеки…"
             timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
             result=$?
-            if (( ! stopping )); then run_daily_maintenance; fi
+            if (( ! stopping )); then run_draw_backups; run_daily_maintenance; fi
             delay=$interval
             case "$result" in
                 0) echo "Проверка завершена." ;;
@@ -118,7 +121,7 @@ case "${1:-}" in
         exec bash "$script" --run
         ;;
     *)
-        echo "Использование: bash start-worker.sh [--once|--status|--stop]" >&2
+        echo "Использование: bash start-worker.sh [--once|--status|--stop|--run]" >&2
         exit 1
         ;;
 esac
