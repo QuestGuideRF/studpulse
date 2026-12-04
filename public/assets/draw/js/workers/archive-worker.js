@@ -1,8 +1,1 @@
-self.onmessage=async({data})=>{
-  try{
-    const {encodeArchive,decodeArchive,encodeDelta,decodeDelta}=await import('../export/files.js?v=115');
-    const handler={encode:encodeArchive,decode:decodeArchive,'encode-delta':encodeDelta,'decode-delta':decodeDelta}[data.kind];
-    const value=await handler(data.value);
-    self.postMessage({value});
-  }catch(error){self.postMessage({error:error.message||'Архив не обработан.'});}
-};
+self.onmessage=async({data:{kind:e,value:a}})=>{try{let s;if("sha256"===e){importScripts("../../vendor/js-sha256-0.11.1/sha256.min.js");const{blobStream:e}=await(import("../core/binary.js?v=1")),t=self.sha256.create(),r=e(a).getReader();try{for(;;){const{done:e,value:a}=await r.read();if(e)break;t.update(a)}}finally{r.releaseLock()}s=t.hex()}else{const{encodeArchive:e}=await(import("../export/files.js?v=124"));s=await e(a)}self.postMessage({value:s})}catch(e){self.postMessage({error:e.message||"Архив не обработан."})}};
