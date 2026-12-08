@@ -456,7 +456,9 @@ CREATE TABLE `provider_credentials` (
   `connection_id` char(36) NOT NULL,
   `ciphertext` mediumtext NOT NULL,
   `key_version` varchar(20) NOT NULL,
-  `expires_at` datetime(6) DEFAULT NULL
+  `expires_at` datetime(6) DEFAULT NULL,
+  `study_cache_ciphertext` mediumtext,
+  `study_cache_expires_at` datetime(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `push_subscriptions` (
   `id` char(36) NOT NULL,
@@ -1063,6 +1065,7 @@ CREATE TABLE `draw_drive_backups` (
   `pdf_version` varchar(24) DEFAULT NULL,
   `backup_stamp` char(36) DEFAULT NULL,
   `legacy_cleaned` tinyint(1) NOT NULL DEFAULT 0,
+  `history_state` json DEFAULT NULL,
   `attempts` int unsigned NOT NULL DEFAULT 0,
   `next_at` datetime(6) DEFAULT NULL,
   `error_code` varchar(64) DEFAULT NULL,
@@ -1082,3 +1085,110 @@ CREATE TABLE `draw_catalog` (
   CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE `market_contacts` (
+  `user_id` char(36) NOT NULL,
+  `ciphertext` text NOT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `market_contacts_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_listings` (
+  `id` char(36) NOT NULL,
+  `owner_user_id` char(36) NOT NULL,
+  `kind` enum('task','service') NOT NULL,
+  `title` varchar(180) NOT NULL,
+  `description` text NOT NULL,
+  `category` varchar(24) NOT NULL,
+  `price` decimal(10,2) NOT NULL,
+  `due_at` datetime DEFAULT NULL,
+  `duration_days` smallint unsigned DEFAULT NULL,
+  `state` enum('open','closed','assigned','deleted','moderated') NOT NULL DEFAULT 'open',
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `market_listing_catalog` (`kind`,`state`,`created_at`,`id`),
+  KEY `market_listing_price` (`kind`,`state`,`price`,`id`),
+  KEY `market_listing_owner` (`owner_user_id`,`created_at`),
+  CONSTRAINT `market_listing_user` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_responses` (
+  `id` char(36) NOT NULL,
+  `listing_id` char(36) NOT NULL,
+  `applicant_user_id` char(36) NOT NULL,
+  `comment` text NOT NULL,
+  `price` decimal(10,2) NOT NULL,
+  `due_at` datetime NOT NULL,
+  `state` enum('active','withdrawn','closed','selected') NOT NULL DEFAULT 'active',
+  `active_applicant` char(36) GENERATED ALWAYS AS (IF(`state`='active',`applicant_user_id`,NULL)) STORED,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `market_response_once` (`listing_id`,`active_applicant`),
+  KEY `market_response_applicant` (`applicant_user_id`,`updated_at`),
+  CONSTRAINT `market_response_listing` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `market_response_user` FOREIGN KEY (`applicant_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_orders` (
+  `id` char(36) NOT NULL,
+  `listing_id` char(36) NOT NULL,
+  `response_id` char(36) DEFAULT NULL,
+  `customer_user_id` char(36) NOT NULL,
+  `performer_user_id` char(36) NOT NULL,
+  `source_files` json NOT NULL,
+  `title` varchar(180) NOT NULL,
+  `description` text NOT NULL,
+  `price` decimal(10,2) NOT NULL,
+  `due_at` datetime NOT NULL,
+  `status` enum('pending','in_progress','submitted','revision','awaiting_payment','payment_sent','completed','cancelled') NOT NULL,
+  `cancel_requested_by` char(36) DEFAULT NULL,
+  `accepted_at` datetime(6) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `market_order_response_once` (`response_id`),
+  KEY `market_orders_listing` (`listing_id`,`accepted_at`),
+  KEY `market_orders_customer` (`customer_user_id`,`updated_at`),
+  KEY `market_orders_performer` (`performer_user_id`,`updated_at`),
+  CONSTRAINT `market_order_listing` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `market_order_response` FOREIGN KEY (`response_id`) REFERENCES `market_responses` (`id`),
+  CONSTRAINT `market_order_customer` FOREIGN KEY (`customer_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `market_order_performer` FOREIGN KEY (`performer_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `market_order_cancel_actor` FOREIGN KEY (`cancel_requested_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_order_events` (
+  `id` char(36) NOT NULL,
+  `order_id` char(36) NOT NULL,
+  `actor_user_id` char(36) NOT NULL,
+  `event` varchar(24) NOT NULL,
+  `comment` text NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `market_event_order` (`order_id`,`created_at`,`id`),
+  CONSTRAINT `market_event_order_fk` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `market_event_actor` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_files` (
+  `id` char(36) NOT NULL,
+  `owner_user_id` char(36) NOT NULL,
+  `listing_id` char(36) DEFAULT NULL,
+  `order_id` char(36) DEFAULT NULL,
+  `event_id` char(36) DEFAULT NULL,
+  `kind` enum('source','sample','result') NOT NULL,
+  `original_name` varchar(240) NOT NULL,
+  `mime_type` varchar(120) NOT NULL,
+  `size_bytes` bigint unsigned NOT NULL,
+  `checksum_sha256` char(64) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `market_file_listing` (`listing_id`,`kind`),
+  KEY `market_file_order` (`order_id`,`kind`,`event_id`),
+  CONSTRAINT `market_file_owner` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `market_file_listing_fk` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `market_file_order_fk` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `market_file_event` FOREIGN KEY (`event_id`) REFERENCES `market_order_events` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
