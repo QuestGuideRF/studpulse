@@ -2,3 +2,47 @@
 #dialog[data-draw-sync-details=true]{max-height:min(90vh,90dvh);overflow-y:auto}
 .draw-sync-status{position:relative}
 .draw-sync-status:is(:hover,:focus-visible)::after{content:attr(aria-label);position:absolute;z-index:2;inset-inline-end:0;top:100%;width:max-content;max-width:14rem;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:.76rem;line-height:1.3}
+
+.page-stage,.canvas-input,.glyph-pad {
+    -webkit-user-select:none;
+    user-select:none;
+    -webkit-touch-callout:none;
+    -webkit-user-drag:none;
+    touch-action:none;
+}
+.canvas-paper { pointer-events:none }
+.page-indicators {
+    grid-area:scroll; align-self:start; z-index:2; display:flex; justify-content:space-between;
+    margin:7px 9px 0; pointer-events:none; opacity:0; visibility:hidden;
+    transition:opacity 200ms ease,visibility 200ms;
+}
+.page-indicators.visible,.page-indicators:has(:focus-visible) { opacity:1; visibility:visible }
+.page-indicator {
+    display:inline-flex; align-items:center; align-self:flex-start; min-height:31px; gap:3px;
+    padding:0 8px; border:1px solid var(--line); border-radius:8px; color:var(--text);
+    background:color-mix(in srgb,var(--surface) 88%,transparent); box-shadow:0 2px 8px #0002;
+    white-space:nowrap; font-size:.75rem; font-weight:700; font-variant-numeric:tabular-nums;
+}
+.page-indicator .icon-button { pointer-events:auto; width:33px; height:30px; margin-inline-end:-5px }
+[data-command="zoom-lock"][aria-pressed="true"] { background:var(--accent-wash); color:var(--accent-text) }
+#page-number { padding-inline:4px; min-width:30px; min-height:32px; font-variant-numeric:tabular-nums }
+#page-number:hover { text-decoration:underline }
+.editor:not(.toolbar-left,.toolbar-right,.toolbar-bottom) .editor-body {
+    grid-template-areas:"tools tools" "scroll pages" "status status";
+    grid-template-columns:minmax(0,1fr) auto;
+}
+.toolbar-bottom .editor-body {
+    grid-template-areas:"scroll pages" "tools tools" "status status";
+    grid-template-columns:minmax(0,1fr) auto;
+}
+.toolbar-left .editor-body { grid-template-areas:"tools scroll pages" "status status status"; grid-template-columns:auto minmax(0,1fr) auto }
+.toolbar-right .editor-body { grid-template-areas:"scroll pages tools" "status status status"; grid-template-columns:minmax(0,1fr) auto auto }
+.page-sidebar { grid-template-rows:auto minmax(0,1fr) auto; border-right:0; border-left:1px solid var(--border); z-index:1 }
+.thumb-selection { position:relative }
+.thumb-selection input {
+    position:absolute; inset-block-start:4px; inset-inline-end:4px; width:24px; height:24px; margin:0;
+    accent-color:var(--accent); cursor:pointer;
+}
+.pages-actions { display:flex; justify-content:center; gap:2px; padding:4px 2px; border-top:1px solid var(--border) }
+.pages-actions button { width:38px; height:42px }
+@media (prefers-reduced-motion:reduce) { .page-indicators { transition:none } }
