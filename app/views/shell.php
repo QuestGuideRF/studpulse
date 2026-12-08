@@ -11,19 +11,21 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=120">
-  <?php if(($path??'')==='/login'):?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=118">
-  <link rel="modulepreload" href="/assets/js/api.js?v=119">
+  <link rel="stylesheet" href="/assets/css/app.css?v=121">
+  <?php if (($path ?? '') === '/login') : ?>
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=120">
+  <link rel="modulepreload" href="/assets/js/api.js?v=120">
   <link rel="modulepreload" href="/runtime-config.js">
-  <?php else:?>
+  <?php else : ?>
   <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=122">
-  <?php endif;?>
-  <script type="module" src="/assets/js/app.js?v=128"></script>
+  <?php endif; ?>
+  <script type="module" src="/assets/js/app.js?v=131"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
-  <div id="app"><div class="boot" role="status"><?php if(($path??'')!=='/login'):?><img class="brand-mark" src="/icons/icon.svg?v=2" alt="" width="40" height="40"><?php endif;?><p>Загрузка…</p><div class="skeleton"></div></div></div>
+  <div id="app"><div class="boot" role="status"><?php if (($path ?? '') !== '/login') :
+        ?><img class="brand-mark" src="/icons/icon.svg?v=2" alt="" width="40" height="40"><?php
+                                                endif; ?><p>Загрузка…</p><div class="skeleton"></div></div></div>
   <div id="toasts" aria-live="polite" aria-atomic="true"></div>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <noscript>Для интерактивных функций нужен JavaScript. <a href="https://bars.mpei.ru/BARS_Web" rel="noreferrer">Официальный БАРС МЭИ</a></noscript>
