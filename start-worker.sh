@@ -11,21 +11,42 @@ mkdir -p -- "$state" || exit 1
 command -v flock >/dev/null 2>&1 || { echo "Для запуска нужен flock (util-linux)." >&2; exit 1; }
 exec 9>"$state/worker.lock" || exit 1
 run_daily_maintenance() {
-    local day previous
+    local day previous result
     day=$(date -u +%F) || return
     previous=
     if [[ -f "$state/maintenance-day" ]]; then
         read -r previous < "$state/maintenance-day" || true
     fi
-    [[ "$previous" == "$day" ]] && return
-    if timeout --kill-after=5s 45s "${worker_php[@]}" bin/maintenance.php --purge-expired; then
-        printf '%s\n' "$day" > "$state/maintenance-day"
-    else
-        echo "Ежедневная очистка не завершилась. Следующий проход повторит попытку." >&2
-    fi
+    [[ "$previous" == "$day" ]] && return 0
+    timeout --kill-after=5s 45s "${worker_php[@]}" bin/maintenance.php --purge-expired
+    result=$?
+    case "$result" in
+        0) printf '%s\n' "$day" > "$state/maintenance-day" ;;
+        75) echo "Очистка продолжится при следующем проходе."; return 75 ;;
+        76) echo "Очистка уже выполняется."; return 76 ;;
+        *) echo "Ошибка обслуживания базы (код $result)." >&2; return "$result" ;;
+    esac
 }
 run_draw_backups() {
     timeout --kill-after=5s 182s "${worker_php[@]}" bin/draw-backup.php
+}
+run_pass() {
+    local core draw=0 maintenance=0 result
+    timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
+    core=$?
+    if [[ "${stopping:-0}" == 0 ]]; then
+        run_draw_backups
+        draw=$?
+        run_daily_maintenance
+        maintenance=$?
+    fi
+    for result in "$core" "$draw" "$maintenance"; do
+        case "$result" in 0|75|76) ;; *) return "$result" ;; esac
+    done
+    if (( core == 75 )); then return 75; fi
+    if (( draw == 75 || maintenance == 75 )); then return 77; fi
+    if (( core == 76 || draw == 76 || maintenance == 76 )); then return 76; fi
+    return 0
 }
 case "${1:-}" in
     --status)
@@ -40,15 +61,16 @@ case "${1:-}" in
         fi
         ;;
     --once)
-        if ! flock -n 9; then
-            echo "Планировщик уже занят. Этот проход пропущен."
-            exit 0
-        fi
-        timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
+        flock -n -E 76 9
         result=$?
-        run_draw_backups
-        run_daily_maintenance
-        if (( result == 75 )); then exit 0; fi
+        case "$result" in
+            0) ;;
+            76) echo "Планировщик уже занят. Этот запуск пропущен."; exit 0 ;;
+            *) echo "Ошибка блокировки планировщика (код $result)." >&2; exit "$result" ;;
+        esac
+        run_pass
+        result=$?
+        case "$result" in 75|76|77) exit 0 ;; esac
         exit "$result"
         ;;
     --stop)
@@ -74,10 +96,13 @@ case "${1:-}" in
         fi
         ;;
     --run)
-        if ! flock -n 9; then
-            echo "Планировщик StudPulse уже запущен." >&2
-            exit 1
-        fi
+        flock -n -E 76 9
+        result=$?
+        case "$result" in
+            0) ;;
+            76) echo "Планировщик уже занят. Этот запуск пропущен."; exit 0 ;;
+            *) echo "Ошибка блокировки планировщика (код $result)." >&2; exit "$result" ;;
+        esac
         interval=${STUDPULSE_NOTIFY_INTERVAL:-60}
         if ! command -v timeout >/dev/null 2>&1; then
             echo "Для запуска нужен timeout (GNU coreutils)." >&2
@@ -97,13 +122,14 @@ case "${1:-}" in
         "${worker_php[@]}" bin/preflight.php --mail-runtime
         while (( ! stopping )); do
             echo "Проверяю уведомления и задачи библиотеки…"
-            timeout --kill-after=5s 90s "${worker_php[@]}" bin/cron.php --worker
+            run_pass
             result=$?
-            if (( ! stopping )); then run_draw_backups; run_daily_maintenance; fi
             delay=$interval
             case "$result" in
                 0) echo "Проверка завершена." ;;
                 75) delay=5; echo "Позиция обхода сохранена." ;;
+                76) echo "Часть фоновых задач занята." ;;
+                77) echo "Оставшиеся задачи продолжатся в следующем проходе." ;;
                 124|137) echo "Проверка прервана по тайм-ауту. Следующая попытка — через $interval с." >&2 ;;
                 *) echo "Проверка завершилась с ошибкой (код $result). Подробности выше." >&2 ;;
             esac
