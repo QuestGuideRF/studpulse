@@ -1,1 +1,108 @@
-<?php declare(strict_types=1);namespace StudPulse\Draw;use StudPulse\Database\DB;use StudPulse\Http\ApiError;final class BackupPdf{public static function present(string$owner,array$book):bool{$file=self::open($owner,$book);if($file===null)return false;fclose($file);return true;}public static function open(string$owner,array$book){$path=self::path($owner,$book);if($path===null)return null;clearstatcache(true,$path);if(is_link($path)||!is_file($path))return null;$file=@fopen($path,'rb');if(!$file)return null;if(self::valid($file))return$file;fclose($file);return null;}public static function save(string$owner,string$id,string$stamp,string$upload=''):bool{$committed=DB::transaction(static function()use($owner,$id,$stamp,$upload):?array{if((DB::one('SELECT status FROM users WHERE id=? FOR UPDATE',[$owner])['status']??'')!=='active'){throw new ApiError(403,'DRAW_OWNER','Аккаунт недоступен.');}$book=Archives::lookup($owner,$id,' FOR UPDATE');if(($book['stamp']??null)!==$stamp||!empty($book['archive_cleared_at'])){throw new ApiError(409,'DRAW_VERSION','Тетрадь изменилась на другом устройстве.');}if(Archives::state($owner,$book)!=='available'||($path=self::path($owner,$book))===null){throw new ApiError(409,'DRAW_ARCHIVE_MISSING','Тетрадь или её полный архив недоступны.');}if(self::present($owner,$book)){return[$upload,$book['sha256']];}$upload=$upload?:ArchiveUploads::readyPdf($owner,$id,$stamp,$book['sha256']);if($upload===null)return null;$source=ArchiveUploads::open($owner,$id,$upload,$stamp,$book['sha256'],'pdf');$valid=false;try{if(!($valid=self::valid($source))){throw new ApiError(422,'DRAW_PDF_INVALID','PDF повреждён. Повторите синхронизацию.');}self::publish($source,$path);}finally{fclose($source);if(!$valid)ArchiveUploads::finish($owner,$upload,$id,$stamp,$book['sha256'],'pdf');}return[$upload,$book['sha256']];});if($committed===null)return false;[$completed,$sha]=$committed;if($completed!=='')ArchiveUploads::finish($owner,$completed,$id,$stamp,$sha,'pdf');return true;}private static function path(string$owner,array$book):?string{$key=$book['archive_key']??'';if(!empty($book['archive_cleared_at'])||!ArchiveFiles::validKey($key))return null;$directory=ArchiveFiles::directory($owner);return$directory===null?null:$directory.DIRECTORY_SEPARATOR.$key.'.pdf';}public static function discardConfirmed(string$owner,array$book):void{DB::transaction(static function()use($owner,$book):void{$current=Archives::lookup($owner,$book['id'],' FOR UPDATE');if(($current['archive_key']??null)!==$book['archive_key'])return;$path=self::path($owner,$book);if($path!==null&&is_file($path)&&!@unlink($path)){error_log('Draw: could not remove a confirmed staged PDF.');}});}private static function valid($file):bool{$size=fstat($file)['size'];if($size<12||!rewind($file)||fread($file,5)!=='%PDF-'||fseek($file,-min($size,4096),SEEK_END)!==0)return false;$tail=stream_get_contents($file);return$tail!==false&&preg_match('/%%EOF\s*$/D',$tail)===1&&rewind($file);}private static function publish($source,string$path):void{$stage=dirname($path).DIRECTORY_SEPARATOR.bin2hex(random_bytes(16)).'.tmp';$file=@fopen($stage,'x+b');$error=new ApiError(507,'DRAW_PDF_STORAGE','Не удалось сохранить PDF на StudPulse. Проверьте место и права записи.');if(!$file)throw$error;try{if(!@chmod($stage,0600)||stream_copy_to_stream($source,$file)!==fstat($source)['size']||!fflush($file)||!fsync($file))throw$error;fclose($file);$file=null;if(is_link($path)||!@rename($stage,$path))throw$error;}finally{if(is_resource($file))fclose($file);if(is_file($stage))@unlink($stage);}}}
+<?php
+
+declare(strict_types=1);
+
+namespace StudPulse\Draw;
+
+use StudPulse\Http\ApiError;
+
+/**
+ * Связывает загруженный PDF с конкретным .draw и проверяет его перед отправкой в Google Drive.
+ */
+final class BackupPdf
+{
+    public static function present(string $owner, array $book): bool
+    {
+        return empty($book['archive_cleared_at'])
+            && !empty($book['sha256'])
+            && ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true) !== null;
+    }
+
+    /**
+     * Возвращает заблокированный поток, идентификатор загрузки и проверенный SHA-256.
+     * Храним один временный файл до подтверждения Google. Повторы снова сверяют все байты.
+     *
+     * @return array{file: resource, upload: string, sha256: string}|null
+     */
+    public static function prepare(string $owner, array $book, $archive): ?array
+    {
+        $id = $book['id'];
+        $stamp = $book['stamp'];
+        $archiveSha = $book['sha256'];
+        $upload = ArchiveUploads::readyPdf($owner, $id, $stamp, $archiveSha);
+        if ($upload === null) {
+            return null;
+        }
+
+        try {
+            $file = ArchiveUploads::open($owner, $id, $upload, $stamp, $archiveSha, 'pdf', $sha256);
+        } catch (ApiError $error) {
+            if (in_array($error->errorCode, ['DRAW_UPLOAD_MISSING', 'DRAW_UPLOAD_EXPIRED', 'DRAW_UPLOAD_INCOMPLETE', 'DRAW_UPLOAD_HASH'], true)) {
+                return null;
+            }
+            throw $error;
+        }
+
+        $invalid = false;
+        try {
+            if (
+                ArchiveUploads::readyPdf($owner, $id, $stamp, $archiveSha, $upload, verifiedOnly: true) === null
+                && !BackupPdfStructure::matches($file, self::pageDimensions($archive, $book), $stamp, $archiveSha)
+            ) {
+                $invalid = true;
+                throw new ApiError(422, 'DRAW_PDF_INVALID', 'Структура PDF повреждена или не совпадает с текущим архивом. Сформируйте PDF заново.');
+            }
+            ArchiveUploads::markPdfVerified($owner, $upload, $sha256);
+            return ['file' => $file, 'upload' => $upload, 'sha256' => $sha256];
+        } catch (\Throwable $error) {
+            fclose($file);
+            if ($invalid) {
+                ArchiveUploads::finish($owner, $upload, $id, $stamp, $archiveSha, 'pdf');
+            }
+            throw $error;
+        }
+    }
+
+    private static function pageDimensions($archive, array $book): array
+    {
+        $manifest = Archives::backupManifest($archive, $book);
+        $ids = $manifest['book']['pageIds'];
+        $error = new ApiError(409, 'DRAW_ARCHIVE_MISSING', 'Не удалось прочитать страницы подтверждённого архива Draw.');
+        $pages = array_column($manifest['pages'] ?? [], null, 'id');
+        $dimensions = [];
+        foreach ($ids as $id) {
+            $page = $pages[$id] ?? null;
+            if (!$page || !is_numeric($page['width'] ?? null) || !is_numeric($page['height'] ?? null)) {
+                throw $error;
+            }
+            $dimensions[] = [(float) $page['width'], (float) $page['height']];
+        }
+        return $dimensions;
+    }
+
+    public static function discardConfirmed(string $owner, array $book, ?string $upload): void
+    {
+        $upload ??= ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true);
+        if ($upload !== null) {
+            ArchiveUploads::finish($owner, $upload, $book['id'], $book['stamp'], $book['sha256'], 'pdf');
+        }
+
+        // До перехода на проверку временных загрузок планировщик сохранял отдельный файл рядом с .draw.
+        $directory = ArchiveFiles::directory($owner);
+        if ($directory !== null && ArchiveFiles::validKey($book['archive_key'] ?? '')) {
+            $legacy = $directory . DIRECTORY_SEPARATOR . $book['archive_key'] . '.pdf';
+            if (!is_link($legacy) && is_file($legacy)) {
+                @unlink($legacy);
+            }
+        }
+    }
+
+    public static function runtime(): array
+    {
+        return [
+            'sapi' => PHP_SAPI,
+            'validator' => 'draw-classic-xref',
+            'ready' => PHP_INT_SIZE >= 8 && class_exists(\ZipArchive::class),
+        ];
+    }
+}
