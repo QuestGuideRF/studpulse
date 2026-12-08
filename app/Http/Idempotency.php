@@ -1,1 +1,144 @@
-<?php declare(strict_types=1);namespace StudPulse\Http;use StudPulse\Database\DB;use StudPulse\Integrations\MpeiMailConnections;use StudPulse\Security\Auth;use StudPulse\Security\Crypto;final class Idempotency{public static function execute(Auth$a,Request$r,callable$handler,?array$journal=null,bool$external=false):mixed{$key=$r->header('Idempotency-Key');if(!preg_match('/^[A-Za-z0-9_-]{16,100}$/',$key)){throw new ApiError(400,'IDEMPOTENCY_REQUIRED','Укажите Idempotency-Key (16–100 символов)');}$files=[];foreach(Request::uploadedFiles()as$f){$temp=$f['tmp_name']??null;$checksum=is_string($temp)&&is_uploaded_file($temp)?hash_file('sha256',$temp):null;if(isset($_FILES['file'])){$files['file']=$checksum;}else{$files[]=[$f['name']??null,$checksum,$f['error']??null];}}$membership=$journal??$a->membership;$permissionContext=[$membership['id']??null,$membership['group_id']??null,$membership['term_id']??null,$membership['role']??null,$membership['valid_to']??null,$a->apiToken['id']??'browser'];$payload=$r->method.$r->path.json_encode($r->body,JSON_THROW_ON_ERROR).json_encode($files,JSON_THROW_ON_ERROR).json_encode($permissionContext,JSON_THROW_ON_ERROR);$privateBrowserRequest=str_starts_with($r->path,'/api/v1/mail/')||$r->path==='/api/v1/attendance/qr'||$r->path==='/api/v1/push/config';if($privateBrowserRequest)$a->browserOnly();$digest=$privateBrowserRequest?Crypto::hash($a->session['id'].':'.$payload):hash('sha256',$payload);$hash=hash('sha256',$key);$execute=function()use($a,$r,$handler,$hash,$digest){DB::run('INSERT IGNORE INTO idempotency_keys(user_id,key_hash,request_hash,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 DAY))',[$a->user['id'],$hash,$digest]);$row=DB::one('SELECT * FROM idempotency_keys WHERE user_id=? AND key_hash=? FOR UPDATE',[$a->user['id'],$hash]);if(!hash_equals($row['request_hash'],$digest)){throw new ApiError(409,'IDEMPOTENCY_CONFLICT','Этот ключ уже использован для другого запроса');}if($row['response_json']!==null){$stored=json_decode($row['response_json'],true,32,JSON_THROW_ON_ERROR);if(str_starts_with($r->path,'/api/v1/mail/drafts/')&&isset($stored['sealed'])){$reply=json_decode(Crypto::decrypt($stored['sealed']),true,32,JSON_THROW_ON_ERROR);if(($reply['hash']??'')!==$hash)throw new \RuntimeException('Invalid draft operation binding');if(!MpeiMailConnections::find($a->session['id'])){throw new ApiError(403,'MPEI_MAIL_CONNECT','Подключение к почте уже завершено.');}return$reply['result'];}return$stored;}if($r->path==='/api/v1/mail/send'){DB::run('UPDATE idempotency_keys SET response_json=? WHERE user_id=? AND key_hash=?',[json_encode(['sent'=>false,'deliveryUnknown'=>true],JSON_THROW_ON_ERROR),$a->user['id'],$hash]);}$result=$handler();$stored=$result;if(in_array($r->path,['/api/v1/widgets','/api/v1/widgets/access'],true)&&is_array($stored)){unset($stored['accessKey'],$stored['token']);}if($r->path==='/api/v1/tokens'&&is_array($stored)){unset($stored['token']);$stored['message']='Токен уже был показан один раз. Создайте новый, если не сохранили его.';}if($r->path==='/api/v1/calendar/subscriptions'&&is_array($stored)){unset($stored['url']);$stored['message']='Ссылка уже была показана один раз. Создайте новую, если не сохранили её.';}if($r->path==='/api/v1/integrations/google/connect'&&is_array($stored)){unset($stored['url']);$stored['message']='OAuth ссылка уже выдана. Начните новое подключение при необходимости.';}if(str_starts_with($r->path,'/api/v1/mail/drafts/')){$stored=['sealed'=>Crypto::encrypt(json_encode(['hash'=>$hash,'result'=>$result],JSON_THROW_ON_ERROR))];}DB::run('UPDATE idempotency_keys SET response_json=?,response_status=200 WHERE user_id=? AND key_hash=?',[json_encode($stored,JSON_THROW_ON_ERROR),$a->user['id'],$hash]);return$result;};if(!$external)return DB::transaction($execute);$lock='idem:'.substr(hash('sha256',$a->user['id'].$hash),0,59);if(!(int)DB::one('SELECT GET_LOCK(?,0) AS acquired',[$lock])['acquired']){throw new ApiError(409,'IDEMPOTENCY_IN_PROGRESS','Запрос ещё выполняется');}try{return$execute();}finally{DB::run('SELECT RELEASE_LOCK(?)',[$lock]);}}}
+<?php
+
+declare(strict_types=1);
+
+namespace StudPulse\Http;
+
+use StudPulse\Database\DB;
+use StudPulse\Integrations\MpeiMailConnections;
+use StudPulse\Security\Auth;
+use StudPulse\Security\Crypto;
+
+/**
+ * Связывает ключ операции с владельцем, содержимым запроса и подтверждённым ответом.
+ */
+final class Idempotency
+{
+    /**
+     * Связывает ключ с телом запроса, контрольными суммами вложений и контекстом прав. При повторе отдаёт
+     * сохранённый результат, а несовпадение запроса считается конфликтом.
+     * Обычная операция и запись результата выполняются в одной транзакции. Для внешних эффектов и операций
+     * СтудМаркета используется именованная блокировка, чтобы конкурентный повтор получил явный статус
+     * выполнения.
+     * Ответы с одноразовыми секретами очищаются перед сохранением. Ответы черновиков почты дополнительно
+     * связаны с сессией и шифруются.
+     */
+    public static function execute(Auth $a, Request $r, callable $handler, ?array $journal = null, bool $external = false): mixed
+    {
+        $key = $r->header('Idempotency-Key');
+        if (!preg_match('/^[A-Za-z0-9_-]{16,100}$/', $key)) {
+            throw new ApiError(400, 'IDEMPOTENCY_REQUIRED', 'Укажите Idempotency-Key (16–100 символов)');
+        }
+
+        $fileFingerprints = [];
+        foreach (Request::uploadedFiles() as $upload) {
+            $temporaryPath = $upload['tmp_name'] ?? null;
+            $checksum = is_string($temporaryPath) && is_uploaded_file($temporaryPath) ? hash_file('sha256', $temporaryPath) : null;
+            if (isset($_FILES['file'])) {
+                $fileFingerprints['file'] = $checksum;
+            } else {
+                $fileFingerprints[] = [$upload['name'] ?? null, $checksum, $upload['error'] ?? null];
+            }
+        }
+
+        $market = str_starts_with($r->path, '/api/v1/market/');
+        $membership = $market ? null : $journal ?? $a->membership;
+        $permissionContext = [
+            $membership['id'] ?? null,
+            $membership['group_id'] ?? null,
+            $membership['term_id'] ?? null,
+            $membership['role'] ?? null,
+            $membership['valid_to'] ?? null,
+            $a->apiToken['id'] ?? 'browser',
+        ];
+        $payload = $r->method . $r->path . json_encode($r->body, JSON_THROW_ON_ERROR) . json_encode($fileFingerprints, JSON_THROW_ON_ERROR)
+            . json_encode($permissionContext, JSON_THROW_ON_ERROR);
+        $privateBrowserRequest = str_starts_with($r->path, '/api/v1/mail/') || $r->path === '/api/v1/attendance/qr' || $r->path === '/api/v1/push/config';
+        if ($privateBrowserRequest) {
+            $a->browserOnly();
+        }
+        $requestHash = $privateBrowserRequest ? Crypto::hash($a->session['id'] . ':' . $payload) : hash('sha256', $payload);
+        $keyHash = hash('sha256', $key);
+        $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash) {
+            DB::run(
+                'INSERT IGNORE INTO idempotency_keys(user_id,key_hash,request_hash,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 DAY))',
+                [$a->user['id'], $keyHash, $requestHash]
+            );
+            $receipt = DB::one(
+                'SELECT * FROM idempotency_keys WHERE user_id=? AND key_hash=? FOR UPDATE',
+                [$a->user['id'], $keyHash]
+            );
+            if (!hash_equals($receipt['request_hash'], $requestHash)) {
+                throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Этот ключ уже использован для другого запроса');
+            }
+            if ($receipt['response_json'] !== null) {
+                $cachedResponse = json_decode($receipt['response_json'], true, 32, JSON_THROW_ON_ERROR);
+                if (str_starts_with($r->path, '/api/v1/mail/drafts/') && isset($cachedResponse['sealed'])) {
+                    $reply = json_decode(Crypto::decrypt($cachedResponse['sealed']), true, 32, JSON_THROW_ON_ERROR);
+                    if (($reply['hash'] ?? '') !== $keyHash) {
+                        throw new \RuntimeException('Invalid draft operation binding');
+                    }
+                    if (!MpeiMailConnections::find($a->session['id'])) {
+                        throw new ApiError(403, 'MPEI_MAIL_CONNECT', 'Подключение к почте уже завершено.');
+                    }
+
+                    return $reply['result'];
+                }
+                return $cachedResponse;
+            }
+            if ($r->path === '/api/v1/mail/send') {
+                DB::run(
+                    'UPDATE idempotency_keys SET response_json=? WHERE user_id=? AND key_hash=?',
+                    [
+                        json_encode(['sent' => false, 'deliveryUnknown' => true], JSON_THROW_ON_ERROR),
+                        $a->user['id'],
+                        $keyHash,
+                    ]
+                );
+            }
+            $result = $handler();
+            $cachedResponse = $result;
+            if (
+                in_array($r->path, ['/api/v1/widgets', '/api/v1/widgets/access'], true)
+                && is_array($cachedResponse)
+            ) {
+                unset($cachedResponse['accessKey'], $cachedResponse['token']);
+            }
+            if ($r->path === '/api/v1/tokens' && is_array($cachedResponse)) {
+                unset($cachedResponse['token']);
+                $cachedResponse['message'] = 'Токен уже был показан один раз. Создайте новый, если не сохранили его.';
+            }
+            if ($r->path === '/api/v1/calendar/subscriptions' && is_array($cachedResponse)) {
+                unset($cachedResponse['url']);
+                $cachedResponse['message'] = 'Ссылка уже была показана один раз. Создайте новую, если не сохранили её.';
+            }
+            if ($r->path === '/api/v1/integrations/google/connect' && is_array($cachedResponse)) {
+                unset($cachedResponse['url']);
+                $cachedResponse['message'] = 'OAuth ссылка уже выдана. Начните новое подключение при необходимости.';
+            }
+            if (str_starts_with($r->path, '/api/v1/mail/drafts/')) {
+                $cachedResponse = ['sealed' => Crypto::encrypt(json_encode(['hash' => $keyHash, 'result' => $result], JSON_THROW_ON_ERROR))];
+            }
+            DB::run(
+                'UPDATE idempotency_keys SET response_json=?,response_status=200 WHERE user_id=? AND key_hash=?',
+                [json_encode($cachedResponse, JSON_THROW_ON_ERROR), $a->user['id'], $keyHash]
+            );
+
+            return $result;
+        };
+        if (!$external && !$market) {
+            return DB::transaction($executeOnce);
+        }
+
+        $lockName = 'idem:' . substr(hash('sha256', $a->user['id'] . $keyHash), 0, 59);
+        if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lockName])['acquired']) {
+            throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Запрос ещё выполняется');
+        }
+
+        try {
+            return $external ? $executeOnce() : DB::transaction($executeOnce);
+        } finally {
+            DB::run('SELECT RELEASE_LOCK(?)', [$lockName]);
+        }
+    }
+}
