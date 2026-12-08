@@ -1,1 +1,350 @@
-<?php declare(strict_types=1);namespace StudPulse\Http;use StudPulse\Config;use StudPulse\Security\{Auth,RateLimit};use StudPulse\Domain\Notices;use StudPulse\Integrations\DriveLibrary;final class Router{public function dispatch(Request$r):mixed{if(Config::get('APP_ENV')===''){throw new ApiError(503,'SERVER_CONFIGURATION','Серверу StudPulse нужна рабочая конфигурация .env.');}Config::validate();$drawChunk=$r->method==='PUT'&&preg_match('~^/api/v1/draw/uploads/[a-f0-9-]{36}$~iD',$r->path);RateLimit::check(($drawChunk?'draw-chunk-ip:':'ip:').($_SERVER['REMOTE_ADDR']??''),600);if($r->method==='POST'&&preg_match('~^/api/v1/auth/bars/(login|send-code|code|profile|cancel)$~',$r->path,$match)){return(new BarsAuthController())->handle($r,$match[1]);}$a=new Auth($r);if($r->path==='/api/v1/session'&&$r->method==='GET'){$a->refreshBarsMembership();return['user'=>$a->publicUser(true),'csrf'=>$a->csrf()];}$path=substr($r->path,strlen('/api/v1'));foreach(require ROOT.'/api/routes.php'as[$method,$pattern,$scope,$class,$action,$style]){if($method!==$r->method){continue;}$regex='~^'.str_replace(['{id}','{example}'],['([a-fA-F0-9-]{36})','([a-fA-F0-9-]{36})'],$pattern).'$~';if(!preg_match($regex,$path,$match)){continue;}$a->require($scope);RateLimit::check(($drawChunk?'draw-chunk-user:':'user:').$a->user['id'],300);if($a->apiToken){RateLimit::check('token:'.$a->apiToken['id'],120);}$invoke=function()use($a,$r,$class,$action,$style,$match){if($class===null){return match($action){'me'=>$a->publicUser(),'logout'=>(new SettingsController())->logout($a),'logoutAll'=>(new SettingsController())->logout($a,true),default=>throw new ApiError(404,'NOT_FOUND','Не найдено')};}$controller=new$class();return match($style){'auth'=>$controller->$action($a),'request'=>$controller->$action($a,$r),'id'=>$controller->$action($a,$match[1]),'requestId'=>$controller->$action($a,$r,$match[1]),'requestIds'=>$controller->$action($a,$r,$match[1],$match[2]),default=>throw new \LogicException('Invalid route')};};if(!in_array($method,['GET','HEAD'],true)){$a->verifyCsrf($r);if($drawChunk&&$pattern==='/draw/uploads/{id}')return$invoke();RateLimit::check('mutation:'.$a->user['id'],60);$journal=match(true){$scope===Auth::JOURNAL_WRITE=>$a->journal(allowToken:true),str_starts_with($pattern,'/headman/classes'),str_starts_with($pattern,'/headman/attendance')=>$a->journal(),default=>null,};$external=str_starts_with($pattern,'/draw/')||in_array($pattern,['/privacy/delete','/integrations/google/backup','/integrations/google/disconnect','/integrations/google/restore/preview','/integrations/google/sync/folder','/integrations/google/library/retry','/materials/{id}/drive','/push/test','/notifications/refresh','/rating/group/report','/mail/connection','/mail/send','/mail/sync','/mail/read-all','/mail/drafts/{id}','/mail/message/flags','/mail/message/visibility','/push/config','/attendance/qr'],true);$result=Idempotency::execute($a,$r,$invoke,$journal,$external);Notices::deliverPublished();if($pattern==='/materials/{id}/files'&&$method==='POST'){if(!empty($result['groupMaterial'])){$result['drive']=self::syncCopies($r,$result['materialId'],'copy',array_column($result['files'],'id'));}}elseif($method==='DELETE'&&in_array($pattern,['/materials/{id}','/files/{id}'],true)){if(!empty($result['groupMaterial']))$result['drive']=self::syncCopies($r,$result['materialId'],'delete');MaterialsController::releaseDeletedFiles($result['materialId']);}if(is_array($result))unset($result['groupMaterial']);return$result;}return$invoke();}throw new ApiError(404,'NOT_FOUND','Маршрут не найден');}private static function syncCopies(Request$r,string$material,string$phase,array$files=[]):array{try{return DriveLibrary::execute(material:$material,phase:$phase,files:$files);}catch(\Throwable$error){error_log('StudPulse Drive copies: '.get_class($error).' · '.$r->correlationId);return['completed'=>0,'failed'=>1,'errorCode'=>'DRIVE_INTERNAL','next'=>null];}}public static function respond(mixed$data,Request$r,int$status=200):never{if($r->path==='/api/v1/campus/buildings'){$etag='"'.hash('sha256',json_encode($data,JSON_THROW_ON_ERROR)).'"';header('ETag: '.$etag);header('Cache-Control: private, max-age=3600');if($r->header('If-None-Match')===$etag){http_response_code(304);exit;}}$json=json_encode(['data'=>$data,'error'=>null,'meta'=>['correlationId'=>$r->correlationId,'serverTime'=>gmdate('c')]],JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR);http_response_code($status);header('Content-Type: application/json; charset=utf-8');if($r->path!=='/api/v1/campus/buildings'){header('Cache-Control: private, no-store');}header('X-Request-ID: '.$r->correlationId);echo$json;exit;}public static function error(\Throwable$e,?Request$r=null):never{$id=$r?->correlationId??bin2hex(random_bytes(12));$api=$e instanceof ApiError;if(!$api){$dir=Config::storage().'/logs';if(!is_dir($dir)){@mkdir($dir,0700,true);}$record=['at'=>gmdate('c'),'correlationId'=>$id,'exception'=>get_class($e),'category'=>'internal_dependency_failure','file'=>basename($e->getFile()),'line'=>$e->getLine()];if($e instanceof \PDOException){$record['sqlState']=(string)($e->errorInfo[0]??$e->getCode());$record['driverCode']=(int)($e->errorInfo[1]??0);$record+=\StudPulse\Database\DB::queryDiagnostic($e);}@file_put_contents($dir.'/app-'.gmdate('Y-m-d').'.log',json_encode($record)."\n",FILE_APPEND|LOCK_EX);if($e instanceof \PDOException){$driver=(int)($e->errorInfo[1]??0);[$code,$message]=match($driver){1044,1045=>['DB_ACCESS_DENIED','MySQL отклонил доступ. Проверьте пользователя, пароль и права на базу в DATABASE_URL.'],1049=>['DB_DATABASE_MISSING','База из DATABASE_URL не найдена на MySQL-сервере.'],1146=>['DB_TABLE_MISSING','Запросу нужна таблица, которой нет в базе. Для диагностики сообщите администратору код запроса.'],1054=>['DB_COLUMN_MISSING','Структура таблиц БД не соответствует коду: отсутствует нужный столбец.'],1142,1143=>['DB_PERMISSION_DENIED','У пользователя MySQL нет права выполнить нужную операцию с таблицей.'],2002,2003,2006,2013=>['DB_CONNECTION_ERROR','Не удалось связаться с MySQL. Проверьте сервер и порт в DATABASE_URL.'],default=>['DB_OPERATION_FAILED','MySQL не выполнил операцию. Для диагностики используйте код MySQL и код запроса.'],};$e=new ApiError(503,$code,$message,['mysqlCode'=>$driver]);$api=true;}}$status=$api?$e->status:503;http_response_code($status);header('Content-Type: application/json; charset=utf-8');header('Cache-Control: private, no-store');header('X-Request-ID: '.$id);$details=$api?$e->details:[];if(isset($details['retryAfter'])){header('Retry-After: '.(int)$details['retryAfter']);}echo json_encode(['data'=>null,'error'=>array_merge(['code'=>$api?$e->errorCode:'SERVICE_UNAVAILABLE','message'=>$api?$e->getMessage():'Сервис временно недоступен. Проверьте конфигурацию и подключение к БД.','correlationId'=>$id],$details),'meta'=>['correlationId'=>$id]],JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR);exit;}}
+<?php
+
+declare(strict_types=1);
+
+namespace StudPulse\Http;
+
+use StudPulse\Config;
+use StudPulse\Security\{Auth, RateLimit};
+use StudPulse\Domain\Notices;
+use StudPulse\Integrations\DriveLibrary;
+
+/**
+ * Выбирает обработчик API и применяет общие проверки доступа, CSRF, частоты и повторных запросов.
+ */
+final class Router
+{
+    /**
+     * Сопоставляет HTTP-метод и путь с таблицей маршрутов. Права, ограничения частоты и CSRF проверяются
+     * до вызова изменяющих операций.
+     * Двоичные части Draw и СтудМаркета используют отдельный путь повторной отправки. Целостность повтора
+     * проверяется по диапазону и контрольной сумме.
+     */
+    public function dispatch(Request $r): mixed
+    {
+        if (Config::get('APP_ENV') === '') {
+            throw new ApiError(503, 'SERVER_CONFIGURATION', 'Серверу StudPulse нужна рабочая конфигурация .env.');
+        }
+
+        Config::validate();
+        $drawChunk = $r->method === 'PUT' && preg_match('~^/api/v1/draw/uploads/[a-f0-9-]{36}$~iD', $r->path);
+        $marketUpload = preg_match('~^/api/v1/market/uploads(?:/[a-f0-9-]{36}/[a-f0-9-]{36})?$~D', $r->path) === 1;
+        RateLimit::check(
+            ($marketUpload ? 'market-upload-ip:' : ($drawChunk ? 'draw-chunk-ip:' : 'ip:')) . ($_SERVER['REMOTE_ADDR'] ?? ''),
+            $marketUpload ? 3600 : 600
+        );
+        if (
+            $r->method === 'POST'
+            && preg_match('~^/api/v1/auth/bars/(login|send-code|code|profile|cancel)$~', $r->path, $match)
+        ) {
+            return (new BarsAuthController())->handle($r, $match[1]);
+        }
+
+        $auth = new Auth($r);
+        if ($r->path === '/api/v1/session' && $r->method === 'GET') {
+            $auth->refreshBarsMembership();
+
+            return ['user' => $auth->publicUser(true), 'csrf' => $auth->csrf()];
+        }
+        $apiPath = substr($r->path, strlen('/api/v1'));
+        foreach (
+            require ROOT . '/api/routes.php' as [
+                $method,
+                $pattern,
+                $scope,
+                $class,
+                $action,
+                $style,
+            ]
+        ) {
+            if ($method !== $r->method) {
+                continue;
+            }
+            $routeRegex = '~^' . str_replace(['{id}', '{example}'], ['([a-fA-F0-9-]{36})', '([a-fA-F0-9-]{36})'], $pattern) . '$~';
+            if (!preg_match($routeRegex, $apiPath, $match)) {
+                continue;
+            }
+            $auth->require($scope);
+            if (str_starts_with($pattern, '/market/')) {
+                \StudPulse\Domain\Market::student($auth);
+            }
+            RateLimit::check(
+                ($marketUpload ? 'market-upload-user:' : ($drawChunk ? 'draw-chunk-user:' : 'user:')) . $auth->user['id'],
+                $marketUpload ? 1800 : 300
+            );
+            if ($auth->apiToken) {
+                RateLimit::check('token:' . $auth->apiToken['id'], 120);
+            }
+            $invokeController = function () use ($auth, $r, $class, $action, $style, $match) {
+                if ($class === null) {
+                    return match ($action) {
+                        'me' => $auth->publicUser(),
+                        'logout' => (new SettingsController())->logout($auth),
+                        'logoutAll' => (new SettingsController())->logout($auth, true),
+                        default => throw new ApiError(404, 'NOT_FOUND', 'Не найдено'),
+                    };
+                }
+
+                $controller = new $class();
+
+                return match ($style) {
+                    'auth' => $controller->{$action}($auth),
+                    'request' => $controller->{$action}($auth, $r),
+                    'id' => $controller->{$action}($auth, $match[1]),
+                    'requestId' => $controller->{$action}($auth, $r, $match[1]),
+                    'requestIds' => $controller->{$action}($auth, $r, $match[1], $match[2]),
+                    default => throw new \LogicException('Invalid route'),
+                };
+            };
+            if (!in_array($method, ['GET', 'HEAD'], true)) {
+                $auth->verifyCsrf($r);
+                if ($drawChunk && $pattern === '/draw/uploads/{id}') {
+                    return $invokeController();
+                }
+                if ($marketUpload) {
+                    if ($action === 'uploadChunk') {
+                        return $invokeController();
+                    }
+
+                    // Byte ranges and checksums make each chunk replayable.
+                    RateLimit::check('market-upload-begin:' . $auth->user['id'], 120);
+
+                    return Idempotency::execute($auth, $r, $invokeController, external: true);
+                }
+                RateLimit::check('mutation:' . $auth->user['id'], 60);
+                if (str_starts_with($pattern, '/market/')) {
+                    ignore_user_abort(true);
+                    $handler = $invokeController;
+                    $invokeController = static function () use ($handler, $action, $auth) {
+                        if (
+                            in_array(
+                                $action,
+                                [
+                                    'create',
+                                    'respond',
+                                    'requestService',
+                                    'attachments',
+                                    'result',
+                                ],
+                                true
+                            )
+                        ) {
+                            RateLimit::check('market:' . $action . ':' . $auth->user['id'], 30);
+                        }
+                        return $handler();
+                    };
+                }
+                if ($pattern === '/reports' && ($r->body['targetType'] ?? null) === 'market') {
+                    RateLimit::check('market:report:' . $auth->user['id'], 10, 3600);
+                }
+                $journalScope = match (true) {
+                    $scope === Auth::JOURNAL_WRITE => $auth->journal(allowToken: true),
+                    str_starts_with($pattern, '/headman/classes'), str_starts_with($pattern, '/headman/attendance') => $auth->journal(),
+                    default => null,
+                };
+                $external = str_starts_with($pattern, '/draw/') || in_array(
+                    $pattern,
+                    [
+                        '/privacy/delete',
+                        '/integrations/google/backup',
+                        '/integrations/google/disconnect',
+                        '/integrations/google/restore/preview',
+                        '/integrations/google/sync/folder',
+                        '/integrations/google/library/retry',
+                        '/materials/{id}/drive',
+                        '/push/test',
+                        '/notifications/refresh',
+                        '/rating/group/report',
+                        '/mail/connection',
+                        '/mail/send',
+                        '/mail/sync',
+                        '/mail/read-all',
+                        '/mail/drafts/{id}',
+                        '/mail/message/flags',
+                        '/mail/message/visibility',
+                        '/push/config',
+                        '/attendance/qr',
+                    ],
+                    true
+                );
+                $response = Idempotency::execute($auth, $r, $invokeController, $journalScope, $external);
+                if (!str_starts_with($pattern, '/market/')) {
+                    Notices::deliverPublished();
+                }
+                if ($pattern === '/materials/{id}/files' && $method === 'POST') {
+                    if (!empty($response['groupMaterial'])) {
+                        $response['drive'] = self::syncCopies(
+                            $r,
+                            $response['materialId'],
+                            'copy',
+                            array_column($response['files'], 'id')
+                        );
+                    }
+                } elseif ($method === 'DELETE' && in_array($pattern, ['/materials/{id}', '/files/{id}'], true)) {
+                    if (!empty($response['groupMaterial'])) {
+                        $response['drive'] = self::syncCopies($r, $response['materialId'], 'delete');
+                    }
+                    MaterialsController::releaseDeletedFiles($response['materialId']);
+                }
+                if (is_array($response)) {
+                    unset($response['groupMaterial']);
+                }
+                return $response;
+            }
+            return $invokeController();
+        }
+
+        throw new ApiError(404, 'NOT_FOUND', 'Маршрут не найден');
+    }
+
+    /**
+     * Пробует обработать связанные копии материалов после основного действия. Сбой Google Drive
+     * возвращается как состояние синхронизации.
+     */
+    private static function syncCopies(Request $r, string $material, string $phase, array $files = []): array
+    {
+        try {
+            return DriveLibrary::execute(material: $material, phase: $phase, files: $files);
+        } catch (\Throwable $error) {
+            error_log('StudPulse Drive copies: ' . get_class($error) . ' · ' . $r->correlationId);
+
+            return ['completed' => 0, 'failed' => 1, 'errorCode' => 'DRIVE_INTERNAL', 'next' => null];
+        }
+    }
+
+    /**
+     * Выдаёт общий JSON-конверт. Если FastCGI завершил ответ СтудМаркета, отправка push-уведомлений может
+     * продолжиться после подтверждения клиенту.
+     */
+    public static function respond(mixed $data, Request $r, int $status = 200): never
+    {
+        if ($r->path === '/api/v1/campus/buildings') {
+            $etag = '"' . hash('sha256', json_encode($data, JSON_THROW_ON_ERROR)) . '"';
+            header('ETag: ' . $etag);
+            header('Cache-Control: private, max-age=3600');
+            if ($r->header('If-None-Match') === $etag) {
+                http_response_code(304);
+                exit;
+            }
+        }
+        $json = json_encode(
+            [
+                'data' => $data,
+                'error' => null,
+                'meta' => ['correlationId' => $r->correlationId, 'serverTime' => gmdate('c')],
+            ],
+            JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR
+        );
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        if ($r->path !== '/api/v1/campus/buildings') {
+            header('Cache-Control: private, no-store');
+        }
+        header('X-Request-ID: ' . $r->correlationId);
+        echo $json;
+        if (
+            !in_array($r->method, ['GET', 'HEAD'], true)
+            && str_starts_with($r->path, '/api/v1/market/')
+            && function_exists('fastcgi_finish_request')
+            && fastcgi_finish_request()
+        ) {
+            try {
+                Notices::deliverPublished();
+            } catch (\Throwable) {
+                error_log('StudPulse: Market Web Push deferred to cron');
+            }
+        }
+        exit;
+    }
+
+    /**
+     * Преобразует исключения во внешний код ошибки и связывает их с идентификатором запроса. Для ошибок
+     * MySQL журнал хранит технический контекст, а API получает контролируемый ответ.
+     */
+    public static function error(\Throwable $e, ?Request $r = null): never
+    {
+        $id = $r?->correlationId ?? bin2hex(random_bytes(12));
+        $api = $e instanceof ApiError;
+        if (!$api) {
+            $dir = Config::storage() . '/logs';
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0700, true);
+            }
+            $record = [
+                'at' => gmdate('c'),
+                'correlationId' => $id,
+                'exception' => get_class($e),
+                'category' => 'internal_dependency_failure',
+                'file' => basename($e->getFile()),
+                'line' => $e->getLine(),
+            ];
+            if ($e instanceof \PDOException) {
+                $record['sqlState'] = (string) ($e->errorInfo[0] ?? $e->getCode());
+                $record['driverCode'] = (int) ($e->errorInfo[1] ?? 0);
+                $record += \StudPulse\Database\DB::queryDiagnostic($e);
+            }
+            @file_put_contents(
+                $dir . '/app-' . gmdate('Y-m-d') . '.log',
+                json_encode($record) . "\n",
+                FILE_APPEND | LOCK_EX
+            );
+            if ($e instanceof \PDOException) {
+                $driver = (int) ($e->errorInfo[1] ?? 0);
+                [$code, $message] = match ($driver) {
+                    1044, 1045 => [
+                        'DB_ACCESS_DENIED',
+                        'MySQL отклонил доступ. Проверьте пользователя, пароль и права на базу в DATABASE_URL.',
+                    ],
+                    1049 => ['DB_DATABASE_MISSING', 'База из DATABASE_URL не найдена на MySQL-сервере.'],
+                    1146 => [
+                        'DB_TABLE_MISSING',
+                        'Запросу нужна таблица, которой нет в базе. Для диагностики сообщите администратору код запроса.',
+                    ],
+                    1054 => [
+                        'DB_COLUMN_MISSING',
+                        'Структура таблиц БД не соответствует коду: отсутствует нужный столбец.',
+                    ],
+                    1142, 1143 => [
+                        'DB_PERMISSION_DENIED',
+                        'У пользователя MySQL нет права выполнить нужную операцию с таблицей.',
+                    ],
+                    2002, 2003, 2006, 2013 => [
+                        'DB_CONNECTION_ERROR',
+                        'Не удалось связаться с MySQL. Проверьте сервер и порт в DATABASE_URL.',
+                    ],
+                    default => [
+                        'DB_OPERATION_FAILED',
+                        'MySQL не выполнил операцию. Для диагностики используйте код MySQL и код запроса.',
+                    ],
+                };
+                $e = new ApiError(503, $code, $message, ['mysqlCode' => $driver]);
+                $api = true;
+            }
+        }
+        $status = $api ? $e->status : 503;
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: private, no-store');
+        header('X-Request-ID: ' . $id);
+        $details = $api ? $e->details : [];
+        if (isset($details['retryAfter'])) {
+            header('Retry-After: ' . (int) $details['retryAfter']);
+        }
+        echo json_encode(
+            [
+                'data' => null,
+                'error' => array_merge(
+                    [
+                        'code' => $api ? $e->errorCode : 'SERVICE_UNAVAILABLE',
+                        'message' => $api ? $e->getMessage() : 'Сервис временно недоступен. Проверьте конфигурацию и подключение к БД.',
+                        'correlationId' => $id,
+                    ],
+                    $details
+                ),
+                'meta' => ['correlationId' => $id],
+            ],
+            JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR
+        );
+        exit;
+    }
+}
