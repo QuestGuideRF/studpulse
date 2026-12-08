@@ -1,8 +1,791 @@
-<?php declare(strict_types=1);namespace StudPulse\Http;use StudPulse\Bars\ProviderFactory;use StudPulse\Config;use StudPulse\Database\DB;use StudPulse\Domain\{GroupRating,GroupRatingReport,Preferences,Widgets};use StudPulse\Integrations\{MpeiMailCache,MpeiMailConnections};use StudPulse\Security\{Auth,Crypto};final class WidgetsController{private const TOKEN_NAME='StudPulse Widgets';private const TOKEN_SCOPE='widgets:read';public function list(Auth$auth):array{$auth->browserOnly();$rows=DB::all('SELECT id,name,config,revision,updated_at FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL ORDER BY updated_at DESC,id',[$auth->user['id']]);foreach($rows as&$row){$row['config']=Widgets::validate(json_decode($row['config'],true,32,JSON_THROW_ON_ERROR));$row['revision']=(int)$row['revision'];}return['items'=>$rows,'design'=>Widgets::design(),'access'=>$rows?$this->access($auth):null];}public function show(Auth$auth,string$id):array{$auth->browserOnly();return$this->owned($auth,$id);}public function create(Auth$auth,Request$request):array{$auth->browserOnly();$config=Widgets::validate($request->body['config']??[]);$user=$auth->user['id'];return$this->accessChange($user,function()use($user,$config):array{$first=!$this->activeWidget($user);$id=DB::id();DB::run('INSERT INTO scriptable_widgets(id,user_id,name,config) VALUES(?,?,?,CAST(? AS JSON))',[$id,$user,$config['name'],json_encode($config,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)]);$created=['id'=>$id,'name'=>$config['name'],'config'=>$config,'revision'=>1];if($first&&!$this->currentToken($user))$created['accessKey']=$this->newAccessKey($user);return$created;});}public function update(Auth$auth,Request$request,string$id):array{$auth->browserOnly();$row=$this->owned($auth,$id);$revision=$request->body['revision']??null;if(!is_int($revision)||$revision<1)throw new ApiError(422,'REVISION_REQUIRED','Укажите версию конфигурации.');$config=Widgets::validate($request->body['config']??[],$row['config']);$updated=DB::run('UPDATE scriptable_widgets SET name=?,config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND disabled_at IS NULL AND revision=?',[$config['name'],json_encode($config,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$id,$auth->user['id'],$revision])->rowCount();if(!$updated)throw new ApiError(409,'WIDGET_VERSION_CONFLICT','Виджет изменён на другом устройстве. Обновите список.');if($row['config']['background']!==null&&$config['background']===null)Widgets::removeImage($auth->user['id'],$id,$row['config']['background']);return['id'=>$id,'name'=>$config['name'],'config'=>$config,'revision'=>$revision+1];}public function duplicate(Auth$auth,Request$request,string$id):array{$auth->browserOnly();$user=$auth->user['id'];return$this->accessChange($user,function()use($auth,$request,$id):array{$source=$this->owned($auth,$id);$config=$source['config'];$name=$request->body['name']??($config['name'].' — копия');if(!is_string($name))throw new ApiError(422,'WIDGET_NAME','Проверьте название копии.');$config=Widgets::validate(array_replace($config,['name'=>$name]));$newId=DB::id();DB::transaction(function()use($auth,$config,$newId,$id):void{DB::run('INSERT INTO scriptable_widgets(id,user_id,name,config) VALUES(?,?,?,CAST(? AS JSON))',[$newId,$auth->user['id'],$config['name'],json_encode($config,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)]);$old=Widgets::imagePath($auth->user['id'],$id,$config['background']['version']??null);$new=Widgets::imagePath($auth->user['id'],$newId,$config['background']['version']??null);if($config['background']!==null&&is_file($old)){$dir=dirname($new);if(!is_dir($dir))mkdir($dir,0700,true);if(!copy($old,$new))throw new \RuntimeException('Widget image copy failed');@chmod($new,0600);}});return['id'=>$newId,'name'=>$config['name'],'config'=>$config,'revision'=>1];});}public function delete(Auth$auth,string$id):array{$auth->browserOnly();$user=$auth->user['id'];return$this->accessChange($user,function()use($auth,$user,$id):array{$row=$this->owned($auth,$id);DB::run("UPDATE scriptable_widgets SET disabled_at=UTC_TIMESTAMP(6),revision=revision+1,updated_at=UTC_TIMESTAMP(6),
-                name='Удалённый виджет',config=JSON_OBJECT() WHERE id=? AND user_id=? AND disabled_at IS NULL",[$id,$user]);Widgets::removeImage($user,$id,$row['config']['background']);$remaining=(int)DB::one('SELECT COUNT(*) AS total FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL',[$user])['total'];return['deleted'=>true,'remaining'=>$remaining,'accessKeyRevoked'=>!$remaining&&$this->revokeToken($user)];});}public function access(Auth$auth):array{$auth->browserOnly();$token=$this->currentToken($auth->user['id']);return['enabled'=>$token!==null,'version'=>$token['token_prefix']??null];}public function issueAccess(Auth$auth,Request$request):array{$auth->browserOnly();$user=$auth->user['id'];return$this->accessChange($user,function()use($user,$request):array{if(!$this->activeWidget($user)){throw new ApiError(409,'WIDGET_REQUIRED','Сначала создайте виджет.');}$current=$this->currentToken($user);$rotate=($request->body['rotate']??false)===true;if($current&&!$rotate){return['created'=>false,'token'=>null,'version'=>$current['token_prefix'],'requiresRotation'=>true];}if($current)$this->revokeToken($user);return['created'=>true,...$this->newAccessKey($user),'requiresRotation'=>false];});}public function revokeAccess(Auth$auth):array{$auth->browserOnly();$user=$auth->user['id'];return$this->accessChange($user,fn()=>['revoked'=>$this->revokeToken($user)]);}private function accessChange(string$user,\Closure$change):array{return DB::transaction(static function()use($user,$change):array{DB::one('SELECT id FROM users WHERE id=? FOR UPDATE',[$user]);return$change();});}private function activeWidget(string$user):bool{return DB::one('SELECT id FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL LIMIT 1 FOR UPDATE',[$user])!==null;}private function newAccessKey(string$user):array{$raw='sp_'.Crypto::token();$version=substr($raw,0,12);DB::run('INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scopes,expires_at) VALUES(?,?,?,?,?,?,NULL)',[DB::id(),$user,self::TOKEN_NAME,$version,Crypto::hash($raw),json_encode([self::TOKEN_SCOPE],JSON_THROW_ON_ERROR)]);return['token'=>$raw,'version'=>$version];}private function revokeToken(string$user):bool{return DB::run("UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6) WHERE user_id=? AND name=? AND revoked_at IS NULL
-            AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?))",[$user,self::TOKEN_NAME,self::TOKEN_SCOPE])->rowCount()>0;}public function uploadBackground(Auth$auth,Request$request,string$id):array{$auth->browserOnly();$row=$this->owned($auth,$id);$files=Request::uploadedFiles();$file=$files[0]??null;$tmp=$file['tmp_name']??null;if(!is_array($file)||($file['error']??null)!==UPLOAD_ERR_OK||!is_string($tmp)||!is_uploaded_file($tmp))throw new ApiError(422,'WIDGET_IMAGE_UPLOAD','Выберите фотографию.');$size=filesize($tmp);$mime=(new \finfo(FILEINFO_MIME_TYPE))->file($tmp);$dimensions=@getimagesize($tmp);if(!$size||$size>1_500_000||!in_array($mime,['image/jpeg','image/png','image/webp'],true)||!$dimensions||$dimensions[0]>4096||$dimensions[1]>4096||$dimensions[0]*$dimensions[1]>16_000_000)throw new ApiError(422,'WIDGET_IMAGE_FORMAT','Используйте JPEG, PNG или WebP до 1,5 МБ и 16 мегапикселей.');$hash=hash_file('sha256',$tmp);if(!$hash)throw new ApiError(503,'WIDGET_STORAGE','Не удалось прочитать фотографию.');$version=DB::id();$dir=dirname(Widgets::imagePath($auth->user['id'],$id));$path=Widgets::imagePath($auth->user['id'],$id);if(!is_dir($dir)&&!mkdir($dir,0700,true)&&!is_dir($dir))throw new ApiError(503,'WIDGET_STORAGE','Файловое хранилище недоступно.');$path=Widgets::imagePath($auth->user['id'],$id,$version);$temporary=$path.'.'.bin2hex(random_bytes(6)).'.tmp';if(!move_uploaded_file($tmp,$temporary))throw new ApiError(503,'WIDGET_STORAGE','Не удалось сохранить фотографию.');@chmod($temporary,0600);if(!@rename($temporary,$path)){@unlink($temporary);throw new ApiError(503,'WIDGET_STORAGE','Не удалось сохранить фотографию.');}$old=$row['config']['background']??null;$background=['version'=>$version,'mime'=>$mime,'bytes'=>$size,'sha256'=>$hash,'focusX'=>(float)($old['focusX']??0.5),'focusY'=>(float)($old['focusY']??0.5),'overlay'=>(float)($old['overlay']??0.28),'overlayMode'=>$old['overlayMode']??'dark'];$config=Widgets::validate(array_replace($row['config'],['background'=>$background]));$revision=(int)$row['revision'];$saved=DB::run('UPDATE scriptable_widgets SET config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND revision=? AND disabled_at IS NULL',[json_encode($config,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$id,$auth->user['id'],$revision])->rowCount();if(!$saved){Widgets::removeImage($auth->user['id'],$id,$background);throw new ApiError(409,'WIDGET_VERSION_CONFLICT','Виджет изменён на другом устройстве. Обновите список.');}if($old!==null)Widgets::removeImage($auth->user['id'],$id,$old);return['background'=>$background,'config'=>$config,'revision'=>$revision+1];}public function background(Auth$auth,string$id):never{if($auth->apiToken){$this->assertWidgetToken($auth);}else{$auth->browserOnly();}$row=$this->owned($auth,$id);$background=$row['config']['background']??null;if(!$background)throw new ApiError(404,'WIDGET_IMAGE_MISSING','У виджета нет фоновой фотографии.');$path=Widgets::imagePath($auth->user['id'],$id,$background['version']);if(!is_file($path)||filesize($path)!==$background['bytes']||!hash_equals($background['sha256'],hash_file('sha256',$path)?:''))throw new ApiError(404,'WIDGET_IMAGE_MISSING','Фоновая фотография недоступна.');$etag='"'.$background['version'].'"';header('ETag: '.$etag);header('Cache-Control: private, max-age=31536000, immutable');header('Content-Type: '.$background['mime']);header('X-Content-Type-Options: nosniff');if((new Request())->header('If-None-Match')===$etag){http_response_code(304);exit;}header('Content-Length: '.(string)$background['bytes']);readfile($path);exit;}public function data(Auth$auth,Request$request,string$id):array{$this->assertWidgetToken($auth);$widget=$this->owned($auth,$id);[$revision,$view]=$this->clientConfig($widget,$request);$config=$widget['config'];$legacy=$request->header('X-Widget-Renderer')!==(string)Widgets::RENDERER;$same=(int)$request->header('X-Widget-Revision')===$revision;$dataRevision=hash('sha256',json_encode([Widgets::RENDERER,$legacy,$config['blocks'],array_intersect_key($config['fields'],array_flip($config['blocks']))],JSON_THROW_ON_ERROR));$fetchedAt=$request->header('X-Widget-Data-Fetched-At');$checkedAt=ctype_digit($fetchedAt)&&(int)$fetchedAt<=time()+60?(int)$fetchedAt:0;$refresh=!$checkedAt||time()-$checkedAt>=86400||!hash_equals($dataRevision,$request->header('X-Widget-Data-Revision'));$data=null;if($refresh){try{$data=$this->dataFor($auth,$config,legacy:$legacy);$checkedAt=time();}catch(ApiError){$refresh=false;}}return['id'=>$id,'configRevision'=>$revision,'config'=>$same?null:$view,'backgroundVersion'=>$config['background']['version']??null,'backgroundUrl'=>$config['background']?'/api/v1/widgets/'.$id.'/background?v='.$config['background']['version']:null,'timezone'=>'Europe/Moscow','dataRevision'=>$dataRevision,'dataCheckedAt'=>$checkedAt,'dataFetched'=>$refresh,'data'=>$data];}public function config(Auth$auth,Request$request,string$id):array{$this->assertWidgetToken($auth);[$revision,$config]=$this->clientConfig($this->owned($auth,$id),$request);$version=$config['background']['version']??null;return['id'=>$id,'configRevision'=>$revision,'config'=>(int)$request->header('X-Widget-Revision')===$revision?null:$config,'backgroundVersion'=>$version,'backgroundUrl'=>$version?'/api/v1/widgets/'.$id.'/background?v='.$version:null];}private function clientConfig(array$widget,Request$request):array{$modern=$request->header('X-Widget-Renderer')===(string)Widgets::RENDERER;return[1_000_000_000+10*$widget['revision']+($modern?2:1),$modern?$widget['config']:Widgets::legacyConfig($widget['config'])];}public function preview(Auth$auth,Request$request):array{$auth->browserOnly();$config=Widgets::validate($request->body['config']??[]);return['data'=>$this->dataFor($auth,$config,true),'timezone'=>'Europe/Moscow'];}private function dataFor(Auth$auth,array$config,bool$preview=false,bool$legacy=false):array{$blocks=$config['blocks'];$groups=$config['fields'];$data=['schedule'=>[],'rating'=>null,'mail'=>null,'mailUpdatedAt'=>null,'notifications'=>[]];$scheduleBlocks=array_intersect($blocks,['schedule_today','schedule_tomorrow','next_class','current_class']);if($scheduleBlocks){$enabled=[];foreach($scheduleBlocks as$block){foreach($groups[$block]as$field=>$active){if($active)$enabled[$field]=true;}}try{$data['schedule']=$this->schedule($auth,$enabled,$legacy&&!empty($enabled['classType']));}catch(ApiError$error){if(!$preview)throw$error;$data['unavailable'][]='schedule';}}if(in_array('group_rating',$blocks,true)){$rating=$this->ownRating($auth->user['id']);if($rating!==null){if(!$groups['group_rating']['average'])unset($rating['average']);if(!$groups['group_rating']['absences'])unset($rating['absences']);if(!$groups['group_rating']['date']&&!$groups['group_rating']['time'])unset($rating['updatedAt']);}$data['rating']=$rating;}if(in_array('mail',$blocks,true)){[$data['mail'],$data['mailUpdatedAt']]=$this->mailSnapshot($auth->user['id']);}if(in_array('notifications',$blocks,true)){$data['notifications']=$this->recentNotifications($auth,$groups['notifications']['body']);}return$data;}private function schedule(Auth$auth,array$fields,bool$lessonColors):array{$zone=new \DateTimeZone('Europe/Moscow');$utc=new \DateTimeZone('UTC');$today=new \DateTimeImmutable('today',$zone);$result=ProviderFactory::make($auth)->getMySchedule($today->setTimezone($utc)->format('Y-m-d H:i:s'),$today->modify('+36 days')->setTimezone($utc)->format('Y-m-d H:i:s'),);$colors=[];if($lessonColors){$stored=DB::one('SELECT preferences FROM user_preferences WHERE user_id=?',[$auth->user['id']]);$preferences=$stored?json_decode($stored['preferences'],true,32,JSON_THROW_ON_ERROR):[];$colors=is_array($preferences['lessonColors']??null)?$preferences['lessonColors']:[];}$schedule=[];foreach($result->items as$item){if(!is_array($item)||($item['status']??'')==='cancelled'||empty($item['start_at'])||empty($item['end_at']))continue;$start=new \DateTimeImmutable((string)$item['start_at'],$utc);$end=new \DateTimeImmutable((string)$item['end_at'],$utc);$lesson=['title'=>mb_substr((string)($item['subject_title']??$item['title']??'Занятие'),0,180),'start'=>$start->format('c'),'end'=>$end->format('c'),'day'=>$start->setTimezone($zone)->format('Y-m-d')];if(!empty($fields['room']))$lesson['room']=(string)($item['room_title']??$item['room_name']??$item['room']??$item['official_room_code']??'');if(!empty($fields['classType']))$lesson['type']=(string)($item['class_type']??'');if(!empty($fields['teacher']))$lesson['teacher']=(string)($item['teacher_name']??'');if($lessonColors)$lesson['color']=$this->lessonColor($lesson['type']??'',$colors);$schedule[]=$lesson;}usort($schedule,static fn(array$left,array$right):int=>strcmp($left['start'],$right['start']));return$schedule;}private function lessonColor(string$type,array$colors):string{$type=mb_strtolower(trim($type));$key=match(true){preg_match('/^(?:лаб|лб\.?)/u',$type)===1=>'laboratory',preg_match('/^(?:практ|семинар|пр\.?)/u',$type)===1=>'practice',preg_match('/^(?:лек|лк\.?)/u',$type)===1=>'lecture',str_starts_with($type,'конс')=>'consultation',str_contains($type,'зач')||str_contains($type,'экзам')||str_contains($type,'аттеста')=>'assessment',default=>'other',};$defaults=['lecture'=>'#6479e6','practice'=>'#2d9d77','laboratory'=>'#b06ad3','consultation'=>'#cc8730','assessment'=>'#d35d76','other'=>'#658497'];return$colors[$key]??$defaults[$key];}private function ownRating(string$user):?array{$scope=GroupRating::scope($user);if(!$scope)return null;$card=GroupRating::card($scope,$user,GroupRatingReport::get($scope),[]);if(!$card)return null;return['place'=>$card['position']??null,'average'=>$card['average']??null,'absences'=>$card['attendance']['total']??null,'updatedAt'=>$card['observedAt']??null];}private function mailSnapshot(string$user):array{$idle=max(1,min(30,(int)Config::get('SESSION_IDLE_DAYS','7')));$connections=DB::all("SELECT c.* FROM mpei_mail_connections c JOIN user_sessions s ON s.id=c.session_id
+<?php
+
+declare(strict_types=1);
+
+namespace StudPulse\Http;
+
+use StudPulse\Bars\ProviderFactory;
+use StudPulse\Config;
+use StudPulse\Database\DB;
+use StudPulse\Domain\{GroupRating, GroupRatingReport, Preferences, Widgets};
+use StudPulse\Integrations\{MpeiMailCache, MpeiMailConnections};
+use StudPulse\Security\{Auth, Crypto};
+
+/**
+ * Обслуживает настройки виджетов и их публичные ответы по выданным ключам доступа.
+ */
+final class WidgetsController
+{
+    private const TOKEN_NAME = 'StudPulse Widgets';
+    private const TOKEN_SCOPE = 'widgets:read';
+
+    public function list(Auth $auth): array
+    {
+        $auth->browserOnly();
+        $rows = DB::all(
+            'SELECT id,name,config,revision,updated_at FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL ORDER BY updated_at DESC,id',
+            [$auth->user['id']]
+        );
+        foreach ($rows as &$row) {
+            $row['config'] = Widgets::validate(json_decode($row['config'], true, 32, JSON_THROW_ON_ERROR));
+            $row['revision'] = (int) $row['revision'];
+        }
+
+        return [
+            'items' => $rows,
+            'design' => Widgets::design(),
+            'access' => $rows ? $this->access($auth) : null,
+        ];
+    }
+
+    public function show(Auth $auth, string $id): array
+    {
+        $auth->browserOnly();
+
+        return $this->owned($auth, $id);
+    }
+
+    public function create(Auth $auth, Request $request): array
+    {
+        $auth->browserOnly();
+        $config = Widgets::validate($request->body['config'] ?? []);
+        $user = $auth->user['id'];
+
+        return $this->accessChange(
+            $user,
+            function () use ($user, $config): array {
+                $first = !$this->activeWidget($user);
+                $id = DB::id();
+                DB::run(
+                    'INSERT INTO scriptable_widgets(id,user_id,name,config) VALUES(?,?,?,CAST(? AS JSON))',
+                    [
+                        $id,
+                        $user,
+                        $config['name'],
+                        json_encode($config, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                    ]
+                );
+                $created = ['id' => $id, 'name' => $config['name'], 'config' => $config, 'revision' => 1];
+                if ($first && !$this->currentToken($user)) {
+                    $created['accessKey'] = $this->newAccessKey($user);
+                }
+                return $created;
+            }
+        );
+    }
+
+    public function update(Auth $auth, Request $request, string $id): array
+    {
+        $auth->browserOnly();
+        $row = $this->owned($auth, $id);
+        $revision = $request->body['revision'] ?? null;
+        if (!is_int($revision) || $revision < 1) {
+            throw new ApiError(422, 'REVISION_REQUIRED', 'Укажите версию конфигурации.');
+        }
+
+        $config = Widgets::validate($request->body['config'] ?? [], $row['config']);
+        $updated = DB::run(
+            'UPDATE scriptable_widgets SET name=?,config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND disabled_at IS NULL AND revision=?',
+            [
+                $config['name'],
+                json_encode($config, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                $id,
+                $auth->user['id'],
+                $revision,
+            ]
+        )->rowCount();
+        if (!$updated) {
+            throw new ApiError(
+                409,
+                'WIDGET_VERSION_CONFLICT',
+                'Виджет изменён на другом устройстве. Обновите список.'
+            );
+        }
+        if ($row['config']['background'] !== null && $config['background'] === null) {
+            Widgets::removeImage($auth->user['id'], $id, $row['config']['background']);
+        }
+        return [
+            'id' => $id,
+            'name' => $config['name'],
+            'config' => $config,
+            'revision' => $revision + 1,
+        ];
+    }
+
+    public function duplicate(Auth $auth, Request $request, string $id): array
+    {
+        $auth->browserOnly();
+        $user = $auth->user['id'];
+
+        return $this->accessChange(
+            $user,
+            function () use ($auth, $request, $id): array {
+                $source = $this->owned($auth, $id);
+                $config = $source['config'];
+                $name = $request->body['name'] ?? $config['name'] . ' — копия';
+                if (!is_string($name)) {
+                    throw new ApiError(422, 'WIDGET_NAME', 'Проверьте название копии.');
+                }
+
+                $config = Widgets::validate(array_replace($config, ['name' => $name]));
+                $newId = DB::id();
+                DB::transaction(
+                    function () use ($auth, $config, $newId, $id): void {
+                        DB::run(
+                            'INSERT INTO scriptable_widgets(id,user_id,name,config) VALUES(?,?,?,CAST(? AS JSON))',
+                            [
+                                $newId,
+                                $auth->user['id'],
+                                $config['name'],
+                                json_encode($config, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                            ]
+                        );
+                        $old = Widgets::imagePath($auth->user['id'], $id, $config['background']['version'] ?? null);
+                        $new = Widgets::imagePath($auth->user['id'], $newId, $config['background']['version'] ?? null);
+                        if ($config['background'] !== null && is_file($old)) {
+                            $dir = dirname($new);
+                            if (!is_dir($dir)) {
+                                mkdir($dir, 0700, true);
+                            }
+                            if (!copy($old, $new)) {
+                                throw new \RuntimeException('Widget image copy failed');
+                            }
+
+                            @chmod($new, 0600);
+                        }
+                    }
+                );
+
+                return ['id' => $newId, 'name' => $config['name'], 'config' => $config, 'revision' => 1];
+            }
+        );
+    }
+
+    public function delete(Auth $auth, string $id): array
+    {
+        $auth->browserOnly();
+        $user = $auth->user['id'];
+
+        return $this->accessChange(
+            $user,
+            function () use ($auth, $user, $id): array {
+                $row = $this->owned($auth, $id);
+                DB::run(
+                    "UPDATE scriptable_widgets SET disabled_at=UTC_TIMESTAMP(6),revision=revision+1,updated_at=UTC_TIMESTAMP(6),
+                name='Удалённый виджет',config=JSON_OBJECT() WHERE id=? AND user_id=? AND disabled_at IS NULL",
+                    [$id, $user]
+                );
+                Widgets::removeImage($user, $id, $row['config']['background']);
+                $remaining = (int) DB::one(
+                    'SELECT COUNT(*) AS total FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL',
+                    [$user]
+                )['total'];
+
+                return [
+                    'deleted' => true,
+                    'remaining' => $remaining,
+                    'accessKeyRevoked' => !$remaining && $this->revokeToken($user),
+                ];
+            }
+        );
+    }
+
+    public function access(Auth $auth): array
+    {
+        $auth->browserOnly();
+        $token = $this->currentToken($auth->user['id']);
+
+        return ['enabled' => $token !== null, 'version' => $token['token_prefix'] ?? null];
+    }
+
+    public function issueAccess(Auth $auth, Request $request): array
+    {
+        $auth->browserOnly();
+        $user = $auth->user['id'];
+
+        return $this->accessChange(
+            $user,
+            function () use ($user, $request): array {
+                if (!$this->activeWidget($user)) {
+                    throw new ApiError(409, 'WIDGET_REQUIRED', 'Сначала создайте виджет.');
+                }
+
+                $current = $this->currentToken($user);
+                $rotate = ($request->body['rotate'] ?? false) === true;
+                if ($current && !$rotate) {
+                    return [
+                        'created' => false,
+                        'token' => null,
+                        'version' => $current['token_prefix'],
+                        'requiresRotation' => true,
+                    ];
+                }
+                if ($current) {
+                    $this->revokeToken($user);
+                }
+                return ['created' => true, ...$this->newAccessKey($user), 'requiresRotation' => false];
+            }
+        );
+    }
+
+    public function revokeAccess(Auth $auth): array
+    {
+        $auth->browserOnly();
+        $user = $auth->user['id'];
+
+        return $this->accessChange($user, fn() => ['revoked' => $this->revokeToken($user)]);
+    }
+
+    private function accessChange(string $user, \Closure $change): array
+    {
+        return DB::transaction(
+            static function () use ($user, $change): array {
+                DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
+
+                return $change();
+            }
+        );
+    }
+
+    private function activeWidget(string $user): bool
+    {
+        return DB::one(
+            'SELECT id FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL LIMIT 1 FOR UPDATE',
+            [$user]
+        ) !== null;
+    }
+
+    private function newAccessKey(string $user): array
+    {
+        $raw = 'sp_' . Crypto::token();
+        $version = substr($raw, 0, 12);
+        DB::run(
+            'INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scopes,expires_at) VALUES(?,?,?,?,?,?,NULL)',
+            [
+                DB::id(),
+                $user,
+                self::TOKEN_NAME,
+                $version,
+                Crypto::hash($raw),
+                json_encode([self::TOKEN_SCOPE], JSON_THROW_ON_ERROR),
+            ]
+        );
+
+        return ['token' => $raw, 'version' => $version];
+    }
+
+    private function revokeToken(string $user): bool
+    {
+        return DB::run(
+            "UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6) WHERE user_id=? AND name=? AND revoked_at IS NULL
+            AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?))",
+            [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
+        )->rowCount() > 0;
+    }
+
+    public function uploadBackground(Auth $auth, Request $request, string $id): array
+    {
+        $auth->browserOnly();
+        $row = $this->owned($auth, $id);
+        $files = Request::uploadedFiles();
+        $file = $files[0] ?? null;
+        $tmp = $file['tmp_name'] ?? null;
+        if (
+            !is_array($file)
+            || ($file['error'] ?? null) !== UPLOAD_ERR_OK
+            || !is_string($tmp)
+            || !is_uploaded_file($tmp)
+        ) {
+            throw new ApiError(422, 'WIDGET_IMAGE_UPLOAD', 'Выберите фотографию.');
+        }
+
+        $size = filesize($tmp);
+        $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($tmp);
+        $dimensions = @getimagesize($tmp);
+        if (
+            !$size
+            || $size > 1_500_000
+            || !in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)
+            || !$dimensions
+            || $dimensions[0] > 4096
+            || $dimensions[1] > 4096
+            || $dimensions[0] * $dimensions[1] > 16_000_000
+        ) {
+            throw new ApiError(
+                422,
+                'WIDGET_IMAGE_FORMAT',
+                'Используйте JPEG, PNG или WebP до 1,5 МБ и 16 мегапикселей.'
+            );
+        }
+
+        $hash = hash_file('sha256', $tmp);
+        if (!$hash) {
+            throw new ApiError(503, 'WIDGET_STORAGE', 'Не удалось прочитать фотографию.');
+        }
+
+        $version = DB::id();
+        $dir = dirname(Widgets::imagePath($auth->user['id'], $id));
+        $path = Widgets::imagePath($auth->user['id'], $id);
+        if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
+            throw new ApiError(503, 'WIDGET_STORAGE', 'Файловое хранилище недоступно.');
+        }
+
+        $path = Widgets::imagePath($auth->user['id'], $id, $version);
+        $temporary = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (!move_uploaded_file($tmp, $temporary)) {
+            throw new ApiError(503, 'WIDGET_STORAGE', 'Не удалось сохранить фотографию.');
+        }
+
+        @chmod($temporary, 0600);
+        if (!@rename($temporary, $path)) {
+            @unlink($temporary);
+            throw new ApiError(503, 'WIDGET_STORAGE', 'Не удалось сохранить фотографию.');
+        }
+        $old = $row['config']['background'] ?? null;
+        $background = [
+            'version' => $version,
+            'mime' => $mime,
+            'bytes' => $size,
+            'sha256' => $hash,
+            'focusX' => (float) ($old['focusX'] ?? 0.5),
+            'focusY' => (float) ($old['focusY'] ?? 0.5),
+            'overlay' => (float) ($old['overlay'] ?? 0.28),
+            'overlayMode' => $old['overlayMode'] ?? 'dark',
+        ];
+        $config = Widgets::validate(array_replace($row['config'], ['background' => $background]));
+        $revision = (int) $row['revision'];
+        $saved = DB::run(
+            'UPDATE scriptable_widgets SET config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND revision=? AND disabled_at IS NULL',
+            [
+                json_encode($config, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                $id,
+                $auth->user['id'],
+                $revision,
+            ]
+        )->rowCount();
+        if (!$saved) {
+            Widgets::removeImage($auth->user['id'], $id, $background);
+            throw new ApiError(
+                409,
+                'WIDGET_VERSION_CONFLICT',
+                'Виджет изменён на другом устройстве. Обновите список.'
+            );
+        }
+        if ($old !== null) {
+            Widgets::removeImage($auth->user['id'], $id, $old);
+        }
+        return ['background' => $background, 'config' => $config, 'revision' => $revision + 1];
+    }
+
+    public function background(Auth $auth, string $id): never
+    {
+        if ($auth->apiToken) {
+            $this->assertWidgetToken($auth);
+        } else {
+            $auth->browserOnly();
+        }
+        $row = $this->owned($auth, $id);
+        $background = $row['config']['background'] ?? null;
+        if (!$background) {
+            throw new ApiError(404, 'WIDGET_IMAGE_MISSING', 'У виджета нет фоновой фотографии.');
+        }
+
+        $path = Widgets::imagePath($auth->user['id'], $id, $background['version']);
+        if (
+            !is_file($path)
+            || filesize($path) !== $background['bytes']
+            || !hash_equals($background['sha256'], hash_file('sha256', $path) ?: '')
+        ) {
+            throw new ApiError(404, 'WIDGET_IMAGE_MISSING', 'Фоновая фотография недоступна.');
+        }
+
+        $etag = '"' . $background['version'] . '"';
+        header('ETag: ' . $etag);
+        header('Cache-Control: private, max-age=31536000, immutable');
+        header('Content-Type: ' . $background['mime']);
+        header('X-Content-Type-Options: nosniff');
+        if ((new Request())->header('If-None-Match') === $etag) {
+            http_response_code(304);
+            exit;
+        }
+        header('Content-Length: ' . (string) $background['bytes']);
+        readfile($path);
+        exit;
+    }
+
+    public function data(Auth $auth, Request $request, string $id): array
+    {
+        $this->assertWidgetToken($auth);
+        $widget = $this->owned($auth, $id);
+        [$revision, $view] = $this->clientConfig($widget, $request);
+        $config = $widget['config'];
+        $legacy = $request->header('X-Widget-Renderer') !== (string) Widgets::RENDERER;
+        $same = (int) $request->header('X-Widget-Revision') === $revision;
+        $dataRevision = hash(
+            'sha256',
+            json_encode(
+                [
+                    Widgets::RENDERER,
+                    $legacy,
+                    $config['blocks'],
+                    array_intersect_key($config['fields'], array_flip($config['blocks'])),
+                ],
+                JSON_THROW_ON_ERROR
+            )
+        );
+        $fetchedAt = $request->header('X-Widget-Data-Fetched-At');
+        $checkedAt = ctype_digit($fetchedAt) && (int) $fetchedAt <= time() + 60 ? (int) $fetchedAt : 0;
+        $refresh = !$checkedAt || time() - $checkedAt >= 86400 || !hash_equals($dataRevision, $request->header('X-Widget-Data-Revision'));
+        $data = null;
+        if ($refresh) {
+            try {
+                $data = $this->dataFor($auth, $config, legacy: $legacy);
+                $checkedAt = time();
+            } catch (ApiError) {
+                $refresh = false;
+            }
+        }
+        return [
+            'id' => $id,
+            'configRevision' => $revision,
+            'config' => $same ? null : $view,
+            'backgroundVersion' => $config['background']['version'] ?? null,
+            'backgroundUrl' => $config['background'] ? '/api/v1/widgets/' . $id . '/background?v=' . $config['background']['version'] : null,
+            'timezone' => 'Europe/Moscow',
+            'dataRevision' => $dataRevision,
+            'dataCheckedAt' => $checkedAt,
+            'dataFetched' => $refresh,
+            'data' => $data,
+        ];
+    }
+
+    public function config(Auth $auth, Request $request, string $id): array
+    {
+        $this->assertWidgetToken($auth);
+        [$revision, $config] = $this->clientConfig($this->owned($auth, $id), $request);
+        $version = $config['background']['version'] ?? null;
+
+        return [
+            'id' => $id,
+            'configRevision' => $revision,
+            'config' => (int) $request->header('X-Widget-Revision') === $revision ? null : $config,
+            'backgroundVersion' => $version,
+            'backgroundUrl' => $version ? '/api/v1/widgets/' . $id . '/background?v=' . $version : null,
+        ];
+    }
+
+    private function clientConfig(array $widget, Request $request): array
+    {
+        $modern = $request->header('X-Widget-Renderer') === (string) Widgets::RENDERER;
+
+        return [
+            1_000_000_000 + 10 * $widget['revision'] + ($modern ? 2 : 1),
+            $modern ? $widget['config'] : Widgets::legacyConfig($widget['config']),
+        ];
+    }
+
+    public function preview(Auth $auth, Request $request): array
+    {
+        $auth->browserOnly();
+        $config = Widgets::validate($request->body['config'] ?? []);
+
+        return ['data' => $this->dataFor($auth, $config, true), 'timezone' => 'Europe/Moscow'];
+    }
+
+    private function dataFor(Auth $auth, array $config, bool $preview = false, bool $legacy = false): array
+    {
+        $blocks = $config['blocks'];
+        $groups = $config['fields'];
+        $data = [
+            'schedule' => [],
+            'rating' => null,
+            'mail' => null,
+            'mailUpdatedAt' => null,
+            'notifications' => [],
+        ];
+        $scheduleBlocks = array_intersect($blocks, ['schedule_today', 'schedule_tomorrow', 'next_class', 'current_class']);
+        if ($scheduleBlocks) {
+            $enabled = [];
+            foreach ($scheduleBlocks as $block) {
+                foreach ($groups[$block] as $field => $active) {
+                    if ($active) {
+                        $enabled[$field] = true;
+                    }
+                }
+            }
+
+            try {
+                $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']));
+            } catch (ApiError $error) {
+                if (!$preview) {
+                    throw $error;
+                }
+
+                $data['unavailable'][] = 'schedule';
+            }
+        }
+        if (in_array('group_rating', $blocks, true)) {
+            $rating = $this->ownRating($auth->user['id']);
+            if ($rating !== null) {
+                if (!$groups['group_rating']['average']) {
+                    unset($rating['average']);
+                }
+                if (!$groups['group_rating']['absences']) {
+                    unset($rating['absences']);
+                }
+                if (!$groups['group_rating']['date'] && !$groups['group_rating']['time']) {
+                    unset($rating['updatedAt']);
+                }
+            }
+            $data['rating'] = $rating;
+        }
+        if (in_array('mail', $blocks, true)) {
+            [$data['mail'], $data['mailUpdatedAt']] = $this->mailSnapshot($auth->user['id']);
+        }
+        if (in_array('notifications', $blocks, true)) {
+            $data['notifications'] = $this->recentNotifications($auth, $groups['notifications']['body']);
+        }
+        return $data;
+    }
+
+    private function schedule(Auth $auth, array $fields, bool $lessonColors): array
+    {
+        $zone = new \DateTimeZone('Europe/Moscow');
+        $utc = new \DateTimeZone('UTC');
+        $today = new \DateTimeImmutable('today', $zone);
+        $result = ProviderFactory::make($auth)->getMySchedule(
+            $today->setTimezone($utc)->format('Y-m-d H:i:s'),
+            $today->modify('+36 days')->setTimezone($utc)->format('Y-m-d H:i:s')
+        );
+        $colors = [];
+        if ($lessonColors) {
+            $stored = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$auth->user['id']]);
+            $preferences = $stored ? json_decode($stored['preferences'], true, 32, JSON_THROW_ON_ERROR) : [];
+            $colors = is_array($preferences['lessonColors'] ?? null) ? $preferences['lessonColors'] : [];
+        }
+        $schedule = [];
+        foreach ($result->items as $item) {
+            if (
+                !is_array($item)
+                || ($item['status'] ?? '') === 'cancelled'
+                || empty($item['start_at'])
+                || empty($item['end_at'])
+            ) {
+                continue;
+            }
+            $start = new \DateTimeImmutable((string) $item['start_at'], $utc);
+            $end = new \DateTimeImmutable((string) $item['end_at'], $utc);
+            $lesson = [
+                'title' => mb_substr((string) ($item['subject_title'] ?? $item['title'] ?? 'Занятие'), 0, 180),
+                'start' => $start->format('c'),
+                'end' => $end->format('c'),
+                'day' => $start->setTimezone($zone)->format('Y-m-d'),
+            ];
+            if (!empty($fields['room'])) {
+                $lesson['room'] = (string) ($item['room_title'] ?? $item['room_name'] ?? $item['room'] ?? $item['official_room_code'] ?? '');
+            }
+            if (!empty($fields['classType'])) {
+                $lesson['type'] = (string) ($item['class_type'] ?? '');
+            }
+            if (!empty($fields['teacher'])) {
+                $lesson['teacher'] = (string) ($item['teacher_name'] ?? '');
+            }
+            if ($lessonColors) {
+                $lesson['color'] = $this->lessonColor($lesson['type'] ?? '', $colors);
+            }
+            $schedule[] = $lesson;
+        }
+
+        usort(
+            $schedule,
+            static fn(array $left, array $right): int => strcmp($left['start'], $right['start'])
+        );
+
+        return $schedule;
+    }
+
+    private function lessonColor(string $type, array $colors): string
+    {
+        $type = mb_strtolower(trim($type));
+        $key = match (true) {
+            preg_match('/^(?:лаб|лб\.?)/u', $type) === 1 => 'laboratory',
+            preg_match('/^(?:практ|семинар|пр\.?)/u', $type) === 1 => 'practice',
+            preg_match('/^(?:лек|лк\.?)/u', $type) === 1 => 'lecture',
+            str_starts_with($type, 'конс') => 'consultation',
+            str_contains($type, 'зач') || str_contains($type, 'экзам') || str_contains($type, 'аттеста') => 'assessment',
+            default => 'other',
+        };
+        $defaults = [
+            'lecture' => '#6479e6',
+            'practice' => '#2d9d77',
+            'laboratory' => '#b06ad3',
+            'consultation' => '#cc8730',
+            'assessment' => '#d35d76',
+            'other' => '#658497',
+        ];
+
+        return $colors[$key] ?? $defaults[$key];
+    }
+
+    private function ownRating(string $user): ?array
+    {
+        $scope = GroupRating::scope($user);
+        if (!$scope) {
+            return null;
+        }
+
+        $card = GroupRating::card($scope, $user, GroupRatingReport::get($scope), []);
+        if (!$card) {
+            return null;
+        }
+
+        return [
+            'place' => $card['position'] ?? null,
+            'average' => $card['average'] ?? null,
+            'absences' => $card['attendance']['total'] ?? null,
+            'updatedAt' => $card['observedAt'] ?? null,
+        ];
+    }
+
+    private function mailSnapshot(string $user): array
+    {
+        $idle = max(1, min(30, (int) Config::get('SESSION_IDLE_DAYS', '7')));
+        $connections = DB::all(
+            "SELECT c.* FROM mpei_mail_connections c JOIN user_sessions s ON s.id=c.session_id
             WHERE s.user_id=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
                 AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY) AND c.expires_at>UTC_TIMESTAMP(6)
-            ORDER BY s.last_seen_at DESC LIMIT 10",[$user]);foreach($connections as$connection){try{[$login]=MpeiMailConnections::credentials($connection);$state=MpeiMailCache::state([$user,MpeiMailConnections::mailboxKey($login),'inbox']);if(isset($state['unread_total']))return[(int)$state['unread_total'],isset($state['checked_at'])?gmdate('c',strtotime($state['checked_at'].' UTC')):null];}catch(\Throwable){continue;}}return[null,null];}private function recentNotifications(Auth$auth,bool$withBody):array{$stored=DB::one('SELECT preferences FROM user_preferences WHERE user_id=?',[$auth->user['id']]);$preferences=$stored?json_decode($stored['preferences'],true,32,JSON_THROW_ON_ERROR):[];$categories=Preferences::notificationSettings(is_array($preferences['notifications']??null)?$preferences['notifications']:[]);$bodyColumn=$withBody?'n.body,':'';$rows=DB::all("SELECT n.id,n.type,n.title,$bodyColumn n.created_at,n.related_type,n.related_id FROM notifications n
+            ORDER BY s.last_seen_at DESC LIMIT 10",
+            [$user]
+        );
+        foreach ($connections as $connection) {
+            try {
+                [$login] = MpeiMailConnections::credentials($connection);
+                $state = MpeiMailCache::state([$user, MpeiMailConnections::mailboxKey($login), 'inbox']);
+                if (isset($state['unread_total'])) {
+                    return [
+                        (int) $state['unread_total'],
+                        isset($state['checked_at']) ? gmdate('c', strtotime($state['checked_at'] . ' UTC')) : null,
+                    ];
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+
+        return [null, null];
+    }
+
+    private function recentNotifications(Auth $auth, bool $withBody): array
+    {
+        $stored = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$auth->user['id']]);
+        $preferences = $stored ? json_decode($stored['preferences'], true, 32, JSON_THROW_ON_ERROR) : [];
+        $categories = Preferences::notificationSettings(is_array($preferences['notifications'] ?? null) ? $preferences['notifications'] : []);
+        $bodyColumn = $withBody ? 'n.body,' : '';
+        $rows = DB::all(
+            "SELECT n.id,n.type,n.title,$bodyColumn n.created_at,n.related_type,n.related_id FROM notifications n
             WHERE n.recipient_user_id=? AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6)) AND n.type NOT IN ('mpei_mail','journal')
-            ORDER BY n.created_at DESC,n.id DESC LIMIT 30",[$auth->user['id']]);$items=[];foreach($rows as$row){$preference=$this->notificationPreference($row['type']);if($preference!==null&&empty($categories[$preference]))continue;$target=match($row['related_type']){'material'=>$row['related_id']?'/materials/'.$row['related_id']:'/library','homework'=>$row['related_id']?'/homework/'.$row['related_id']:'/homework',default=>$this->notificationLink($row['type'])};$item=['id'=>$row['id'],'type'=>$row['type'],'title'=>$row['title'],'createdAt'=>gmdate('c',strtotime($row['created_at'].' UTC')),'url'=>$target];if($withBody)$item['body']=$row['body'];$items[]=$item;if(count($items)>=8)break;}return$items;}private function notificationPreference(string$type):?string{return match($type){'homework','example','homework_example'=>'homework','announcement'=>'announcements','reminder'=>'reminders','schedule_change'=>'scheduleChanges','bars_grade'=>'newGrades','bars_retake'=>'retakes','bars_grade_change'=>'gradeChanges','bars_absence'=>'absences','bars_assessment'=>'assessments','material'=>'materials','bars_thanks'=>'barsThanks','bars_order','bars_orders'=>'barsOrders','bars_event','bars_events'=>'barsEvents','bars_discipline'=>'barsDiscipline','bars_status'=>'barsStatus','bars_other'=>'barsOther',default=>str_starts_with($type,'bars_')?'barsOther':null};}private function notificationLink(string$type):string{return match($type){'bars_grade','bars_grade_change','bars_retake','bars_assessment'=>'/grades','bars_absence'=>'/attendance','schedule_change'=>'/schedule','mpei_mail'=>'/mail',default=>'/notifications'};}private function currentToken(string$user):?array{return DB::one('SELECT id,token_prefix FROM api_tokens WHERE user_id=? AND name=? AND revoked_at IS NULL AND expires_at IS NULL AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?)) ORDER BY created_at DESC LIMIT 1',[$user,self::TOKEN_NAME,self::TOKEN_SCOPE]);}private function assertWidgetToken(Auth$auth):void{if(!$auth->apiToken||$auth->apiToken['name']!==self::TOKEN_NAME||json_decode($auth->apiToken['scopes'],true)!==[self::TOKEN_SCOPE])throw new ApiError(403,'WIDGET_TOKEN_REQUIRED','Для виджета нужен ключ доступа StudPulse Widgets.');}private function owned(Auth$auth,string$id):array{$row=DB::one('SELECT id,name,config,revision,disabled_at FROM scriptable_widgets WHERE id=? AND user_id=?',[$id,$auth->user['id']]);if(!$row)throw new ApiError(404,'WIDGET_NOT_FOUND','Виджет недоступен.');if($row['disabled_at']!==null)throw new ApiError(410,'WIDGET_REVOKED','Виджет удалён.');$row['config']=Widgets::validate(json_decode($row['config'],true,32,JSON_THROW_ON_ERROR));$row['revision']=(int)$row['revision'];return$row;}}
+            ORDER BY n.created_at DESC,n.id DESC LIMIT 30",
+            [$auth->user['id']]
+        );
+        $items = [];
+        foreach ($rows as $row) {
+            $preference = $this->notificationPreference($row['type']);
+            if ($preference !== null && empty($categories[$preference])) {
+                continue;
+            }
+            $target = match ($row['related_type']) {
+                'material' => $row['related_id'] ? '/materials/' . $row['related_id'] : '/library',
+                'homework' => $row['related_id'] ? '/homework/' . $row['related_id'] : '/homework',
+                default => $this->notificationLink($row['type']),
+            };
+            $item = [
+                'id' => $row['id'],
+                'type' => $row['type'],
+                'title' => $row['title'],
+                'createdAt' => gmdate('c', strtotime($row['created_at'] . ' UTC')),
+                'url' => $target,
+            ];
+            if ($withBody) {
+                $item['body'] = $row['body'];
+            }
+            $items[] = $item;
+            if (count($items) >= 8) {
+                break;
+            }
+        }
+
+        return $items;
+    }
+
+    private function notificationPreference(string $type): ?string
+    {
+        return match ($type) {
+            'homework', 'example', 'homework_example' => 'homework',
+            'announcement' => 'announcements',
+            'reminder' => 'reminders',
+            'schedule_change' => 'scheduleChanges',
+            'bars_grade' => 'newGrades',
+            'bars_retake' => 'retakes',
+            'bars_grade_change' => 'gradeChanges',
+            'bars_absence' => 'absences',
+            'bars_assessment' => 'assessments',
+            'material' => 'materials',
+            'bars_thanks' => 'barsThanks',
+            'bars_order', 'bars_orders' => 'barsOrders',
+            'bars_event', 'bars_events' => 'barsEvents',
+            'bars_discipline' => 'barsDiscipline',
+            'bars_status' => 'barsStatus',
+            'bars_other' => 'barsOther',
+            default => str_starts_with($type, 'bars_') ? 'barsOther' : null,
+        };
+    }
+
+    private function notificationLink(string $type): string
+    {
+        return match ($type) {
+            'bars_grade', 'bars_grade_change', 'bars_retake', 'bars_assessment' => '/grades',
+            'bars_absence' => '/attendance',
+            'schedule_change' => '/schedule',
+            'mpei_mail' => '/mail',
+            default => '/notifications',
+        };
+    }
+
+    private function currentToken(string $user): ?array
+    {
+        return DB::one(
+            'SELECT id,token_prefix FROM api_tokens WHERE user_id=? AND name=? AND revoked_at IS NULL AND expires_at IS NULL AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?)) ORDER BY created_at DESC LIMIT 1',
+            [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
+        );
+    }
+
+    private function assertWidgetToken(Auth $auth): void
+    {
+        if (
+            !$auth->apiToken
+            || $auth->apiToken['name'] !== self::TOKEN_NAME
+            || json_decode($auth->apiToken['scopes'], true) !== [self::TOKEN_SCOPE]
+        ) {
+            throw new ApiError(403, 'WIDGET_TOKEN_REQUIRED', 'Для виджета нужен ключ доступа StudPulse Widgets.');
+        }
+    }
+
+    private function owned(Auth $auth, string $id): array
+    {
+        $row = DB::one(
+            'SELECT id,name,config,revision,disabled_at FROM scriptable_widgets WHERE id=? AND user_id=?',
+            [$id, $auth->user['id']]
+        );
+        if (!$row) {
+            throw new ApiError(404, 'WIDGET_NOT_FOUND', 'Виджет недоступен.');
+        }
+        if ($row['disabled_at'] !== null) {
+            throw new ApiError(410, 'WIDGET_REVOKED', 'Виджет удалён.');
+        }
+
+        $row['config'] = Widgets::validate(json_decode($row['config'], true, 32, JSON_THROW_ON_ERROR));
+        $row['revision'] = (int) $row['revision'];
+
+        return $row;
+    }
+}
