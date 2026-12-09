@@ -970,6 +970,7 @@ CREATE TABLE `mpei_mail_messages` (
   `visible` tinyint(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`uid`),
   KEY `mpei_message_date` (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`received_at`,`uid`),
+  KEY `mpei_body_due` (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`body_checked_at`,`uid`),
   KEY `mpei_message_visibility` (`user_id`,`mailbox_key`,`visible`,`received_at`),
   KEY `mpei_body_expiry` (`body_checked_at`),
   CONSTRAINT `mpei_message_folder` FOREIGN KEY (`user_id`,`mailbox_key`,`folder`)
