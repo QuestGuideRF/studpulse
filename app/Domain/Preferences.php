@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Http\ApiError;
 use StudPulse\Integrations\ScheduleSubgroups;
-
 /**
  * Нормализует настройки пользователя перед сохранением и выдачей в приложении.
  */
@@ -34,9 +30,9 @@ final class Preferences
         'laboratory',
         'consultation',
         'assessment',
+        'control',
         'other',
     ];
-
     public static function defaults(): array
     {
         return [
@@ -67,6 +63,7 @@ final class Preferences
                 'assessments' => true,
                 'absences' => true,
                 'scheduleChanges' => true,
+                'controlReminders' => true,
                 'mail' => true,
                 'materials' => true,
                 'marketNewTasks' => false,
@@ -76,7 +73,6 @@ final class Preferences
             'libraryGroupId' => '',
         ];
     }
-
     public static function sanitizeStored(array $stored): array
     {
         $defaults = self::defaults();
@@ -94,16 +90,16 @@ final class Preferences
                 )
             );
         }
-
         if (isset($stored['menu']) && is_array($stored['menu']) && !in_array('market', $stored['menu'], true)) {
             $stored['menu'][] = 'market';
         }
         if (is_array($stored['notifications'] ?? null)) {
             $stored['notifications'] = self::notificationSettings($stored['notifications']);
+        } else {
+            unset($stored['notifications']);
         }
         return array_replace($defaults, $stored);
     }
-
     public static function notificationSettings(array $stored): array
     {
         $defaults = self::defaults()['notifications'];
@@ -129,13 +125,11 @@ final class Preferences
         }
         return array_replace($defaults, $stored);
     }
-
     public static function validate(array $p): array
     {
         if (array_diff(array_keys($p), array_keys(self::defaults()))) {
             throw new ApiError(422, 'VALIDATION', 'Неизвестная настройка');
         }
-
         $d = array_replace(self::defaults(), $p);
         if (
             !is_array($d['lessonColors'])
@@ -143,15 +137,12 @@ final class Preferences
         ) {
             throw new ApiError(422, 'VALIDATION', 'Неизвестный вид занятия');
         }
-
         foreach ($d['lessonColors'] as $type => $color) {
             if (!is_string($color) || !preg_match('/^#[0-9a-f]{6}$/iD', $color)) {
                 throw new ApiError(422, 'VALIDATION', 'Некорректный цвет занятия');
             }
-
             $d['lessonColors'][$type] = strtolower($color);
         }
-
         $d['libraryGroupId'] = strtolower(Input::id($d['libraryGroupId']) ?? '');
         if (
             !is_string($d['subgroupPromptGroup'])
@@ -159,18 +150,15 @@ final class Preferences
         ) {
             throw new ApiError(422, 'VALIDATION', 'Некорректная группа расписания');
         }
-
         $subgroupDefaults = self::defaults()['subgroups'];
         if (!is_array($d['subgroups']) || array_diff_key($d['subgroups'], $subgroupDefaults)) {
             throw new ApiError(422, 'VALIDATION', 'Проверьте выбор подгрупп.');
         }
-
         foreach ($d['subgroups'] as $value) {
             if (!is_string($value) || $value !== '' && !preg_match('/^[a-f0-9]{64}$/D', $value)) {
                 throw new ApiError(422, 'VALIDATION', 'Проверьте выбор подгрупп.');
             }
         }
-
         $d['subgroups'] = array_replace($subgroupDefaults, $d['subgroups']);
         foreach (
             [
@@ -192,16 +180,13 @@ final class Preferences
                 throw new ApiError(422, 'VALIDATION', 'Проверьте настройку ' . $key);
             }
         }
-
         if (!is_bool($d['neon'])) {
             throw new ApiError(422, 'VALIDATION', 'Проверьте настройку «Неон».');
         }
-
         foreach (['menu', 'hiddenMenu', 'favorites'] as $key) {
             if (!is_array($d[$key]) || count($d[$key]) > 30 || array_filter($d[$key], fn($v) => !is_string($v))) {
                 throw new ApiError(422, 'VALIDATION', 'Некорректный список настроек');
             }
-
             $d[$key] = array_values(array_unique($d[$key]));
         }
         foreach (['menu', 'hiddenMenu'] as $key) {
@@ -209,20 +194,17 @@ final class Preferences
                 throw new ApiError(422, 'VALIDATION', 'Неизвестный пункт меню');
             }
         }
-
         if (
             !is_array($d['notifications'])
             || array_diff(array_keys($d['notifications']), array_keys(self::defaults()['notifications']))
         ) {
             throw new ApiError(422, 'VALIDATION', 'Некорректные уведомления');
         }
-
         foreach ($d['notifications'] as $value) {
             if (!is_bool($value)) {
                 throw new ApiError(422, 'VALIDATION', 'Некорректные уведомления');
             }
         }
-
         $d['notifications'] = self::notificationSettings($d['notifications']);
         if (
             !is_array($d['drawPens'])
@@ -230,7 +212,6 @@ final class Preferences
         ) {
             throw new ApiError(422, 'VALIDATION', 'Проверьте типы ручек Draw.');
         }
-
         foreach ($d['drawPens'] as $kind => &$pen) {
             if (
                 !is_array($pen)
@@ -259,7 +240,6 @@ final class Preferences
             ) {
                 throw new ApiError(422, 'VALIDATION', 'Проверьте настройки ручки Draw.');
             }
-
             $pen = [
                 'kind' => $kind,
                 'color' => strtolower($pen['color']),
@@ -268,7 +248,6 @@ final class Preferences
                 'stabilize' => $pen['stabilize'],
             ];
         }
-
         unset($pen);
         return $d;
     }
