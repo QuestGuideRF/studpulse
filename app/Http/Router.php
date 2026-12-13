@@ -1,19 +1,31 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Config;
 use StudPulse\Security\{Auth, RateLimit};
-use StudPulse\Domain\Notices;
 use StudPulse\Integrations\DriveLibrary;
-
 /**
  * Выбирает обработчик API и применяет общие проверки доступа, CSRF, частоты и повторных запросов.
  */
 final class Router
 {
+    /** Разбираем параметры пути один раз. Фигурные скобки допустимы только в таблице маршрутов. */
+    private static function routePath(string $path): array
+    {
+        if (str_contains($path, '{')) {
+            return ['', []];
+        }
+        $ids = [];
+        $pattern = preg_replace_callback(
+            '~(?<=/)[a-fA-F0-9-]{36}(?=/|$)~D',
+            static function (array $part) use (&$ids): string {
+                $ids[] = $part[0];
+                return count($ids) === 1 ? '{id}' : '{example}';
+            },
+            $path
+        );
+        return [$pattern, $ids];
+    }
     /**
      * Сопоставляет HTTP-метод и путь с таблицей маршрутов. Права, ограничения частоты и CSRF проверяются
      * до вызова изменяющих операций.
@@ -25,8 +37,6 @@ final class Router
         if (Config::get('APP_ENV') === '') {
             throw new ApiError(503, 'SERVER_CONFIGURATION', 'Серверу StudPulse нужна рабочая конфигурация .env.');
         }
-
-        Config::validate();
         $drawChunk = $r->method === 'PUT' && preg_match('~^/api/v1/draw/uploads/[a-f0-9-]{36}$~iD', $r->path);
         $marketUpload = preg_match('~^/api/v1/market/uploads(?:/[a-f0-9-]{36}/[a-f0-9-]{36})?$~D', $r->path) === 1;
         RateLimit::check(
@@ -39,14 +49,16 @@ final class Router
         ) {
             return (new BarsAuthController())->handle($r, $match[1]);
         }
-
         $auth = new Auth($r);
         if ($r->path === '/api/v1/session' && $r->method === 'GET') {
             $auth->refreshBarsMembership();
-
-            return ['user' => $auth->publicUser(true), 'csrf' => $auth->csrf()];
+            $session = ['user' => $auth->publicUser(true), 'csrf' => $auth->csrf()];
+            if (($_GET['settings'] ?? '') === '1' && $auth->session && $auth->user) {
+                $session['settings'] = (new SettingsController())->get($auth);
+            }
+            return $session;
         }
-        $apiPath = substr($r->path, strlen('/api/v1'));
+        [$apiPath, $ids] = self::routePath(substr($r->path, strlen('/api/v1')));
         foreach (
             require ROOT . '/api/routes.php' as [
                 $method,
@@ -57,11 +69,7 @@ final class Router
                 $style,
             ]
         ) {
-            if ($method !== $r->method) {
-                continue;
-            }
-            $routeRegex = '~^' . str_replace(['{id}', '{example}'], ['([a-fA-F0-9-]{36})', '([a-fA-F0-9-]{36})'], $pattern) . '$~';
-            if (!preg_match($routeRegex, $apiPath, $match)) {
+            if ($method !== $r->method || $pattern !== $apiPath) {
                 continue;
             }
             $auth->require($scope);
@@ -75,7 +83,7 @@ final class Router
             if ($auth->apiToken) {
                 RateLimit::check('token:' . $auth->apiToken['id'], 120);
             }
-            $invokeController = function () use ($auth, $r, $class, $action, $style, $match) {
+            $invokeController = function () use ($auth, $r, $class, $action, $style, $ids) {
                 if ($class === null) {
                     return match ($action) {
                         'me' => $auth->publicUser(),
@@ -84,15 +92,13 @@ final class Router
                         default => throw new ApiError(404, 'NOT_FOUND', 'Не найдено'),
                     };
                 }
-
                 $controller = new $class();
-
                 return match ($style) {
                     'auth' => $controller->{$action}($auth),
                     'request' => $controller->{$action}($auth, $r),
-                    'id' => $controller->{$action}($auth, $match[1]),
-                    'requestId' => $controller->{$action}($auth, $r, $match[1]),
-                    'requestIds' => $controller->{$action}($auth, $r, $match[1], $match[2]),
+                    'id' => $controller->{$action}($auth, $ids[0]),
+                    'requestId' => $controller->{$action}($auth, $r, $ids[0]),
+                    'requestIds' => $controller->{$action}($auth, $r, $ids[0], $ids[1]),
                     default => throw new \LogicException('Invalid route'),
                 };
             };
@@ -105,10 +111,8 @@ final class Router
                     if ($action === 'uploadChunk') {
                         return $invokeController();
                     }
-
                     // Byte ranges and checksums make each chunk replayable.
                     RateLimit::check('market-upload-begin:' . $auth->user['id'], 120);
-
                     return Idempotency::execute($auth, $r, $invokeController, external: true);
                 }
                 RateLimit::check('mutation:' . $auth->user['id'], 60);
@@ -168,9 +172,6 @@ final class Router
                     true
                 );
                 $response = Idempotency::execute($auth, $r, $invokeController, $journalScope, $external);
-                if (!str_starts_with($pattern, '/market/')) {
-                    Notices::deliverPublished();
-                }
                 if ($pattern === '/materials/{id}/files' && $method === 'POST') {
                     if (!empty($response['groupMaterial'])) {
                         $response['drive'] = self::syncCopies(
@@ -193,10 +194,8 @@ final class Router
             }
             return $invokeController();
         }
-
         throw new ApiError(404, 'NOT_FOUND', 'Маршрут не найден');
     }
-
     /**
      * Пробует обработать связанные копии материалов после основного действия. Сбой Google Drive
      * возвращается как состояние синхронизации.
@@ -207,56 +206,40 @@ final class Router
             return DriveLibrary::execute(material: $material, phase: $phase, files: $files);
         } catch (\Throwable $error) {
             error_log('StudPulse Drive copies: ' . get_class($error) . ' · ' . $r->correlationId);
-
             return ['completed' => 0, 'failed' => 1, 'errorCode' => 'DRIVE_INTERNAL', 'next' => null];
         }
     }
-
     /**
      * Выдаёт общий JSON-конверт. Если FastCGI завершил ответ СтудМаркета, отправка push-уведомлений может
      * продолжиться после подтверждения клиенту.
      */
     public static function respond(mixed $data, Request $r, int $status = 200): never
     {
-        if ($r->path === '/api/v1/campus/buildings') {
-            $etag = '"' . hash('sha256', json_encode($data, JSON_THROW_ON_ERROR)) . '"';
+        $campus = $r->path === '/api/v1/campus/buildings';
+        $flags = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR;
+        $json = json_encode($data, $flags);
+        if ($campus || $r->method === 'GET' && $status === 200 && preg_match(
+            '~^/api/v1/(?:schedule|grades|subjects|rating|rating/group(?:/me|/subject)?|library(?:/subjects)?|materials/[a-f0-9-]{36})$~iD',
+            $r->path
+        )) {
+            $etag = '"' . hash('sha256', $json) . '"';
             header('ETag: ' . $etag);
-            header('Cache-Control: private, max-age=3600');
+            header($campus ? 'Cache-Control: private, max-age=3600' : 'Cache-Control: private, no-store');
             if ($r->header('If-None-Match') === $etag) {
                 http_response_code(304);
                 exit;
             }
         }
-        $json = json_encode(
-            [
-                'data' => $data,
-                'error' => null,
-                'meta' => ['correlationId' => $r->correlationId, 'serverTime' => gmdate('c')],
-            ],
-            JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR
-        );
+        $meta = json_encode(['correlationId' => $r->correlationId, 'serverTime' => gmdate('c')], $flags);
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
-        if ($r->path !== '/api/v1/campus/buildings') {
+        if (!$campus) {
             header('Cache-Control: private, no-store');
         }
         header('X-Request-ID: ' . $r->correlationId);
-        echo $json;
-        if (
-            !in_array($r->method, ['GET', 'HEAD'], true)
-            && str_starts_with($r->path, '/api/v1/market/')
-            && function_exists('fastcgi_finish_request')
-            && fastcgi_finish_request()
-        ) {
-            try {
-                Notices::deliverPublished();
-            } catch (\Throwable) {
-                error_log('StudPulse: Market Web Push deferred to cron');
-            }
-        }
+        echo '{"data":', $json, ',"error":null,"meta":', $meta, '}';
         exit;
     }
-
     /**
      * Преобразует исключения во внешний код ошибки и связывает их с идентификатором запроса. Для ошибок
      * MySQL журнал хранит технический контекст, а API получает контролируемый ответ.
