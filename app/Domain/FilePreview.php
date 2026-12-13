@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use DOMDocument;
 use DOMXPath;
 use ZipArchive;
-
 /**
  * Извлекает содержимое и метаданные файлов для предпросмотра в библиотеке.
  */
@@ -15,7 +11,6 @@ final class FilePreview
 {
     private const TEXT_LIMIT = 262144;
     private const XML_LIMIT = 2097152;
-
     public static function mediaKind(string $mime): ?string
     {
         return match ($mime) {
@@ -26,12 +21,10 @@ final class FilePreview
             default => null,
         };
     }
-
     public static function mime(string $path): string
     {
         return (new \finfo(FILEINFO_MIME_TYPE))->file($path) ?: 'application/octet-stream';
     }
-
     public static function read(string $path, string $name): array
     {
         $mime = self::mime($path);
@@ -39,17 +32,14 @@ final class FilePreview
         if ($kind !== null) {
             return ['kind' => $kind];
         }
-
         $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
         if (in_array($extension, ['docx', 'xlsx', 'pptx', 'zip'], true)) {
             return self::archive($path, $extension);
         }
-
         $text = file_get_contents($path, false, null, 0, self::TEXT_LIMIT + 1);
         if ($text === false) {
             return ['kind' => 'unsupported'];
         }
-
         $partial = strlen($text) > self::TEXT_LIMIT;
         if (str_starts_with($text, "\xFF\xFE") || str_starts_with($text, "\xFE\xFF")) {
             $text = mb_convert_encoding(
@@ -76,23 +66,19 @@ final class FilePreview
             if (!str_starts_with($mime, 'text/')) {
                 return ['kind' => 'unsupported'];
             }
-
             $text = mb_convert_encoding($text, 'UTF-8', 'Windows-1251');
         }
         return ['kind' => 'text', 'text' => $text, 'partial' => $partial];
     }
-
     private static function archive(string $path, string $extension): array
     {
         if (filesize($path) > 128 * 1024 * 1024) {
             return ['kind' => 'unsupported'];
         }
-
         $zip = new ZipArchive();
         if ($zip->open($path, ZipArchive::RDONLY) !== true) {
             return ['kind' => 'unsupported'];
         }
-
         try {
             return match ($extension) {
                 'docx' => self::document($zip),
@@ -111,14 +97,12 @@ final class FilePreview
             $zip->close();
         }
     }
-
     private static function xml(ZipArchive $zip, string $entry): ?DOMXPath
     {
         $stat = $zip->statName($entry);
         if (!$stat || $stat['size'] > self::XML_LIMIT) {
             return null;
         }
-
         $xml = $zip->getFromName($entry, self::XML_LIMIT);
         if (
             $xml === false
@@ -129,12 +113,9 @@ final class FilePreview
         ) {
             return null;
         }
-
         $document = new DOMDocument();
-
         return $document->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT | LIBXML_NOERROR | LIBXML_NOWARNING) ? new DOMXPath($document) : null;
     }
-
     private static function paragraphs(DOMXPath $xml): string
     {
         $text = '';
@@ -149,42 +130,34 @@ final class FilePreview
                     return $text;
                 }
             }
-
             $text .= "\n";
             if (strlen($text) > self::TEXT_LIMIT) {
                 break;
             }
         }
-
         return $text;
     }
-
     private static function document(ZipArchive $zip): array
     {
         $xml = self::xml($zip, 'word/document.xml');
         if (!$xml) {
             return ['kind' => 'unsupported'];
         }
-
         $text = self::paragraphs($xml);
-
         return [
             'kind' => 'document',
             'text' => mb_strcut($text, 0, self::TEXT_LIMIT),
             'partial' => strlen($text) > self::TEXT_LIMIT,
         ];
     }
-
     private static function slides(ZipArchive $zip): array
     {
         $slides = [];
         for ($i = 1; $i <= 30 && $xml = self::xml($zip, "ppt/slides/slide$i.xml"); ++$i) {
             $slides[] = mb_strcut(self::paragraphs($xml), 0, 4096);
         }
-
         return $slides ? ['kind' => 'slides', 'slides' => $slides] : ['kind' => 'unsupported'];
     }
-
     private static function spreadsheet(ZipArchive $zip): array
     {
         $shared = self::xml($zip, 'xl/sharedStrings.xml');
@@ -207,15 +180,12 @@ final class FilePreview
                     }
                     $values[ord($column[1]) - 65] = mb_strcut($value, 0, 256);
                 }
-
                 if ($values) {
                     $rows[] = array_replace(array_fill(0, max(array_keys($values)) + 1, ''), $values);
                 }
             }
-
             $sheets[] = $rows;
         }
-
         return $sheets ? ['kind' => 'spreadsheet', 'sheets' => $sheets] : ['kind' => 'unsupported'];
     }
 }
