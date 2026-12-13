@@ -1,16 +1,12 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Bars\AcademicWatch;
-use StudPulse\Domain\{Input, Reminders};
+use StudPulse\Domain\{Input, Notices};
 use StudPulse\Integrations\WebPush;
-use StudPulse\Integrations\{MpeiMailbox, MpeiMailCache, MpeiMailConnections};
+use StudPulse\Integrations\{MpeiMailbox, MpeiMailConnections};
 use StudPulse\Security\{Auth, Crypto, RateLimit};
-
 /**
  * Обслуживает ленту уведомлений и операции с подписками Web Push.
  */
@@ -60,58 +56,60 @@ final class NotificationController
                 }
             }
         }
-
         unset($row);
         return ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null];
     }
-
     public function unread(Auth $a): array
     {
         [$where, $params] = $this->visible($a);
-        $count = (int) DB::one(
-            "SELECT COUNT(*) AS total FROM notifications n WHERE $where AND n.read_at IS NULL",
-            $params
-        )['total'];
-        $mail = null;
-        $mailNotices = [];
-        if (!$a->apiToken && $a->session && MpeiMailbox::available()) {
+        $user = $a->user['id'];
+        $count = "SELECT COUNT(*) AS total FROM notifications n WHERE $where AND n.read_at IS NULL";
+        $result = ['count' => 0, 'mailCount' => null, 'mailNotices' => [], 'gradeNotices' => []];
+        if ($a->apiToken || !$a->session) {
+            $result['count'] = (int) DB::one($count, $params)['total'];
+            return $result;
+        }
+        $mailbox = null;
+        if (MpeiMailbox::available()) {
             try {
                 if ($connection = MpeiMailConnections::find($a->session['id'])) {
                     [$login] = MpeiMailConnections::credentials($connection);
                     $mailbox = MpeiMailConnections::mailboxKey($login);
-                    $mail = MpeiMailCache::unread([$a->user['id'], $mailbox, 'inbox']);
-                    $mailNotices = $this->recentMailNotices($a->user['id'], $mailbox);
                 }
             } catch (\RuntimeException | \JsonException | \SodiumException) {
                 error_log('StudPulse MPEI mail: unread counter credentials unavailable.');
             }
         }
-        $gradeNotices = $a->session && !$a->apiToken ? DB::all(
-            "SELECT id,title,body FROM notifications WHERE recipient_user_id=? AND type IN ('bars_grade','bars_retake','bars_grade_change') AND read_at IS NULL AND created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 15 MINUTE) AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6)) ORDER BY created_at DESC,id DESC LIMIT 5",
-            [$a->user['id']]
-        ) : [];
-
-        return [
-            'count' => $count,
-            'mailCount' => $mail,
-            'mailNotices' => $mailNotices,
-            'gradeNotices' => $gradeNotices,
-        ];
-    }
-
-    private function recentMailNotices(string $user, string $mailbox): array
-    {
-        $rows = DB::all(
-            "SELECT id,title,body,dedupe_key FROM notifications
-            WHERE recipient_user_id=? AND type='mpei_mail' AND read_at IS NULL
+        // Отдельный LIMIT на каждый вид уведомлений. При пустой ленте сохраняем счётчики.
+        $recent = static fn(string $type): string => "SELECT id,type,title,body,dedupe_key,created_at FROM notifications
+            WHERE recipient_user_id=? AND read_at IS NULL AND $type
                 AND created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 15 MINUTE)
                 AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6))
-                AND dedupe_key LIKE ?
-            ORDER BY created_at DESC,id DESC LIMIT 5",
-            [$user, 'mpei-mail:' . $mailbox . ':%']
+            ORDER BY created_at DESC,id DESC LIMIT 5";
+        $preview = $recent("type IN ('bars_grade','bars_retake','bars_grade_change')");
+        $params[] = $user;
+        $inbox = '';
+        if ($mailbox !== null) {
+            $preview = "($preview) UNION ALL (" . $recent("type='mpei_mail' AND dedupe_key LIKE ?") . ')';
+            $inbox = "LEFT JOIN mpei_mail_folders f ON f.user_id=? AND f.mailbox_key=? AND f.folder='inbox'";
+            array_push($params, $user, 'mpei-mail:' . $mailbox . ':%', $user, $mailbox);
+        }
+        $mailCount = $mailbox === null ? 'NULL' : 'f.unread_total';
+        $rows = DB::all(
+            "SELECT c.total,$mailCount AS mail_count,r.id,r.type,r.title,r.body,r.dedupe_key
+             FROM ($count) c LEFT JOIN ($preview) r ON TRUE $inbox ORDER BY r.created_at DESC,r.id DESC",
+            $params
         );
-        $notices = [];
+        $result['count'] = (int) $rows[0]['total'];
+        $result['mailCount'] = isset($rows[0]['mail_count']) ? (int) $rows[0]['mail_count'] : null;
         foreach ($rows as $row) {
+            if ($row['id'] === null) {
+                continue;
+            }
+            if ($row['type'] !== 'mpei_mail') {
+                $result['gradeNotices'][] = ['id' => $row['id'], 'title' => $row['title'], 'body' => $row['body']];
+                continue;
+            }
             if (
                 !preg_match(
                     '/^mpei-mail:([a-f0-9]{64}):([1-9][0-9]{0,9}):([1-9][0-9]{0,9})$/D',
@@ -121,23 +119,22 @@ final class NotificationController
             ) {
                 continue;
             }
-            $notices[] = [
+            $result['mailNotices'][] = [
                 'id' => $row['id'],
                 'sender' => trim(preg_replace('/\s*<[^<>]+>\s*$/u', '', $row['body']) ?? '') ?: $row['body'],
                 'subject' => $row['title'],
                 'mailQuery' => ['mailbox' => $match[1], 'validity' => $match[2], 'uid' => $match[3]],
             ];
         }
-
-        return $notices;
+        return $result;
     }
-
     private function visible(Auth $a): array
     {
         $mail = $a->apiToken ? " AND n.type NOT IN ('mpei_mail','market')" : '';
-
         return [
             "n.recipient_user_id=? AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
+            AND " . Notices::materialVisible('n', 'n.recipient_user_id') . "
+            AND " . Notices::controlVisible('n') . "
             AND (n.type<>'journal' OR EXISTS(SELECT 1 FROM headman_class_drafts d
                 WHERE d.id=n.related_id AND d.group_id=? AND d.term_id=? AND ? IN ('headman','deputy')))$mail",
             [
@@ -148,7 +145,6 @@ final class NotificationController
             ],
         ];
     }
-
     public function read(Auth $a, string $id): array
     {
         [$where, $params] = $this->visible($a);
@@ -156,10 +152,8 @@ final class NotificationController
             "UPDATE notifications n SET n.read_at=COALESCE(n.read_at,UTC_TIMESTAMP(6)) WHERE n.id=? AND $where",
             [$id, ...$params]
         );
-
         return ['read' => true];
     }
-
     public function delete(Auth $a, string $id): array
     {
         $a->browserOnly();
@@ -169,19 +163,16 @@ final class NotificationController
             WHERE n.id=? AND $where",
             [$id, ...$params]
         );
-
         return ['deleted' => true];
     }
-
     public function refresh(Auth $a): array
     {
         $a->browserOnly();
         $user = $a->user['id'];
         RateLimit::check('notifications-refresh:' . $user, 2, 60);
-
-        return ['reminders' => Reminders::collect($user), 'bars' => (new AcademicWatch())->check($a)];
+        $bars = (new AcademicWatch())->check($a);
+        return ['reminders' => Notices::dueReminders($user), 'bars' => $bars];
     }
-
     public function pushConfig(Auth $a, ?Request $r = null): array
     {
         $a->browserOnly();
@@ -190,10 +181,8 @@ final class NotificationController
             'SELECT id FROM push_subscriptions WHERE user_id=? AND session_id=? AND enabled=1 AND (? IS NULL OR endpoint_hash=?) LIMIT 1',
             [$a->user['id'], $a->session['id'], $endpoint, $endpoint]
         );
-
         return ['publicKey' => WebPush::publicKey(), 'enabled' => $active !== null];
     }
-
     public function push(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -204,7 +193,6 @@ final class NotificationController
         DB::run(
             "INSERT INTO push_subscriptions(id,user_id,session_id,endpoint_hash,endpoint_ciphertext,keys_encrypted,subscribed_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(6)) AS incoming
             ON DUPLICATE KEY UPDATE subscribed_at=IF(push_subscriptions.user_id<>incoming.user_id OR push_subscriptions.enabled=0,incoming.subscribed_at,push_subscriptions.subscribed_at),
-            last_success_at=IF(push_subscriptions.user_id<>incoming.user_id OR push_subscriptions.enabled=0,NULL,push_subscriptions.last_success_at),
             keys_encrypted=IF(? OR push_subscriptions.user_id<>incoming.user_id,incoming.keys_encrypted,push_subscriptions.keys_encrypted),
             user_id=incoming.user_id,session_id=incoming.session_id,endpoint_ciphertext=incoming.endpoint_ciphertext,enabled=1",
             [
@@ -221,10 +209,8 @@ final class NotificationController
             'DELETE FROM push_subscriptions WHERE user_id=? AND session_id=? AND endpoint_hash<>? AND enabled=0',
             [$a->user['id'], $a->session['id'], $hash]
         );
-
         return ['enabled' => true];
     }
-
     public function disablePush(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -242,7 +228,6 @@ final class NotificationController
         }
         return ['enabled' => false];
     }
-
     public function testPush(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -261,12 +246,10 @@ final class NotificationController
                 'Откройте настройки заново, чтобы сайт выбрал подписку текущего браузера.'
             );
         }
-
         $device = $devices[0] ?? null;
         if (!$device) {
             throw new ApiError(409, 'PUSH_DISABLED', 'Включите Web Push на этом устройстве.');
         }
-
         RateLimit::check('push-test:' . $a->user['id'], 3, 60);
         $keys = WebPush::subscriptionKeys($r->body['keys'] ?? null);
         if ($endpoint !== null && $keys) {
@@ -281,25 +264,17 @@ final class NotificationController
                     $a->user['id'],
                 ]
             );
-            $device['keys_encrypted'] = $cipher;
         }
-        if (!WebPush::deliver($device)) {
-            throw new ApiError(409, 'PUSH_SUBSCRIPTION_EXPIRED', 'Подписка истекла. Включите Web Push снова.');
-        }
-
-        $id = DB::id();
-        $notice = WebPush::testNotice();
-        DB::run(
-            "INSERT INTO notifications(id,recipient_user_id,type,title,body,dedupe_key,expires_at) VALUES(?,?,'push_test',?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 HOUR))",
-            [
-                $id,
-                $a->user['id'],
-                $notice['title'],
-                $notice['body'],
-                'push-test:' . $id,
-            ]
+        Notices::enqueue(
+            $a->user['id'],
+            'push_test',
+            'Проверка уведомлений',
+            'StudPulse отправляет уведомления на это устройство',
+            'pushSubscription',
+            $device['id'],
+            'push-test:' . DB::id(),
+            expiresAt: gmdate('Y-m-d H:i:s', time() + 3600)
         );
-
-        return ['message' => 'Сервис Web Push принял тестовое уведомление'];
+        return ['message' => 'Тестовое уведомление поставлено в очередь'];
     }
 }
