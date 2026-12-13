@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 // Спецификация берёт список операций из таблицы маршрутов и дополняет его схемами запросов, ответов и прав.
-
 $paths = [];
 $errors = [
     '400' => 'Некорректный запрос',
@@ -21,10 +18,12 @@ $journalDate = ['type' => 'string', 'format' => 'date'];
 $barsLessonId = ['type' => 'string', 'pattern' => '^[1-9]\d{0,12}$'];
 $ruzLessonId = ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'];
 $journalQueries = [
+    '/headman/classes' => ['drafts' => ['type' => 'string', 'enum' => ['1']]],
     '/headman/bars/day' => ['date' => $journalDate],
     '/headman/bars/form' => [
         'date' => $journalDate,
         'lessonId' => $barsLessonId,
+        'view' => ['type' => 'string', 'enum' => ['1']],
         'openKey' => ['type' => 'string'],
         'scheduledId' => $ruzLessonId,
         'sheet' => $barsLessonId,
@@ -36,9 +35,10 @@ $journalQueries = [
     '/headman/bars/sync-subjects' => ['from' => $journalDate, 'to' => $journalDate],
 ];
 $journalOperations = [
-    '/headman/bars/day' => 'Список занятий за день по московскому времени. При однозначном совпадении добавляет scheduledTeacher и teacherMismatch. Для редактируемой пары возвращает lesson id и краткосрочный openKey.',
-    '/headman/bars/form' => 'Получение формы пары. Для изменения передайте lessonId, для пары из РУЗ передайте scheduledId. Ответ содержит version и идентификаторы студентов для сохранения отметок.',
-    '/headman/bars/attendance' => 'Пропуски по занятиям за день. absences.complete показывает, доступны ли все отметки пары.',
+    '/headman/classes' => 'Подтверждённая группа и период журнала БАРС. Параметр drafts=1 возвращает до 1000 сохранённых локальных черновиков с актуальными отметками.',
+    '/headman/bars/day' => 'Занятия за день по московскому времени с attendanceCount и absences из списка БАРС. agreement принимает agreed, pending или null. Редактируемая пара содержит краткосрочный openKey. Поле schedule содержит занятия РУЗ для этого же дня или null, если расписание недоступно.',
+    '/headman/bars/form' => 'Форма редактирования записанной пары (lessonId) или создания пары из РУЗ (scheduledId). Совместимый режим view=1 возвращает отметки из списка занятий БАРС.',
+    '/headman/bars/attendance' => 'Пропуски по занятиям за день. absences.complete показывает, совпадает ли список с указанным БАРС числом отсутствующих.',
     '/headman/bars/teachers' => 'Поиск преподавателя по фамилии или ФИО в БАРС.',
     '/headman/bars/check' => 'Сверка расписания с журналом по датам включительно. По умолчанию с 1 сентября по сегодня. Возвращает недостающие пары и расхождения преподавателей в teacherMismatches.',
     '/headman/bars/correct-teacher' => 'Повторно сверяет одну пару с РУЗ и сохраняет однозначно найденного преподавателя в БАРС.',
@@ -67,7 +67,6 @@ foreach (
             ];
         }
     }
-
     if ($method === 'GET' && $action === 'list') {
         $params[] = ['name' => 'cursor', 'in' => 'query', 'schema' => ['type' => 'string']];
         $params[] = [
@@ -144,6 +143,9 @@ foreach (
     if ($route === '/rating') {
         $op['description'] = 'GET /rating возвращает личные показатели БАРС. details.history содержит сохранённые дневные точки; у показателя study каждая точка включает explanation с предыдущим и новым значением, изменением, подтверждёнными событиями, предметами, контрольными мероприятиями, уверенностью и кратким описанием. Точный вклад не указывается без официальных данных расчёта. История загружается из StudPulse и не вызывает запрос к БАРС при открытии точки.';
     }
+    if ($route === '/schedule') {
+        $op['description'] = 'Расписание пользователя за указанные дни. Для браузерной сессии КМ группы содержатся в controlAssessments каждого занятия, подходящего по предмету, учебной неделе и подгруппе. Поле score содержит личную оценку, если она найдена в данных БАРС пользователя.';
+    }
     if (str_starts_with($route, '/draw/')) {
         $op['security'] = [['cookieAuth' => []]];
         $op['description'] = match ($route) {
@@ -165,7 +167,7 @@ foreach (
             $op['responses']['200']['content'] = ['application/zip' => ['schema' => ['type' => 'string', 'format' => 'binary']]];
         }
     }
-    if (isset($journalOperations[$route])) {
+    if (isset($journalOperations[$route]) && ($route !== '/headman/classes' || $method === 'GET')) {
         $op['description'] = $journalOperations[$route] . ' Требуется ' . $scope
             . ' и подтверждённый доступ к журналу своей группы в БАРС.';
     }
@@ -205,18 +207,27 @@ foreach (
         $op['description'] = 'Убирает уведомление текущей браузерной сессии из списка и сохраняет защиту от повторного создания.';
     }
     if ($route === '/push/test') {
-        $op['description'] = 'Принимает endpoint и keys с p256dh и auth для текущей подписки. Старый клиент может опустить endpoint, если у сессии ровно одна подписка.';
+        $op['description'] = 'Ставит тестовое уведомление в общую очередь для текущей подписки. Принимает endpoint и keys с p256dh и auth. Старый клиент может опустить endpoint, если у сессии ровно одна подписка.';
     }
     if (str_starts_with($route, '/rating/group')) {
         $op['security'] = [['cookieAuth' => []]];
         $op['description'] = match ($route) {
-            '/rating/group' => 'Карточки всех участников подтверждённой учебной группы с доступными оценками, пропусками, аватарами и местами по предметам. Для студентов без аккаунта карточка строится по ведомости группы. Среднее рассчитывается по доступным текущим баллам дисциплин.',
-            '/rating/group/report' => 'Проверить общий отчёт своей подтверждённой группы. При force=true также обновляется личная карточка. При отказе БАРС остаётся последняя сохранённая ведомость.',
+            '/rating/group' => 'Рейтинг подтверждённой группы за текущий семестр включает студентов из ведомости без аккаунта StudPulse. Для среднего используется опубликованный балл либо среднее доступных текущих баллов дисциплин. studyRating содержит сохранённый учебный рейтинг БАРС или null.',
+            '/rating/group/subject' => 'Рейтинг подтверждённой группы по выбранному предмету. score содержит текущий балл БАРС или null, grades — сохранённые оценки по предмету. Одинаковые баллы получают одинаковое место.',
+            '/rating/group/report' => 'Обновить ведомость подтверждённой группы. БАРС проверяет полномочия старосты или заместителя. При успешном обновлении сохраняются источник и время, при ошибке остаются прежние оценки.',
             '/rating/group/me' => 'Личная карточка из БАРС с доступными оценками и прогрессом. fresh=1 принудительно обновляет ведомость.',
-            '/rating/group/students/{id}' => 'Карточка участника подтверждённой группы с ФИО, аватаром при наличии, оценками, пропусками и местами по предметам. Незарегистрированный студент определяется по строке ведомости, без создания аккаунта. Посещаемость из ведомости имеет unit=hours.',
+            '/rating/group/students/{id}' => 'Карточка участника группы с сохранёнными оценками, пропусками и ссылками на рейтинг по предметам. Студент без аккаунта определяется по строке ведомости.',
         };
         if ($route === '/rating/group/report') {
             $op['requestBody']['content']['application/json']['schema'] = ['type' => 'object', 'properties' => ['force' => ['type' => 'boolean']]];
+        }
+        if ($route === '/rating/group/subject') {
+            $op['parameters'][] = [
+                'name' => 'subject',
+                'in' => 'query',
+                'required' => true,
+                'schema' => ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'],
+            ];
         }
         if ($route === '/rating/group/me') {
             $op['parameters'][] = [
@@ -324,7 +335,6 @@ foreach (
                     'schema' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 4294967295],
                 ];
             }
-
             $op['parameters'][] = [
                 'name' => 'mailbox',
                 'in' => 'query',
@@ -453,7 +463,6 @@ foreach (
             'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/ErrorEnvelope']]],
         ];
     }
-
     if ($route === '/files/{id}' && $method === 'GET') {
         $op['responses']['423'] = ['description' => 'Файл ждёт проверки формата или отклонён'];
     }
@@ -734,7 +743,6 @@ foreach (
         foreach ($query as $name => $schema) {
             $op['parameters'][] = ['name' => $name, 'in' => 'query', 'schema' => $schema];
         }
-
         if (in_array($action, ['file', 'avatar'], true)) {
             $op['responses']['200']['content'] = [$action === 'file' ? 'application/octet-stream' : 'image/jpeg' => ['schema' => ['type' => 'string', 'format' => 'binary']]];
         }
@@ -826,7 +834,6 @@ foreach (
                     'schema' => ['type' => 'string'],
                 ];
             }
-
             $op['requestBody'] = [
                 'required' => true,
                 'content' => ['application/octet-stream' => ['schema' => ['type' => 'string', 'format' => 'binary']]],
@@ -875,10 +882,13 @@ foreach (
         ],
     ];
 }
-
 $paths['/api/v1/session']['get'] = [
     'summary' => 'Текущая браузерная сессия и CSRF',
-    'responses' => ['200' => ['description' => 'user nullable, csrf nullable']],
+    'parameters' => [[
+        'name' => 'settings', 'in' => 'query', 'schema' => ['type' => 'string', 'enum' => ['1']],
+        'description' => 'Включить настройки при входе через браузерную сессию.',
+    ]],
+    'responses' => ['200' => ['description' => 'user nullable, csrf nullable, settings optional']],
 ];
 $schemas = [
     'Envelope' => [
@@ -1133,7 +1143,6 @@ foreach ($widgetDescriptions as $widgetRoute => $description) {
         }
     }
 }
-
 $widgetImagePath = '/api/v1/widgets/{id}/background';
 if (isset($paths[$widgetImagePath]['post'])) {
     $paths[$widgetImagePath]['post']['requestBody'] = [
@@ -1175,7 +1184,6 @@ foreach ($widgetDesign['types'] as $type => $settings) {
         ];
     }
 }
-
 $widgetConfigSchema = [
     'type' => 'object',
     'required' => [
@@ -1262,7 +1270,6 @@ foreach ($widgetInputs as $widgetPath => $operations) {
         }
     }
 }
-
 $widgetDataPath = '/api/v1/widgets/data/{id}';
 if (isset($paths[$widgetDataPath]['get'])) {
     foreach (
@@ -1284,7 +1291,7 @@ $drawBook['responses']['304'] = ['description' => 'Архив не измени�
 $paths['/api/v1/draw/books']['get']['responses']['304'] = ['description' => 'Список версий не изменился'];
 unset($drawBook);
 $drawUpload =& $paths[$drawBookPath . '/upload']['post'];
-$drawUpload['description'] = 'Создаёт возобновляемую загрузку архива Draw или PDF. Для purpose=pdf поле expected содержит SHA-256 сохранённого архива.';
+$drawUpload['description'] = 'Создаёт возобновляемую загрузку архива Draw или PDF. Для purpose=pdf поле expected содержит SHA-256 сохранённого архива. reuseRanges=true разрешает копирование диапазонов версии expected для этой загрузки.';
 $drawUpload['requestBody']['content']['application/json']['schema'] = [
     'type' => 'object',
     'required' => ['stamp', 'size', 'sha256'],
@@ -1298,7 +1305,7 @@ $drawUpload['requestBody']['content']['application/json']['schema'] = [
 ];
 unset($drawUpload);
 $drawChunk =& $paths['/api/v1/draw/uploads/{id}']['put'];
-$drawChunk['description'] = 'Принимает не более 512 КБ. Повтор части проверяется по диапазону и содержимому.';
+$drawChunk['description'] = 'Принимает не более 512 КиБ. Повтор части проверяется по диапазону и содержимому. При X-Draw-Source-Offset сервер берёт диапазон той же длины из подтверждённой версии expected и сверяет его SHA-256.';
 $drawChunk['parameters'] = array_values(
     array_filter(
         $drawChunk['parameters'],
@@ -1317,8 +1324,14 @@ $drawChunk['parameters'][] = [
     'required' => true,
     'schema' => ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'],
 ];
+$drawChunk['parameters'][] = [
+    'name' => 'X-Draw-Source-Offset',
+    'in' => 'header',
+    'description' => 'Смещение в базовом архиве в байтах. Для копирования диапазона оставьте тело запроса пустым.',
+    'schema' => ['type' => 'string', 'pattern' => '^(0|[1-9][0-9]{0,15})$'],
+];
 $drawChunk['requestBody'] = [
-    'required' => true,
+    'required' => false,
     'content' => ['application/octet-stream' => ['schema' => ['type' => 'string', 'format' => 'binary']]],
 ];
 $drawChunk['responses']['410'] = ['description' => 'Истёк срок временной загрузки'];
@@ -1345,7 +1358,6 @@ foreach ([$drawBookPath, $drawBookPath . '/repair'] as $path) {
         ],
     ];
 }
-
 $drawPdf =& $paths[$drawBookPath . '/pdf']['post'];
 $drawPdf['description'] = 'Проверяет готовность временной загрузки PDF той же версии архива. pdfStaged подтверждает приём файла, pdfReady — структурную проверку планировщиком. Состояние копии в Google Drive возвращает GET /api/v1/draw/drive/backup.';
 $drawPdf['requestBody'] = [
@@ -1442,11 +1454,9 @@ foreach (
         foreach (array_keys($content) as $type) {
             $content[$type]['schema']['properties']['mailbox'] = $mailboxSchema;
         }
-
         unset($content);
     }
 }
-
 echo json_encode(
     [
         'openapi' => '3.1.0',
