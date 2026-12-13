@@ -1,11 +1,7 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Database\DB;
-
 /**
  * Удаляет устаревшие архивы и служебные файлы Draw с учётом активных ссылок и срока хранения.
  */
@@ -16,18 +12,15 @@ final class ArchiveCleanup
     private const ERASE_PATTERN = '/^([a-f0-9]{32})\.(draw|pdf|tmp|bin)$/D';
     private static array $replaced = [];
     private static bool $shutdownRegistered = false;
-
     public static function scheduleReplaced(string $owner, string $key): void
     {
         if (!ArchiveFiles::validOwner($owner) || !preg_match('/^[a-f0-9]{32}$/D', $key)) {
             return;
         }
-
         self::$replaced[$owner][$key] = true;
         if (self::$shutdownRegistered) {
             return;
         }
-
         self::$shutdownRegistered = true;
         register_shutdown_function(
             static function (): void {
@@ -38,7 +31,6 @@ final class ArchiveCleanup
                 } catch (\Throwable) {
                     return;
                 }
-
                 foreach (self::$replaced as $owner => $keys) {
                     try {
                         self::removeUnreferenced($owner, array_keys($keys));
@@ -48,7 +40,6 @@ final class ArchiveCleanup
             }
         );
     }
-
     /**
      * Очищает архивы, оставшиеся после замены или удаления. Перед удалением проверяет действующие ссылки и
      * доступное время прохода.
@@ -64,7 +55,6 @@ final class ArchiveCleanup
         if ($root === null) {
             return 0;
         }
-
         $lock = 'studpulse:draw-file-gc';
         $acquired = DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired'] ?? null;
         if ($acquired === null) {
@@ -72,10 +62,8 @@ final class ArchiveCleanup
         }
         if (!(int) $acquired) {
             $complete = false;
-
             return 0;
         }
-
         try {
             $cursorPath = $root . DIRECTORY_SEPARATOR . '.cleanup-cursor';
             $cursor = !is_link($cursorPath) && is_file($cursorPath) ? (string) @file_get_contents($cursorPath, false, null, 0, 99) : '';
@@ -122,7 +110,6 @@ final class ArchiveCleanup
                         $candidates[] = $name;
                     }
                 }
-
                 if ($candidates) {
                     $removed += self::purge($owner, $candidates, false);
                 }
@@ -131,33 +118,28 @@ final class ArchiveCleanup
                     break;
                 }
             }
-
             $next = $done ? '' : $last;
             $stage = $root . DIRECTORY_SEPARATOR . '.cursor-' . bin2hex(random_bytes(8));
             if (file_put_contents($stage, $next) === false) {
                 throw new \RuntimeException('Draw cleanup cursor unavailable');
             }
-
             @chmod($stage, 0600);
             if (!@rename($stage, $cursorPath)) {
                 @unlink($stage);
                 throw new \RuntimeException('Draw cleanup cursor unavailable');
             }
             $complete = $done;
-
             return $removed;
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
     }
-
     public static function eraseOwner(string $owner): bool
     {
         $directory = ArchiveFiles::directory($owner);
         if ($directory === null) {
             return false;
         }
-
         $entries = array_values(
             array_filter(
                 scandir($directory) ?: [],
@@ -167,14 +149,12 @@ final class ArchiveCleanup
         if (!$entries) {
             return false;
         }
-
         $removed = self::purge($owner, array_slice($entries, 0, 100), true);
         if ($removed === count($entries)) {
             @rmdir($directory);
         }
         return $removed !== count($entries);
     }
-
     private static function removeUnreferenced(string $owner, array $keys): void
     {
         $keys = array_values(
@@ -188,18 +168,15 @@ final class ArchiveCleanup
         if (!$keys || !ArchiveFiles::validOwner($owner)) {
             return;
         }
-
         DB::transaction(
             static function () use ($owner, $keys): void {
                 if (!DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$owner])) {
                     return;
                 }
-
                 $directory = ArchiveFiles::directory($owner);
                 if ($directory === null) {
                     return;
                 }
-
                 $references = Archives::referencedFiles($owner, $keys);
                 foreach ($keys as $key) {
                     if (isset($references[$key])) {
@@ -216,7 +193,6 @@ final class ArchiveCleanup
             }
         );
     }
-
     private static function purge(string $owner, array $entries, bool $erased): int
     {
         return DB::transaction(
@@ -225,12 +201,10 @@ final class ArchiveCleanup
                 if ($erased && $user && $user['status'] !== 'deleted') {
                     return 0;
                 }
-
                 $directory = ArchiveFiles::directory($owner);
                 if ($directory === null) {
                     return 0;
                 }
-
                 $keys = array_map(static fn(string $file): string => substr($file, 0, 32), $entries);
                 $references = Archives::referencedFiles($owner, array_unique($keys));
                 $removed = 0;
@@ -253,7 +227,6 @@ final class ArchiveCleanup
                         throw new \RuntimeException('Draw cleanup file could not be removed');
                     }
                 }
-
                 return $removed;
             }
         );
