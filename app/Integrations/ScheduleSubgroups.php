@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Bars\{BarsJournalSchedule, BarsLesson, ProviderResult};
 use StudPulse\Database\DB;
-
 /**
  * Учитывает выбор подгрупп при фильтрации расписания и материалов.
  */
@@ -17,15 +13,16 @@ final class ScheduleSubgroups
         'physicsLab' => 'Лабораторные по физике',
         'graphics' => 'Инженерная графика',
     ];
-
     public static function forUser(ProviderResult $schedule, string $userId): ProviderResult
+    {
+        return self::filter($schedule, self::selection($userId));
+    }
+    public static function selection(string $userId): array
     {
         $row = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$userId]);
         $saved = json_decode($row['preferences'] ?? '{}', true);
-
-        return self::filter($schedule, $saved['subgroups'] ?? []);
+        return $saved['subgroups'] ?? [];
     }
-
     public static function options(ProviderResult $schedule): array
     {
         $variants = self::variants($schedule->items);
@@ -44,7 +41,6 @@ final class ScheduleSubgroups
                     $choices[$id]['teachers'][] = $lesson['teacher_name'];
                 }
             }
-
             if (array_filter($choices, static fn(array $choice): bool => $choice['id'][0] === '0')) {
                 $choices = array_filter($choices, static fn(array $choice): bool => $choice['id'][0] === '0');
             }
@@ -54,28 +50,23 @@ final class ScheduleSubgroups
             );
             $items[] = ['id' => $key, 'title' => $title, 'choices' => array_values($choices)];
         }
-
         return ['group' => self::group($schedule), 'items' => $items];
     }
-
     public static function filter(ProviderResult $schedule, array $selection): ProviderResult
     {
         if (($selection['group'] ?? '') !== self::group($schedule)) {
             return $schedule;
         }
-
         $excluded = [];
         foreach (self::variants($schedule->items) as [$lesson, $key, $id]) {
-            if (!empty($selection[$key]) && $selection[$key][0] === $id[0] && $selection[$key] !== $id) {
+            if (!empty($selection[$key]) && $selection[$key][0] === $id[0] && $selection[$key] !== $id
+                && !self::selectsLabel($selection[$key], $lesson['subgroup_name'] ?? '')) {
                 $excluded[$lesson['id']] = true;
             }
         }
-
         $items = array_values(array_filter($schedule->items, static fn(array $lesson): bool => !isset($excluded[$lesson['id']])));
-
         return new ProviderResult($items, $schedule->source, $schedule->observedAt, $schedule->details);
     }
-
     public static function combineParallel(ProviderResult $schedule, bool $preserveMaterials = false): ProviderResult
     {
         $items = [];
@@ -104,8 +95,9 @@ final class ScheduleSubgroups
             $sport = $key === 'спортивные секции';
             $preferSection = $sport && BarsLesson::titleKey($lesson['subject_title']) === $key;
             $previousSection = $sport && BarsLesson::titleKey($previous['subject_title']) === $key;
-            $priority = [$preferSection, $shared && BarsJournalSchedule::canWriteType($lesson['class_type'])];
+            $priority = [!empty($lesson['controlAssessments']), $preferSection, $shared && BarsJournalSchedule::canWriteType($lesson['class_type'])];
             $previousPriority = [
+                !empty($previous['controlAssessments']),
                 $previousSection,
                 $shared && BarsJournalSchedule::canWriteType($previous['class_type']),
             ];
@@ -119,33 +111,67 @@ final class ScheduleSubgroups
                     $combined[$field] = '';
                 }
             }
-
+            if (!empty($previous['controlAssessments']) || !empty($lesson['controlAssessments'])) {
+                $combined['controlAssessments'] = array_values(array_column(
+                    [...($previous['controlAssessments'] ?? []), ...($lesson['controlAssessments'] ?? [])],
+                    null,
+                    'id'
+                ));
+            }
             $items[$index] = $combined;
         }
-
         return new ProviderResult($items, $schedule->source, $schedule->observedAt, $schedule->details);
     }
-
     public static function subject(string $title, string $type): ?string
     {
         return match (true) {
             preg_match('/английск|иностранн/u', $title) === 1 => 'language',
-            str_contains($title, 'физик') && preg_match('/лаборат|^лаб(?:[.\s]|$)/u', $type) === 1 => 'physicsLab',
+            str_contains($title, 'физик') && preg_match('/лаборат|^л(?:аб|б|р)(?:[.\s]|$)/u', $type) === 1 => 'physicsLab',
             preg_match('/инженерн.*график|черчени/u', $title) === 1 => 'graphics',
             default => null,
         };
     }
-
     public static function groupKey(string $code): string
     {
         return hash('sha256', mb_strtolower(trim($code)));
     }
-
+    public static function assessmentLabel(string $label): string
+    {
+        $label = trim($label);
+        if (preg_match('/^(?:0|[-—–]|все|вся группа)$/iuD', $label)) {
+            return '';
+        }
+        return preg_replace('/^подгруппа\s+(?:№\s*)?/iu', '', $label);
+    }
+    public static function labelledId(string $subgroup): string
+    {
+        return '0' . substr(hash('sha256', mb_strtolower($subgroup)), 1);
+    }
+    public static function comparisonLabel(string $label): string
+    {
+        $label = mb_strtolower(trim(preg_replace('/[\s\p{Z}]+/u', ' ', $label)));
+        $label = self::assessmentLabel($label);
+        if (preg_match('/^(?:(?:п\s*\/\s*г\.?|подгруппа)\s*)?№?\s*(\d+)(?:\s+подгруппа)?$/uD', $label, $parts)) {
+            return (int) $parts[1] === 0 ? '' : (string) (int) $parts[1];
+        }
+        return $label;
+    }
+    public static function selectsLabel(string $selection, string $label): bool
+    {
+        if (!str_starts_with($selection, '0') || self::comparisonLabel($label) === '') {
+            return false;
+        }
+        $number = self::comparisonLabel($label);
+        $forms = ctype_digit($number)
+            ? [$label, $number, 'подгруппа ' . $number, 'подгруппа №' . $number, 'подгруппа № ' . $number,
+                '№' . $number, 'п/г ' . $number, $number . ' подгруппа']
+            : [$label, $number, 'подгруппа ' . $number];
+        return in_array($selection, array_map(self::labelledId(...), $forms), true);
+    }
     private static function group(ProviderResult $schedule): string
     {
         return self::groupKey($schedule->details['group'] ?? '');
     }
-
     public static function lessonTracks(ProviderResult $schedule): array
     {
         $tracks = [];
@@ -156,10 +182,8 @@ final class ScheduleSubgroups
                 'teacher' => self::folderLabel($label, [$lesson['teacher_name'] ?? '']),
             ];
         }
-
         return $tracks;
     }
-
     public static function folderLabel(string $label, array $teachers): string
     {
         $names = array_values(
@@ -168,15 +192,12 @@ final class ScheduleSubgroups
                 static fn(string $name): bool => self::hasTeacher($name) && $name !== $label
             )
         );
-
         return mb_substr(implode(' · ', [...$names, $label]), 0, 180);
     }
-
     public static function hasTeacher(string $name): bool
     {
         return $name !== '' && !preg_match('/^!|не\s+определен[а-яё]*|ваканси/iu', $name);
     }
-
     private static function variants(array $lessons): array
     {
         $labelled = [];
@@ -191,7 +212,7 @@ final class ScheduleSubgroups
             $subgroup = trim($lesson['subgroup_name'] ?? '');
             if ($subgroup !== '' && !preg_match('/^(?:0|[-—–]|все|вся группа)$/uiD', $subgroup)) {
                 $label = ctype_digit($subgroup) ? 'Подгруппа ' . $subgroup : $subgroup;
-                $id = '0' . substr(hash('sha256', mb_strtolower($subgroup)), 1);
+                $id = self::labelledId($subgroup);
                 $labelled[] = [$lesson, $key, $id, $label];
             } elseif (self::hasTeacher($lesson['teacher_name'] ?? '') && !str_contains($type, 'лекци')) {
                 $slot = implode('|', [$key, $title, $type, $lesson['start_at']]);
@@ -206,7 +227,6 @@ final class ScheduleSubgroups
                 }
             }
         }
-
         return $labelled;
     }
 }
