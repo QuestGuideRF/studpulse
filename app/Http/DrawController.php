@@ -1,14 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Domain\Access;
 use StudPulse\Draw\{ArchiveCleanup, ArchiveFiles, ArchiveUploads, Archives, BackupPdf, CloudJobs, Input};
 use StudPulse\Security\Auth;
-
 /**
  * Обслуживает каталог тетрадей Draw, загрузку и восстановление архивов и запросы резервирования.
  */
@@ -26,10 +22,8 @@ final class DrawController
             $row['pdf_ready'] = $row['archive_state'] === 'available' && BackupPdf::present($user, $row);
             unset($row['archive_key'], $row['archive_cleared_at']);
         }
-
         return $rows;
     }
-
     private static function notModified(string $entity): bool
     {
         $etag = '"' . hash('sha256', $entity) . '"';
@@ -38,14 +32,11 @@ final class DrawController
         foreach (explode(',', $_SERVER['HTTP_IF_NONE_MATCH'] ?? '') as $value) {
             if (in_array(trim($value), [$etag, 'W/' . $etag], true)) {
                 http_response_code(304);
-
                 return true;
             }
         }
-
         return false;
     }
-
     public function library(Auth $auth): array
     {
         $auth->browserOnly();
@@ -56,17 +47,14 @@ final class DrawController
         }
         return ['items' => $items];
     }
-
     public function save(Auth $auth, Request $request, string $id): array
     {
         return $this->commitArchive($auth, $request, $id, false);
     }
-
     public function repair(Auth $auth, Request $request, string $id): array
     {
         return $this->commitArchive($auth, $request, $id, true);
     }
-
     /**
      * Сверяет текущую и ожидаемую серверные версии под блокировкой владельца. Повтор уже подтверждённой
      * версии возвращает её реквизиты, а новый архив применяется после проверки.
@@ -83,17 +71,14 @@ final class DrawController
         if (Input::value('delta', 1, params: $params) === '1') {
             throw new ApiError(409, 'DRAW_FULL_ARCHIVE', 'Обновите страницу для отправки полной тетради.');
         }
-
         $file = null;
         $previousStamp = '';
-
         try {
             $commitResult = DB::transaction(
                 function () use ($auth, $user, $id, $stamp, $expected, $upload, $purged, $repair, &$file, &$previousStamp, $params): array {
                     if ((DB::one('SELECT status FROM users WHERE id=? FOR UPDATE', [$user])['status'] ?? '') !== 'active') {
                         throw new ApiError(403, 'DRAW_OWNER', 'Аккаунт недоступен.');
                     }
-
                     $previousVersion = Archives::lookup($user, $id, ' FOR UPDATE');
                     $previousStamp = $previousVersion['stamp'] ?? '';
                     if (
@@ -115,13 +100,11 @@ final class DrawController
                             'StudPulse не подтвердил потерю архива этой версии.'
                         );
                     }
-
                     $revision = (int) ($previousVersion['revision'] ?? 0) + (int) ($previousStamp !== $stamp);
                     if ($purged) {
                         if (!$previousVersion || !$previousVersion['deleted_at']) {
                             throw new ApiError(409, 'DRAW_VERSION', 'Сначала переместите тетрадь в корзину.');
                         }
-
                         DB::run(
                             'UPDATE draw_notebooks SET stamp=?,revision=?,archive_cleared_at=UTC_TIMESTAMP(6),
                         updated_at=UTC_TIMESTAMP(6),file_key=NULL,file_sha256=NULL,file_bytes=NULL WHERE user_id=? AND id=?',
@@ -131,7 +114,10 @@ final class DrawController
                             ArchiveCleanup::scheduleReplaced($user, $previousVersion['archive_key']);
                         }
                     } else {
-                        $file = $upload !== '' ? ArchiveUploads::open($user, $id, $upload, $stamp, $expected) : Input::file('application/zip');
+                        $verifiedHash = null;
+                        $file = $upload !== ''
+                            ? ArchiveUploads::open($user, $id, $upload, $stamp, $expected, verifiedHash: $verifiedHash)
+                            : Input::file('application/zip');
                         $manifest = Archives::recoveryManifest(
                             $file,
                             $id,
@@ -174,7 +160,6 @@ final class DrawController
                                 'Метаданные оригинала не совпадают с версией StudPulse.'
                             );
                         }
-
                         DB::run(
                             'INSERT INTO draw_notebooks(user_id,id,stamp,title,subject_id,revision,deleted_at)
                         VALUES(?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(6),NULL)) AS incoming
@@ -191,7 +176,7 @@ final class DrawController
                                 (int) !empty($manifest['deleted']),
                             ]
                         );
-                        Archives::replace($user, $id, $file, $previousVersion['archive_key'] ?? null);
+                        Archives::replace($user, $id, $file, $previousVersion['archive_key'] ?? null, $verifiedHash);
                     }
                     return ['stamp' => $stamp, 'revision' => $revision] + ($repair ? ['repaired' => true] : []);
                 }
@@ -201,15 +186,12 @@ final class DrawController
                 fclose($file);
             }
         }
-
         if ($upload !== '') {
             ArchiveUploads::finish($user, $upload, $id, $stamp, $expected);
         }
         ArchiveUploads::discardObsolete($user, $id, $stamp, $previousStamp);
-
         return $commitResult;
     }
-
     /**
      * Проверяет принадлежность версии и назначение загрузки до открытия временного файла. PDF
      * привязывается к контрольной сумме сохранённого `.draw`.
@@ -226,14 +208,12 @@ final class DrawController
         if (!is_int($bytes) || $bytes < 1 || !in_array($purpose, ['server', 'pdf'], true)) {
             throw new ApiError(422, 'DRAW_UPLOAD_METADATA', 'Некорректные параметры загрузки Draw.');
         }
-
         $row = Archives::lookup($user, $id);
         $current = $row['stamp'] ?? '';
         $matches = $purpose === 'pdf' ? $current === $stamp && ($row['sha256'] ?? null) === $expected : $current === $expected || $current === $stamp;
         if (!empty($row['archive_cleared_at']) || !$matches) {
             throw new ApiError(409, 'DRAW_VERSION', 'Тетрадь изменилась на другом устройстве.');
         }
-
         return ArchiveUploads::begin(
             $user,
             $id,
@@ -242,36 +222,33 @@ final class DrawController
             $bytes,
             Input::value('sha256', 64, params: $params),
             $purpose
-        );
+        ) + [
+            'reuseRanges' => $purpose === 'server' && $expected !== '' && $current === $expected && !empty($row['archive_key']),
+        ];
     }
-
     public function uploadChunk(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
-
         return ArchiveUploads::append(
             $auth->user['id'],
             $id,
             $request->header('Content-Range'),
             $request->raw,
-            $request->header('X-Chunk-SHA256')
+            $request->header('X-Chunk-SHA256'),
+            $request->header('X-Draw-Source-Offset')
         );
     }
-
     public function savePdf(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
         if (CloudJobs::account($auth->user['id']) === null) {
             throw new ApiError(403, 'DRAW_GOOGLE', 'Подключите Google Drive для резервного копирования.');
         }
-
         $stamp = Input::id('stamp', params: $request->body);
         $upload = Input::id('upload', true, $request->body);
-
         // Завершение загрузки подтверждает приём байтов. Структуру проверяет планировщик.
         return CloudJobs::stagePdf($auth->user['id'], $id, $stamp, $upload);
     }
-
     /**
      * Выдаёт архив владельцу. Проверочный запрос может получить состояние файла без скачивания всего
      * архива.
@@ -297,7 +274,6 @@ final class DrawController
                         'archiveState' => Archives::state($user, $row, true),
                     ];
                 }
-
                 return [
                     'file' => Archives::open($user, $row),
                     'identity' => $user . ':' . $id . ':' . $row['stamp'] . ':' . $row['sha256'],
@@ -313,26 +289,21 @@ final class DrawController
         }
         Archives::download($result['file']);
     }
-
     public function status(Auth $auth): array
     {
         $auth->browserOnly();
         $user = $auth->user['id'];
         $account = CloudJobs::account($user);
-
         return [
             'connected' => $account !== null,
             'account' => $account === null ? null : CloudJobs::owner($user, $account),
         ];
     }
-
     public function driveIndex(Auth $auth): array
     {
         $auth->browserOnly();
-
         return $this->driveFor($auth)->index();
     }
-
     public function driveContent(Auth $auth): never
     {
         $auth->browserOnly();
@@ -340,10 +311,8 @@ final class DrawController
         if ($file !== '' && !preg_match('/^[A-Za-z0-9_-]+$/D', $file)) {
             throw new ApiError(400, 'invalid_parameter', 'Некорректный идентификатор файла Google Drive.');
         }
-
         Archives::download($this->driveFor($auth)->content(Input::id('book'), Input::value('version', 24), $file));
     }
-
     private function driveFor(Auth $auth): \StudPulse\Draw\Drive
     {
         $user = $auth->user['id'];
@@ -352,41 +321,32 @@ final class DrawController
         if ($expected !== '' && (!$account || !hash_equals(CloudJobs::owner($user, $account), $expected))) {
             throw new ApiError(409, 'DRAW_GOOGLE', 'Подключение Google Drive изменилось. Повторите синхронизацию.');
         }
-
         return CloudJobs::drive($user, $account);
     }
-
     public function backupStatus(Auth $auth): array
     {
         $auth->browserOnly();
-
         return CloudJobs::status($auth->user['id']);
     }
-
     public function backup(Auth $auth, Request $request): array
     {
         $auth->browserOnly();
-
         return CloudJobs::queue($auth->user['id'], $request->body);
     }
-
     public function catalog(Auth $auth): array
     {
         $auth->browserOnly();
         $rows = DB::all('SELECT kind,id,stamp,data FROM draw_catalog WHERE user_id=?', [$auth->user['id']]);
-
         return [
             'items' => array_map(
                 static function (array $row): array {
                     $row['data'] = json_decode($row['data'], true, 32, JSON_THROW_ON_ERROR);
-
                     return $row;
                 },
                 $rows
             ),
         ];
     }
-
     public function saveCatalog(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
@@ -419,7 +379,6 @@ final class DrawController
             if (!is_string($data['color'] ?? null) || !preg_match('/^#[0-9a-f]{6}$/iD', $data['color'])) {
                 throw $invalid();
             }
-
             $data = [
                 'title' => trim($data['title']),
                 'color' => $data['color'],
@@ -431,17 +390,14 @@ final class DrawController
             if (!is_array($glyphs) || count($glyphs) > 300) {
                 throw $invalid();
             }
-
             foreach ($glyphs as $char => $glyph) {
                 if (mb_strlen((string) $char) !== 1 || !is_array($glyph)) {
                     throw $invalid();
                 }
-
                 $variants = $glyph['variants'] ?? [];
                 if (!is_array($variants) || !array_is_list($variants) || count($variants) > 6) {
                     throw $invalid();
                 }
-
                 foreach ([$glyph, ...$variants] as $sample) {
                     if (
                         !is_array($sample)
@@ -454,17 +410,14 @@ final class DrawController
                     ) {
                         throw $invalid();
                     }
-
                     foreach ($sample['paths'] as $path) {
                         if (!is_array($path) || !array_is_list($path) || count($path) > 1500) {
                             throw $invalid();
                         }
-
                         foreach ($path as $point) {
                             if (!is_array($point) || !array_is_list($point) || count($point) !== 2) {
                                 throw $invalid();
                             }
-
                             foreach ($point as $value) {
                                 if (!is_float($value) && !is_int($value) || $value < -1 || $value > 4) {
                                     throw $invalid();
@@ -474,13 +427,11 @@ final class DrawController
                     }
                 }
             }
-
             $data = ['title' => trim($data['title']), 'glyphs' => (object) $glyphs];
         } else {
             throw $invalid();
         }
         $user = $auth->user['id'];
-
         return DB::transaction(
             static function () use ($user, $kind, $id, $expected, $stamp, $data): array {
                 DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
@@ -494,7 +445,6 @@ final class DrawController
                 if (($old['stamp'] ?? '') !== $expected) {
                     throw new ApiError(409, 'DRAW_CATALOG_VERSION', 'Каталог изменился на другом устройстве.');
                 }
-
                 DB::run(
                     'INSERT INTO draw_catalog(user_id,kind,id,stamp,data) VALUES(?,?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE stamp=incoming.stamp,data=incoming.data',
                     [
@@ -505,7 +455,6 @@ final class DrawController
                         json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
                     ]
                 );
-
                 return ['stamp' => $stamp];
             }
         );
