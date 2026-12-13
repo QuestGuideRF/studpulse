@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Ведёт жизненный цикл заказа СтудМаркета и фиксирует события между заказчиком и исполнителем.
  */
@@ -22,7 +18,6 @@ final class MarketOrders
         'completed',
         'cancelled',
     ];
-
     /**
      * Фиксирует выбор отклика и создаёт заказ с согласованной ценой, сроком и ссылками на исходные
      * вложения.
@@ -69,10 +64,8 @@ final class MarketOrders
         $event = self::event($order, $customer, 'accept');
         Notices::market($performer, 'Тебя выбрали исполнителем', 'marketOrder', $order, $event);
         Notices::market($customer, 'Задание взяли в работу', 'marketOrder', $order, $event);
-
         return ['id' => $order];
     }
-
     /**
      * Создаёт заказ по текущей цене услуги. Идентификатор зависит от заказчика и ключа запроса, поэтому
      * подтверждённый заказ можно найти после истечения кэша ответа.
@@ -91,7 +84,6 @@ final class MarketOrders
             if ($existing['listing_id'] !== $id) {
                 throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Этот ключ уже использован для другого заказа.');
             }
-
             return ['id' => $existing['id']];
         }
         Market::requireContact($customer);
@@ -119,10 +111,8 @@ final class MarketOrders
         MarketStorage::store($customer, 'source', order: $order, body: $body);
         $event = self::event($order, $customer, 'request');
         Notices::market($performer, 'Заказали твою услугу', 'marketOrder', $order, $event);
-
         return ['id' => $order];
     }
-
     private static function create(
         array $listing,
         string $customer,
@@ -154,10 +144,8 @@ final class MarketOrders
                 (int) ($response !== null),
             ]
         );
-
         return $id;
     }
-
     private static function event(string $order, string $actor, string $type, string $comment = ''): string
     {
         $id = DB::id();
@@ -171,10 +159,8 @@ final class MarketOrders
                 $comment,
             ]
         );
-
         return $id;
     }
-
     public static function record(string $user, string $id, bool $lock = false): array
     {
         return DB::one(
@@ -183,7 +169,6 @@ final class MarketOrders
             [$id, $user, $user]
         ) ?? Market::unavailable();
     }
-
     public static function list(string $user, array $query): array
     {
         $column = match ($query['role'] ?? 'customer') {
@@ -207,7 +192,6 @@ final class MarketOrders
             $query
         );
     }
-
     public static function detail(string $user, string $id): array
     {
         $order = self::record($user, $id);
@@ -223,10 +207,8 @@ final class MarketOrders
             'SELECT id,actor_user_id,event,comment,created_at FROM market_order_events WHERE order_id=? ORDER BY created_at,id',
             [$id]
         );
-
         return $order;
     }
-
     public static function result(string $user, string $id, array $body): array
     {
         $row = self::record($user, $id, true);
@@ -244,10 +226,8 @@ final class MarketOrders
             [$id]
         );
         Notices::market($row['customer_user_id'], 'Работа готова', 'marketOrder', $id, $event);
-
         return ['id' => $id, 'status' => 'submitted'];
     }
-
     /**
      * Применяет переход состояния по роли участника и текущему состоянию заказа. Переход и запись события
      * должны зафиксироваться в одной операции.
