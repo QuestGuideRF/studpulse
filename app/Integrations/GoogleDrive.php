@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Security\{Auth, Crypto};
 use StudPulse\Domain\Backup;
 use StudPulse\Http\{ApiError, Request};
-
 /**
  * Управляет OAuth-подключением Google Drive, токенами доступа и резервными копиями аккаунта.
  */
@@ -18,29 +14,30 @@ final class GoogleDrive
     public const APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
     public const FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
     public const SYNC_SCOPE = 'https://www.googleapis.com/auth/drive';
-
     public function configured(): bool
     {
         return Config::get('GOOGLE_CLIENT_ID') !== '' && Config::get('GOOGLE_CLIENT_SECRET') !== '' && str_starts_with(Config::get('GOOGLE_REDIRECT_URI'), 'https://');
     }
-
     public function status(Auth $a): array
     {
         $a->browserOnly();
         $connection = DB::one(
-            'SELECT scopes,expiry,revoked_at,google_subject IS NOT NULL AS account_confirmed FROM google_connections WHERE user_id=?',
+            'SELECT scopes,expiry,revoked_at,google_subject,google_subject IS NOT NULL AS account_confirmed FROM google_connections WHERE user_id=?',
             [$a->user['id']]
         );
         $connected = $connection && $connection['revoked_at'] === null;
-        $fileGranted = $connected && $connection['account_confirmed'] && array_intersect([self::FILE_SCOPE, self::SYNC_SCOPE], json_decode($connection['scopes'], true) ?: []);
-
+        $scopes = json_decode($connection['scopes'] ?? 'null', true);
+        $fileGranted = $connected && $connection['account_confirmed'] && is_array($scopes)
+            && array_intersect([self::FILE_SCOPE, self::SYNC_SCOPE], $scopes);
+        $library = $fileGranted ? DriveLibrary::status($a->user['id'], $connection['google_subject']) : ['available' => false];
+        unset($connection['google_subject']);
         return [
             'configured' => $this->configured(),
             'connected' => $connected,
             'fileGranted' => $fileGranted,
             'connection' => $connection,
             'scope' => 'drive.appdata drive.file',
-            'library' => DriveLibrary::status($a),
+            'library' => $library,
             'lastBackup' => DB::one(
                 'SELECT id,status,finished_at,error_redacted FROM google_backup_jobs WHERE user_id=? ORDER BY started_at DESC LIMIT 1',
                 [$a->user['id']]
@@ -49,7 +46,6 @@ final class GoogleDrive
             'binaryBackup' => 'group_library',
         ];
     }
-
     /**
      * Начинает OAuth-подключение. Состояние операции связывает обратный вызов с текущим пользователем и
      * выбранным вариантом подключения.
@@ -76,7 +72,6 @@ final class GoogleDrive
                 'Нужны собственные Google OAuth credentials и HTTPS callback'
             );
         }
-
         $state = Crypto::token();
         $verifier = Crypto::token();
         $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
@@ -103,10 +98,8 @@ final class GoogleDrive
             'prompt' => 'consent',
             'include_granted_scopes' => 'true',
         ];
-
         return ['url' => 'https://accounts.google.com/o/oauth2/v2/auth?' . http_build_query($params)];
     }
-
     public function retryLibrary(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -115,14 +108,12 @@ final class GoogleDrive
         if (!in_array($phase, ['folders', 'copy', 'delete'], true)) {
             throw new ApiError(422, 'DRIVE_ACTION', 'Выберите действие с копиями');
         }
-
         return DriveLibrary::execute(
             user: $a->user['id'],
             phase: $phase,
             after: DriveLibrary::cursor($r->body['after'] ?? '')
         );
     }
-
     /**
      * Проверяет OAuth-состояние и сохраняет подключение после обмена кода на токены. Идентификатор Google
      * необходим для привязки к правильному аккаунту.
@@ -133,7 +124,6 @@ final class GoogleDrive
         if (!$this->configured()) {
             throw new ApiError(503, 'GOOGLE_NOT_CONFIGURED', 'Google не настроен');
         }
-
         $state = DB::one(
             "SELECT * FROM oauth_states WHERE hashed_nonce=? AND user_id=? AND session_id=? AND provider IN ('google','google_sync','google_draw') AND used_at IS NULL AND expires_at>UTC_TIMESTAMP(6)",
             [Crypto::hash((string) ($_GET['state'] ?? '')), $a->user['id'], $a->session['id']]
@@ -187,7 +177,6 @@ final class GoogleDrive
                 'Разрешите доступ к файлам StudPulse и к резервным копиям Google Drive'
             );
         }
-
         $about = HttpClient::request(
             'GET',
             'https://www.googleapis.com/drive/v3/about?fields=user(permissionId)',
@@ -197,7 +186,6 @@ final class GoogleDrive
         if (!is_string($permission) || $permission === '') {
             throw new ApiError(502, 'GOOGLE_IDENTITY', 'Google не подтвердил аккаунт Drive');
         }
-
         $account = hash('sha256', $permission);
         if (
             in_array(self::SYNC_SCOPE, $scopes, true)
@@ -208,7 +196,6 @@ final class GoogleDrive
         ) {
             throw new ApiError(422, 'GOOGLE_SCOPE', 'Для общей папки подтвердите тот же Google-аккаунт');
         }
-
         $old = DB::one(
             'SELECT tokens_encrypted FROM google_connections WHERE user_id=? AND google_subject=? AND revoked_at IS NULL',
             [$a->user['id'], $account]
@@ -226,7 +213,6 @@ final class GoogleDrive
                 'Google не разрешил фоновый доступ. Подключите Drive повторно.'
             );
         }
-
         $expiry = gmdate('Y-m-d H:i:s', time() + (int) ($tokens['expires_in'] ?? 3600));
         DB::transaction(
             function () use ($a, $account, $scopes, $tokens, $expiry): void {
@@ -238,7 +224,6 @@ final class GoogleDrive
                 ) {
                     throw new ApiError(401, 'AUTH_REQUIRED', 'Сессия StudPulse истекла');
                 }
-
                 DB::run(
                     'INSERT INTO google_connections(user_id,google_subject,scopes,tokens_encrypted,expiry) VALUES(?,?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE google_subject=incoming.google_subject,scopes=incoming.scopes,tokens_encrypted=incoming.tokens_encrypted,expiry=incoming.expiry,revoked_at=NULL',
                     [
@@ -251,26 +236,22 @@ final class GoogleDrive
                 );
             }
         );
-
         try {
             $library = DriveLibrary::execute(user: $a->user['id'], phase: 'folders');
         } catch (\Throwable $error) {
             error_log('StudPulse Drive setup: ' . get_class($error) . ' · ' . $r->correlationId);
             $library = ['failed' => 1, 'next' => null];
         }
-
         return [
             'connected' => true,
             'library' => $library,
             'draw' => $state['provider'] === 'google_draw',
         ];
     }
-
     private function bearer(Auth $a): string
     {
         return $this->bearerFor($a->user['id']);
     }
-
     /**
      * Возвращает заголовок авторизации для конкретного подключения. При обновлении срока действия
      * блокировка не даёт параллельным запросам перезаписать данные токена.
@@ -284,13 +265,11 @@ final class GoogleDrive
         if (!$connection) {
             throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Подключите Google Drive');
         }
-
         try {
             $cipher = $connection['tokens_encrypted'];
             if (!str_contains($cipher, '.')) {
                 throw new \RuntimeException('Invalid Google token envelope');
             }
-
             $tokens = json_decode(Crypto::decrypt($cipher), true, 32, JSON_THROW_ON_ERROR);
         } catch (\RuntimeException | \SodiumException | \JsonException) {
             throw new ApiError(
@@ -299,7 +278,6 @@ final class GoogleDrive
                 'Планировщик не смог прочитать сохранённое подключение Google. Проверьте, что сайт и PHP CLI используют одну конфигурацию ключа шифрования, или подтвердите доступ Google заново.'
             );
         }
-
         if (!is_array($tokens) || !is_string($tokens['access_token'] ?? null) || $tokens['access_token'] === '') {
             throw new ApiError(
                 409,
@@ -311,7 +289,6 @@ final class GoogleDrive
             if (!isset($tokens['refresh_token'])) {
                 throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Повторите подключение Google');
             }
-
             try {
                 $new = HttpClient::request(
                     'POST',
@@ -335,11 +312,9 @@ final class GoogleDrive
                 }
                 throw $e;
             }
-
             if (!is_string($new['access_token'] ?? null) || $new['access_token'] === '') {
                 throw new ApiError(502, 'GOOGLE_RESPONSE', 'Некорректный ответ Google');
             }
-
             $tokens = array_replace($tokens, $new);
             if (
                 !DB::run(
@@ -357,14 +332,11 @@ final class GoogleDrive
         }
         return 'Authorization: Bearer ' . $tokens['access_token'];
     }
-
     public function backup(Auth $a): array
     {
         $a->browserOnly();
-
         return $this->backupFor($a, DB::id());
     }
-
     /**
      * Проверяет владельца подключения и готовит резервную копию из переданного или заново построенного
      * манифеста.
@@ -397,11 +369,9 @@ final class GoogleDrive
                     "UPDATE google_backup_jobs SET status='completed',finished_at=UTC_TIMESTAMP(6),remote_file_id=? WHERE id=?",
                     [$existing, $id]
                 );
-
                 return ['id' => $id, 'remoteFileId' => $existing, 'includes' => 'settings_only'];
             }
         }
-
         try {
             $content = Crypto::encrypt(json_encode($manifest ?? Backup::manifest($a), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
             $boundary = 'sp' . bin2hex(random_bytes(16));
@@ -419,12 +389,10 @@ final class GoogleDrive
             if (!isset($f['id'])) {
                 throw new ApiError(502, 'GOOGLE_RESPONSE', 'Файл копии не подтверждён');
             }
-
             DB::run(
                 "UPDATE google_backup_jobs SET status='completed',finished_at=UTC_TIMESTAMP(6),remote_file_id=? WHERE id=?",
                 [$f['id'], $id]
             );
-
             return ['id' => $id, 'remoteFileId' => $f['id'], 'includes' => 'settings_only'];
         } catch (\Throwable $e) {
             DB::run(
@@ -434,18 +402,15 @@ final class GoogleDrive
             throw $e;
         }
     }
-
     public function files(Auth $a): array
     {
         $a->browserOnly();
-
         return HttpClient::request(
             'GET',
             'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&pageSize=50&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc',
             [$this->bearer($a)]
         )['json'] ?? [];
     }
-
     public function preview(Auth $a, Request $r): array
     {
         $a->browserOnly(true);
@@ -453,7 +418,6 @@ final class GoogleDrive
         if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{1,150}$/', $id)) {
             throw new ApiError(422, 'VALIDATION', 'Некорректный файл');
         }
-
         $raw = HttpClient::request(
             'GET',
             'https://www.googleapis.com/drive/v3/files/' . rawurlencode($id) . '?alt=media',
@@ -461,14 +425,12 @@ final class GoogleDrive
         )['raw'];
         $manifest = json_decode(Crypto::decrypt($raw), true, 32, JSON_THROW_ON_ERROR);
         $plan = Backup::preview($a, $manifest);
-
         return [
             'plan' => $plan,
             'manifest' => $manifest,
             'confirmation' => Crypto::hash($a->user['id'] . json_encode($manifest, JSON_THROW_ON_ERROR)),
         ];
     }
-
     /**
      * Получает выбранный манифест и передаёт его механизму восстановления после проверок текущего
      * подключения.
@@ -486,10 +448,8 @@ final class GoogleDrive
         ) {
             throw new ApiError(422, 'RESTORE_CONFIRM', 'Нужны предпросмотр и явное подтверждение');
         }
-
         return Backup::restore($a, $manifest);
     }
-
     public function disconnect(Auth $a, bool $eraseAccount = false): array
     {
         $a->browserOnly();
@@ -502,7 +462,6 @@ final class GoogleDrive
                 'Google Drive сейчас синхронизируется. Повторите отключение немного позже.'
             );
         }
-
         try {
             [$tokens, $cleanup, $copiesConfirmed] = DB::transaction(
                 function () use ($user, $eraseAccount): array {
@@ -522,7 +481,6 @@ final class GoogleDrive
                             $cleanup = 'unavailable';
                         } else {
                             $auth = null;
-
                             try {
                                 $cleanup = DrivePersonalFolder::trash(
                                     $user,
@@ -539,7 +497,6 @@ final class GoogleDrive
                                         &$auth
                                     ): array {
                                         $auth ??= $this->bearerFor($user, $account);
-
                                         return DriveHttp::request($method, $url, [$auth, ...$headers], $body);
                                     }
                                 );
@@ -557,7 +514,6 @@ final class GoogleDrive
                                 ) {
                                     throw $error;
                                 }
-
                                 $cleanup = 'unavailable';
                             }
                         }
@@ -593,14 +549,12 @@ final class GoogleDrive
                         "DELETE FROM oauth_states WHERE user_id=? AND provider IN ('google','google_sync','google_draw')",
                         [$user]
                     );
-
                     return [$updated['tokens_encrypted'] ?? null, $cleanup, $copiesConfirmed];
                 }
             );
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
-
         $revoked = false;
         if ($tokens) {
             try {
