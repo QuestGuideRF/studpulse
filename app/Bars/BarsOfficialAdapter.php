@@ -1,27 +1,23 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
-use StudPulse\Domain\GroupRating;
+use StudPulse\Domain\{ControlAssessments, GroupRating};
 use StudPulse\Http\ApiError;
 use StudPulse\Integrations\MpeiSchedule;
 use StudPulse\Integrations\ScheduleSubgroups;
 use StudPulse\Security\{Auth, Crypto};
-
 /**
  * Реализует контракт учебного провайдера поверх официальных БАРС и РУЗ. Управляет состоянием сессии и
  * учебным кэшем.
  */
 final class BarsOfficialAdapter extends UnavailableAdapter
 {
+    private const SUMMARY_CACHE = 'section:v2:summary';
     public function __construct(private Auth $auth, private ?float $deadline = null)
     {
     }
-
     public function capabilities(): array
     {
         $map = parent::capabilities();
@@ -31,7 +27,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 'reason' => 'Этот раздел ещё не подключён.',
             ];
         }
-
         unset($capability);
         foreach (
             [
@@ -48,57 +43,61 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         ) {
             $map[$method] = ['status' => CapabilityStatus::Supported->value];
         }
-
         return $map;
     }
-
     protected function blocked(): never
     {
         throw new ApiError(503, 'BLOCKED_EXTERNAL', 'Этот раздел БАРС ещё не подключён.');
     }
-
     /**
      * Получает серверную запись подключения и открывает её зашифрованное состояние для текущей сессии.
      */
-    private function credential(): array
+    private function credential(bool $includeCache = false): array
     {
+        $cache = $includeCache ? ', IF(c.study_cache_expires_at>UTC_TIMESTAMP(6),c.study_cache_ciphertext,NULL) AS study_cache_ciphertext' : '';
         $row = DB::one(
-            "SELECT c.id,c.ciphertext,p.id AS connection FROM provider_credentials c JOIN provider_connections p ON p.id=c.connection_id WHERE p.user_id=? AND p.provider='bars' AND p.connection_status='connected' AND c.expires_at>UTC_TIMESTAMP(6)",
+            "SELECT c.id,c.ciphertext,p.id AS connection $cache FROM provider_credentials c JOIN provider_connections p ON p.id=c.connection_id WHERE p.user_id=? AND p.provider='bars' AND p.connection_status='connected' AND c.expires_at>UTC_TIMESTAMP(6)",
             [$this->auth->user['id']]
         );
         if (!$row) {
             throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Для получения данных БАРС войдите заново.');
         }
-
-        return [$row, json_decode(Crypto::decrypt($row['ciphertext']), true, 32, JSON_THROW_ON_ERROR)];
+        try {
+            $ciphertext = $row['ciphertext'];
+            $state = str_contains($ciphertext, '.')
+                ? json_decode(Crypto::decrypt($ciphertext), true, 32, JSON_THROW_ON_ERROR)
+                : null;
+        } catch (\RuntimeException | \JsonException | \SodiumException $error) {
+            error_log('StudPulse BARS connection state: ' . get_class($error));
+            $state = null;
+        }
+        if (!is_array($state) || !is_array($state['cookies'] ?? null) || !is_array($state['profile'] ?? null)) {
+            throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Для получения данных БАРС войдите заново.');
+        }
+        return [$row, $state];
     }
-
     public function identifyCurrentUser(): ProviderResult
     {
         [, $data] = $this->credential();
-
         return new ProviderResult(
             [['id' => $data['profile']['id'], 'name' => $data['profile']['name']]],
             'БАРС МЭИ',
             $data['verifiedAt'] ?? null
         );
     }
-
     public function watchStatus(): ProviderResult
     {
         $entry = $this->read('navigation', $this->loadNavigation(...));
         [, $state] = $this->credential();
         $profile = array_replace($state['profile'], $entry['value']['profile'] ?? []);
-
         return $this->result($entry, [$profile]);
     }
-
     public function getCurrentStudentProfile(): ProviderResult
     {
-        [$credential, $data] = $this->credential();
+        [$credential, $data] = $this->credential(true);
         if (!isset($data['navigation'])) {
             $this->sections();
-            [$credential, $data] = $this->credential();
+            [$credential, $data] = $this->credential(true);
         }
         $data['studyCache'] = $this->studyCache($credential, $data);
         $profile = $data['profile'];
@@ -117,17 +116,13 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             $data['studyCache']['navigation']['value']['profile'] ?? [],
             $data['studyCache']['grades']['value']['profile'] ?? []
         );
-
         return new ProviderResult([array_replace($profile, $details)], 'БАРС МЭИ', $data['verifiedAt'] ?? null);
     }
-
     public function getMyGroup(): ProviderResult
     {
         [, $data] = $this->credential();
-
         return new ProviderResult([['code' => $data['profile']['group']]], 'БАРС МЭИ', $data['verifiedAt'] ?? null);
     }
-
     public function scheduleGroup(): string
     {
         $group = $this->auth->publicUser()['universityProfile']['group'] ?? '';
@@ -136,20 +131,17 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         }
         return $group;
     }
-
     public function getMySchedule(string $from, string $to, bool $all = false): ProviderResult
     {
         $result = MpeiSchedule::forGroup($this->scheduleGroup(), $from, $to);
         if ($all) {
             return $result;
         }
-
         return ScheduleSubgroups::forUser($result, $this->auth->user['id']);
     }
-
     public function getGradesAndAssessments(string $term, bool $force = false): ProviderResult
     {
-        $entry = $this->gradebook($force);
+        $entry = $this->gradebook($force, completeControls: true);
         $grades = $entry['value'] ?? null;
         if (!is_array($grades) || !is_array($grades['items'] ?? null)) {
             throw new ApiError(
@@ -158,46 +150,74 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 'Не удалось прочитать ведомость БАРС: неверный формат оценок.'
             );
         }
-
         $result = $this->result(
             $entry,
             $grades['items'],
-            ['subjects' => $grades['subjects'] ?? [], 'semester' => $grades['semester'] ?? null]
+            ['subjects' => $grades['subjects'] ?? [], 'semester' => $grades['semester'] ?? null, 'group' => $grades['reportGroup'] ?? null]
         );
+        if (!empty($entry['stale']) || $this->gradebookCaptured) {
+            return $result;
+        }
         $user = $this->auth->user['id'];
-        $record = [
-            'group rating' => static fn() => GroupRating::capture($user, $result),
-            'grade history' => function () use ($user, $result, $entry, $grades): void {
-                RatingHistory::capture($user, $result);
-                if (
-                    !empty($grades['ratings'])
-                    && is_array($grades['ratings'])
-                    && is_string($grades['semester'] ?? null)
-                ) {
-                    $rating = BarsStatistics::rating($this->result($entry, $grades['ratings'], ['semester' => $grades['semester']]));
-                    if ($rating['semester'] !== '') {
-                        RatingHistory::recordPoints($user, $result, $rating);
-                    }
-                }
-            },
-        ];
-        foreach ($record as $snapshot => $save) {
+        $reused = !empty($entry['reused']);
+        [$ratingCurrent, $historyCurrent] = $reused ? $this->capturedGradebook($user, $entry['at'], $result) : [false, false];
+        $scope = null;
+        if (!$ratingCurrent) {
             try {
-                $save();
+                $scope = GroupRating::capture($user, $result);
             } catch (\Throwable $error) {
-                error_log('StudPulse BARS ' . $snapshot . ' snapshot: ' . get_class($error) . ' (' . $error->getCode() . ')');
+                error_log('StudPulse BARS group rating snapshot: ' . get_class($error) . ' (' . $error->getCode() . ')');
             }
         }
-
+        try {
+            if (!$historyCurrent) {
+                RatingHistory::capture($user, $result, $scope, $this->gradebookSummary);
+            }
+            if (!$reused && !empty($grades['ratings']) && is_array($grades['ratings']) && is_string($grades['semester'] ?? null)) {
+                $rating = BarsStatistics::rating($this->result($entry, $grades['ratings'], ['semester' => $grades['semester']]));
+                if ($rating['semester'] !== '') {
+                    RatingHistory::recordPoints($user, $result, $rating);
+                }
+            }
+        } catch (\Throwable $error) {
+            error_log('StudPulse BARS grade history snapshot: ' . get_class($error) . ' (' . $error->getCode() . ')');
+        }
+        $this->gradebookCaptured = true;
         return $result;
     }
-
+    private function capturedGradebook(string $user, int $at, ProviderResult $result): array
+    {
+        try {
+            $row = DB::one(
+                "SELECT p.observed_at AS rating_at,p.group_id,p.term_id,g.canonical_code,t.academic_year,t.season,
+                    w.observed_state->>'$.observedAt' AS history_at,w.observed_state->>'$.context' AS history_term,
+                    w.observed_state->>'$.group' AS history_group
+                FROM users u LEFT JOIN group_rating_profiles p ON p.user_id=u.id
+                LEFT JOIN academic_groups g ON g.id=p.group_id AND g.archived_at IS NULL
+                LEFT JOIN terms t ON t.id=p.term_id AND t.archived_at IS NULL
+                LEFT JOIN bars_academic_watch w ON w.user_id=u.id AND w.resource=?
+                WHERE u.id=?",
+                [RatingHistory::RESOURCE, $user]
+            );
+        } catch (\PDOException) {
+            return [false, false];
+        }
+        $group = BarsGroupCode::key($result->details['group'] ?? '');
+        $semester = $result->details['semester'] ?? null;
+        $member = $this->auth->membership;
+        $ratingCurrent = $group !== '' && !empty($row['rating_at']) && $row['rating_at'] >= gmdate('Y-m-d H:i:s', $at)
+            && BarsGroupCode::key($row['canonical_code'] ?? '') === $group && GroupRating::matchesTerm($row, $semester)
+            && (!$member || $member['group_id'] === $row['group_id'] && $member['term_id'] === $row['term_id']);
+        $historyCurrent = !empty($row['history_at']) && strtotime($row['history_at']) >= $at
+            && BarsGroupCode::key($row['history_group'] ?? '') === $group
+            && BarsStatistics::semesterKey($row['history_term'] ?? '') === BarsStatistics::semesterKey($semester);
+        return [$ratingCurrent, $historyCurrent];
+    }
     public function getSubjects(string $term): ProviderResult
     {
         $entry = $this->gradebook();
         $value = $entry['value'];
         $titles = array_column($value['subjects'] ?? [], 'title') ?: array_column($value['items'], 'subject_title');
-
         return $this->result(
             $entry,
             array_map(
@@ -206,7 +226,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             )
         );
     }
-
     public function getRating(string $term, bool $force = false): ProviderResult
     {
         try {
@@ -216,32 +235,26 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 throw $error;
             }
         }
-
         $entry = $this->gradebook($force);
         $ratings = $entry['value']['ratings'] ?? [];
-
         return $this->result(
             $entry,
             is_array($ratings) ? $ratings : [],
             ['semester' => $entry['value']['semester'] ?? null]
         );
     }
-
     public function getAttendance(string $term, bool $force = false): ProviderResult
     {
         $failure = null;
-
         try {
             $result = $this->section('attendance', $force);
         } catch (ApiError $error) {
             if ($error->status === 401) {
                 throw $error;
             }
-
             $failure = $error;
             $result = new ProviderResult([], 'БАРС МЭИ', null);
         }
-
         $blocks = $result->details['blocks'] ?? [];
         $observed = $result->observedAt;
         $stale = $result->details['stale'] ?? false;
@@ -260,7 +273,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 if ($error->status === 401) {
                     throw $error;
                 }
-
                 $failure ??= $error;
             }
         }
@@ -272,7 +284,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         ) {
             throw $failure;
         }
-
         $attendance = new ProviderResult(
             $result->items,
             $result->source,
@@ -285,10 +296,8 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             ]
         );
         GroupRating::captureAttendance($this->auth->user['id'], $attendance);
-
         return $attendance;
     }
-
     public function verifiedMembershipGroup(): string
     {
         $id = $this->auth->user['external_subject'] ?? '';
@@ -298,7 +307,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 if ($id === '' || ($state['profile']['id'] ?? null) !== $id) {
                     return '';
                 }
-
                 foreach ($client->profiles() as $profile) {
                     if ($profile['id'] !== $id) {
                         continue;
@@ -313,14 +321,11 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                     }
                     return $code;
                 }
-
                 return '';
             }
         );
-
         return !empty($entry['stale']) ? '' : $entry['value'];
     }
-
     /**
      * Определяет группу и период журнала, опираясь на подтверждённый доступ в БАРС. Возвращает сведения
      * для операций журнала или отсутствие доступа.
@@ -335,7 +340,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 if (($state['profile']['id'] ?? null) !== ($this->auth->user['external_subject'] ?? '')) {
                     return [];
                 }
-
                 $code = trim($state['profile']['group'] ?? '');
                 $account = DB::one(
                     'SELECT login FROM bars_accounts WHERE user_id=? AND login_key=?',
@@ -348,18 +352,14 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 ) {
                     return [];
                 }
-
                 return $client->journalAccess($code, $login, $period);
             }
         );
-
         return $entry['value'] ?: null;
     }
-
     public function headmanJournal(): array
     {
         $membership = $this->auth->journal();
-
         return $this->read(
             'journal:roster:' . $membership['externalGroup'],
             static function (BarsClient $client) use ($membership): array {
@@ -370,14 +370,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             }
         )['value'];
     }
-
     public function sections(): ProviderResult
     {
         [, $state] = $this->credential();
         if (!isset($state['navigation'])) {
             try {
                 $entry = $this->read('navigation', $this->loadNavigation(...));
-
                 return $this->result(
                     $entry,
                     BarsSections::catalog($this->sectionLinks($state, $entry['value']['links']))
@@ -395,7 +393,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             ['navigationReady' => isset($state['navigation'])]
         );
     }
-
     private function sectionLinks(array $state, array $links): array
     {
         $links['additional'] = '/bars_web/ST_AdEd/AdEdProgram/ListAdEdProgram?studentID=' . rawurlencode($state['profile']['id']);
@@ -404,7 +401,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         }
         return $links;
     }
-
     public function section(string $id, bool $force = false): ProviderResult
     {
         if ($id === 'grades') {
@@ -427,14 +423,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                     'Для анкетирования нужен логин из профиля БАРС.'
                 );
             }
-
             $url = 'https://bars.mpei.ru/bars_web/US_Q/QuestionnaireAnswer/ListQuestionnaireAnswer?ac='
                 . rawurlencode('public\\' . $login);
-
             return new ProviderResult([], 'БАРС МЭИ', null, ['externalUrl' => $url]);
         }
         $entry = $this->read(
-            'section:v2:' . $id,
+            $id === 'summary' ? self::SUMMARY_CACHE : 'section:v2:' . $id,
             function (BarsClient $client, array &$state) use ($id, $force): array {
                 if (
                     !isset($state['navigation'])
@@ -460,7 +454,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                                 )
                             )
                         );
-
                         return ['blocks' => [], 'sections' => $items];
                     }
                     throw new ApiError(
@@ -469,7 +462,10 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                         'В меню открытого профиля БАРС нет ссылки на эту вкладку.'
                     );
                 }
-                $page = $client->section($path, $state['profile']['id'], $id === 'summary');
+                if ($id === 'summary') {
+                    return $this->loadSummary($client, $state, $path, $state['studyCache']['grades']['value']['semester'] ?? null);
+                }
+                $page = $client->section($path, $state['profile']['id']);
                 $state['navigation'] = array_replace($links, $page['links']);
                 $blocks = $summary ? BarsSections::attendanceBlocks($page['blocks']) : $page['blocks'];
                 if ($summary && !$blocks) {
@@ -479,7 +475,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                         'В сводке БАРС не удалось прочитать таблицу посещаемости.'
                     );
                 }
-
                 return [
                     'blocks' => $blocks,
                     'ratings' => str_starts_with($id, 'rating-') ? $page['ratings'] ?? [] : [],
@@ -496,7 +491,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 'Не удалось прочитать раздел БАРС: неверный формат данных.'
             );
         }
-
         $details = ['blocks' => $value['blocks']];
         if (isset($value['semester'])) {
             $details['semester'] = $value['semester'];
@@ -504,30 +498,91 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         if (isset($value['sections'])) {
             $details['sections'] = $value['sections'];
         }
-        return $this->result($entry, is_array($value['ratings'] ?? null) ? $value['ratings'] : [], $details);
+        $result = $this->result($entry, is_array($value['ratings'] ?? null) ? $value['ratings'] : [], $details);
+        if ($id === 'summary' && empty($entry['stale']) && empty($entry['reused'])) {
+            $summary = $this->controlSummary($entry, $this->gradebookEntry['value'] ?? []);
+            try {
+                ControlAssessments::capture($this->auth->user['id'], $summary, $summary->items);
+            } catch (\Throwable $error) {
+                error_log('StudPulse BARS summary KM: ' . get_class($error) . ' (' . $error->getCode() . ')');
+            }
+        }
+        return $result;
     }
-
-    private function gradebook(bool $force = false): array
+    private ?array $gradebookEntry = null;
+    private ?ProviderResult $gradebookSummary = null;
+    private bool $gradebookForced = false;
+    private bool $gradebookCaptured = false;
+    private function gradebook(bool $force = false, bool $completeControls = false): array
     {
-        return $this->read('grades', $this->loadGradebook(...), $force);
+        if ($this->gradebookEntry !== null && (!$force || $this->gradebookForced)) {
+            return [...$this->gradebookEntry, 'reused' => true];
+        }
+        $this->gradebookSummary = null;
+        $this->gradebookCaptured = false;
+        $this->gradebookEntry = $this->read(
+            'grades',
+            fn(BarsClient $client, array &$state): array => $this->loadGradebook($client, $state, $completeControls),
+            $force
+        );
+        $this->gradebookForced = $force;
+        return $this->gradebookEntry;
     }
-
     private function loadNavigation(BarsClient $client, array &$state): array
     {
         $navigation = $client->navigation($state['profile']['id']);
         $state['navigation'] = $navigation['links'];
-
         return $navigation;
     }
-
-    private function loadGradebook(BarsClient $client, array &$state): array
+    private function loadGradebook(BarsClient $client, array &$state, bool $completeControls): array
     {
         $grades = $client->gradebook($state['profile']['id']);
         $state['navigation'] = array_replace($state['navigation'] ?? [], $grades['links']);
+        $grades['reportGroup'] = $state['profile']['group'] ?? null;
         unset($grades['links']);
+        $path = $completeControls ? ($this->sectionLinks($state, $state['navigation'])['summary'] ?? null) : null;
+        if (!$path) {
+            return $grades;
+        }
+        foreach ($grades['items'] as $item) {
+            if ($item['kind'] !== 'assessment' || isset($item['week']) || isset($item['week_start'], $item['week_end'])
+                || !empty($item['control_event']['day'])
+                || !isset($item['control_event']['number']) && BarsHtml::controlNumber($item['assessment_title'], numberedAssessment: true) === null) {
+                continue;
+            }
+            try {
+                $summary = $state['studyCache'][self::SUMMARY_CACHE] ?? null;
+                if (!$summary || BarsStatistics::semesterKey($summary['value']['semester'] ?? null) !== BarsStatistics::semesterKey($grades['semester'])) {
+                    $summary = $state['studyCache'][self::SUMMARY_CACHE] = [
+                        'at' => time(), 'value' => $this->loadSummary($client, $state, $path, $grades['semester']),
+                    ];
+                }
+                $this->gradebookSummary = $this->controlSummary($summary, $grades);
+            } catch (ApiError) {
+                // Ведомость уже получена, сводка только дополняет её.
+            }
+            break;
+        }
         return $grades;
     }
-
+    private function loadSummary(BarsClient $client, array &$state, string $path, ?string $semester): array
+    {
+        $page = $client->section($path, $state['profile']['id'], true);
+        $state['navigation'] = array_replace($state['navigation'], $page['links']);
+        return [
+            'blocks' => $page['blocks'],
+            'semester' => $page['semester'] ?? $semester,
+            'reportGroup' => $state['profile']['group'] ?? null,
+        ];
+    }
+    private function controlSummary(array $entry, array $grades): ProviderResult
+    {
+        $value = $entry['value'];
+        return $this->result($entry, BarsSections::controlRows($value['blocks']), [
+            'group' => $value['reportGroup'] ?? $grades['reportGroup'] ?? null,
+            'semester' => $value['semester'] ?? $grades['semester'] ?? null,
+        ]);
+    }
     private function result(array $entry, array $items, array $details = []): ProviderResult
     {
         if (!empty($entry['stale'])) {
@@ -538,7 +593,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         }
         return new ProviderResult($items, 'БАРС МЭИ', gmdate('c', $entry['at']), $details);
     }
-
     public function withGroupReportClient(array $scope, callable $fetch): array
     {
         return $this->read(
@@ -558,14 +612,27 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                         'Выбранный профиль БАРС не подтверждает эту группу.'
                     );
                 }
-
-                return $fetch($client, $id);
+                $year = str_replace('/', '-', $scope['academic_year']);
+                $season = $scope['season'] === 'fall' ? 'autumn' : $scope['season'];
+                $period = BarsJournal::periods($year)[$season] ?? null;
+                $account = DB::one(
+                    'SELECT login FROM bars_accounts WHERE user_id=? AND login_key=?',
+                    [$this->auth->user['id'], $state['loginKey'] ?? '']
+                );
+                $login = $account['login'] ?? '';
+                if (!$period || !preg_match('/^[a-zA-Z0-9._-]{1,100}$/D', $login)) {
+                    throw new ApiError(403, 'BARS_GROUP_REPORT_ACCESS', 'Не удалось подтвердить ответственную учётную запись БАРС.');
+                }
+                $grant = $client->journalAccess($code, $login, $period);
+                if (!in_array($grant['role'] ?? null, ['headman', 'deputy'], true)) {
+                    throw new ApiError(403, 'BARS_GROUP_REPORT_ACCESS', 'Обновлять ведомость может староста или заместитель, подтверждённый в БАРС.');
+                }
+                return $fetch($client, $id, $grant);
             },
             force: true,
             cache: false
         )['value'];
     }
-
     /**
      * Передаёт операции авторизованный клиент БАРС. Работа с состоянием подключения централизована, чтобы
      * контроллеры пользовались одинаковыми правилами сессии.
@@ -573,7 +640,6 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     public function withJournalClient(callable $fetch): array
     {
         $scope = $this->auth->journal(allowToken: true);
-
         return $this->read(
             'journal:live',
             function (BarsClient $client, array $state) use ($scope, $fetch): array {
@@ -587,14 +653,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                         'Открытый профиль БАРС изменился. Обновите страницу.'
                     );
                 }
-
                 return $fetch($client);
             },
             force: true,
             cache: false
         )['value'];
     }
-
     public function verifyAttendanceQr(#[\SensitiveParameter] string $raw): ProviderResult
     {
         $this->auth->browserOnly();
@@ -604,21 +668,13 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         if ($subject === '' || ($state['profile']['id'] ?? null) !== $subject) {
             throw new ApiError(403, 'BARS_PROFILE_SCOPE', 'Подключите собственный профиль БАРС.');
         }
-
         $client = new BarsClient($state['cookies'], $this->deadline);
         $confirmation = $client->registerAttendanceQr($link);
-
         return new ProviderResult([], 'БАРС МЭИ', gmdate('c'), ['confirmed' => true, ...$confirmation]);
     }
-
     private function studyCache(array $credential, array $state): array
     {
-        $row = DB::one(
-            'SELECT study_cache_ciphertext FROM provider_credentials
-            WHERE id=? AND BINARY ciphertext=? AND study_cache_expires_at>UTC_TIMESTAMP(6)',
-            [$credential['id'], $credential['ciphertext']]
-        );
-        $cache = !empty($row['study_cache_ciphertext']) ? json_decode(Crypto::decrypt($row['study_cache_ciphertext']), true, 32, JSON_THROW_ON_ERROR) : $state['studyCache'] ?? [];
+        $cache = !empty($credential['study_cache_ciphertext']) ? json_decode(Crypto::decrypt($credential['study_cache_ciphertext']), true, 32, JSON_THROW_ON_ERROR) : $state['studyCache'] ?? [];
         $cache = array_filter($cache, static fn(array $entry): bool => ($entry['at'] ?? 0) > time() - 86400);
         if (
             !isset($cache['grades'])
@@ -633,52 +689,53 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         }
         return $cache;
     }
-
-    /**
-     * Получает учебные данные через заданный источник и управляет кэшем. Принудительное обновление и
-     * запрет кэширования задаются вызывающим методом.
-     */
+    private function cachedEntry(string $key): ?array
+    {
+        [$credential, $state] = $this->credential(true);
+        $entry = $this->studyCache($credential, $state)[$key] ?? null;
+        if ($entry && (isset($state['studyCache']) || isset($state['marksAt']))) {
+            $entry['legacy'] = true;
+        }
+        return $entry;
+    }
     private function read(string $key, callable $fetch, bool $force = false, bool $cache = true): array
     {
         $started = time();
-        [$credential, $state] = $this->credential();
-        $cached = $cache ? $this->studyCache($credential, $state)[$key] ?? null : null;
-        if (
-            !$force
-            && $cached
-            && $started - $cached['at'] < 120
-            && empty($cached['legacy'])
-            && !isset($state['studyCache'])
-            && !isset($state['marksAt'])
-        ) {
-            return $cached;
+        // При принудительном обновлении нужен только снимок под блокировкой.
+        $cached = $cache && !$force ? $this->cachedEntry($key) : null;
+        if ($cached && $started - $cached['at'] < 120 && empty($cached['legacy'])) {
+            return [...$cached, 'reused' => true];
         }
-
         $lock = 'bars:' . substr(hash('sha256', $this->auth->user['id']), 0, 50);
         if (!(int) (DB::one('SELECT GET_LOCK(?,?) AS acquired', [$lock, 1])['acquired'] ?? 0)) {
+            if ($force && $cache && !str_starts_with($key, 'journal:')) {
+                $cached = $this->cachedEntry($key);
+            }
             if ($cached && !str_starts_with($key, 'journal:')) {
                 return [...$cached, 'stale' => true];
             }
-
             throw new ApiError(503, 'BARS_REFRESH_BUSY', 'БАРС уже обновляется. Повторите через несколько секунд.');
         }
-
         try {
-            [$credential, $state] = $this->credential();
+            unset($cached);
+            [$credential, $state] = $this->credential(true);
             $initial = $state;
             $legacy = array_key_exists('studyCache', $state) || isset($state['marks']) || isset($state['marksAt']);
             $previous = $cache || $legacy ? $this->studyCache($credential, $state) : [];
             $cached = $cache ? $previous[$key] ?? null : null;
+            unset($credential['study_cache_ciphertext']);
             $state['studyCache'] = $previous;
             if (
                 $cached
                 && empty($cached['legacy'])
                 && (!$force && time() - $cached['at'] < 120 || $force && $cached['at'] >= $started)
             ) {
-                $result = $cached;
+                if (!$legacy) {
+                    return [...$cached, 'reused' => true];
+                }
+                $result = [...$cached, 'reused' => true];
             } else {
                 $client = new BarsClient($state['cookies'], $this->deadline);
-
                 try {
                     $value = $fetch($client, $state);
                     $result = ['at' => time(), 'value' => $value];
@@ -724,14 +781,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                     ) {
                         throw $error;
                     }
-
                     $result = [
                         ...$cached,
                         'stale' => true,
                         'retryAfter' => $error->details['retryAfter'] ?? 0,
                     ];
                 }
-
                 $state['cookies'] = $client->cookies();
             }
             $nextCache = $state['studyCache'];
@@ -769,29 +824,25 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                             'Подключение БАРС изменилось во время обновления.'
                         );
                     }
+                    $changes = $params = [];
                     if ($state !== $initial) {
-                        DB::run(
-                            'UPDATE provider_credentials SET ciphertext=?,key_version=? WHERE id=?',
-                            [
-                                Crypto::encrypt(json_encode($state, JSON_THROW_ON_ERROR)),
-                                Config::get('TOKEN_KEY_ID', 'v1'),
-                                $credential['id'],
-                            ]
-                        );
+                        $changes[] = 'ciphertext=?,key_version=?';
+                        $params[] = Crypto::encrypt(json_encode($state, JSON_THROW_ON_ERROR));
+                        $params[] = Config::get('TOKEN_KEY_ID', 'v1');
                     }
                     if ($writeCache) {
+                        $changes[] = 'study_cache_ciphertext=?,study_cache_expires_at=?';
+                        $params[] = $expires === null ? null : Crypto::encrypt($cacheJson);
+                        $params[] = $expires;
+                    }
+                    if ($changes) {
                         DB::run(
-                            'UPDATE provider_credentials SET study_cache_ciphertext=?,study_cache_expires_at=? WHERE id=?',
-                            [
-                                $expires === null ? null : Crypto::encrypt($cacheJson),
-                                $expires,
-                                $credential['id'],
-                            ]
+                            'UPDATE provider_credentials SET ' . implode(',', $changes) . ' WHERE id=?',
+                            [...$params, $credential['id']]
                         );
                     }
                 }
             );
-
             return $result;
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
