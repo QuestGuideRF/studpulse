@@ -1,21 +1,16 @@
 <?php
-
 declare(strict_types=1);
-
 // Проверяет конфигурацию окружения и доступность зависимостей до запуска StudPulse.
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Database\Schema;
 use StudPulse\Draw\ArchiveFiles;
 use StudPulse\Http\ApiError;
 use StudPulse\Integrations\MpeiMailbox;
-
 if (PHP_SAPI !== 'cli') {
     exit(1);
 }
 $mode = $argv[1] ?? '';
-
 function drawStorage(bool $create): bool
 {
     try {
@@ -27,17 +22,14 @@ function drawStorage(bool $create): bool
             STDERR,
             'Draw storage FAIL ' . $error->errorCode . ' · ' . $error->getMessage() . PHP_EOL
         );
-
         return false;
     }
 }
-
 function checkMailRuntime(): bool
 {
     if (!Config::bool('MPEI_MAIL_ENABLED')) {
         return true;
     }
-
     $ok = false;
     if (MpeiMailbox::available() && is_readable(MpeiMailbox::caFile())) {
         $process = @proc_open(
@@ -55,7 +47,36 @@ function checkMailRuntime(): bool
     echo $ok ? "MPEI Mail Python / TLS CA OK\n" : "MPEI Mail Python / TLS CA FAIL. Проверьте proc_open, MPEI_MAIL_PYTHON и цепочку сертификатов.\n";
     return $ok;
 }
-
+function checkDatabaseSchema(): bool
+{
+    $stage = 'подключение';
+    try {
+        $database = DB::connection();
+        echo 'MySQL ' . $database->getAttribute(PDO::ATTR_SERVER_VERSION) . " OK\n";
+        $stage = 'сверка схемы';
+        $differences = Schema::differences();
+    } catch (PDOException $error) {
+        printf(
+            "MySQL / schema BLOCKED_HOSTING (%s, SQLSTATE %s, MySQL %d)\n",
+            $stage,
+            $error->errorInfo[0] ?? $error->getCode(),
+            (int) ($error->errorInfo[1] ?? 0)
+        );
+        return false;
+    } catch (RuntimeException $error) {
+        echo "MySQL / schema FAIL ($stage) · " . $error->getMessage() . PHP_EOL;
+        return false;
+    }
+    if ($differences) {
+        echo "Schema mismatch. Сверьте отличия с database/schema.sql. Импорт полной схемы предназначен для пустой базы.\n";
+        foreach ($differences as $difference) {
+            echo "  $difference\n";
+        }
+        return false;
+    }
+    echo "StudPulse schema OK\n";
+    return true;
+}
 if ($mode === '' || $mode === '--php-only') {
     $ok = PHP_VERSION_ID >= 80200 && PHP_INT_SIZE >= 8;
     echo 'PHP ' . PHP_VERSION . ' ' . ($ok ? 'OK' : 'FAIL') . PHP_EOL;
@@ -77,7 +98,6 @@ if ($mode === '' || $mode === '--php-only') {
         echo $extension . ' ' . ($loaded ? 'OK' : 'FAIL') . PHP_EOL;
         $ok = $loaded && $ok;
     }
-
     $opcache = extension_loaded('Zend OPcache');
     echo 'OPcache CLI: '
         . (!$opcache ? 'недоступен' : (function_exists('opcache_get_status') && opcache_get_status(false) !== false ? 'включён' : 'отключён'))
@@ -93,7 +113,6 @@ if ($mode === '' || $mode === '--php-only') {
         exit($ok ? 0 : 1);
     }
 }
-
 try {
     require dirname(__DIR__) . '/app/bootstrap.php';
     Config::validate();
@@ -104,7 +123,6 @@ try {
     }
     exit(1);
 }
-
 switch ($mode) {
     case '--storage-path':
         echo Config::storage(), PHP_EOL;
@@ -118,6 +136,8 @@ switch ($mode) {
         exit(0);
     case '--mail-runtime':
         exit(checkMailRuntime() ? 0 : 1);
+    case '--schema-only':
+        exit(checkDatabaseSchema() ? 0 : 1);
     case '':
         break;
     default:
@@ -125,26 +145,7 @@ switch ($mode) {
         exit(2);
 }
 $ok = checkMailRuntime() && $ok;
-
-try {
-    $database = DB::connection();
-    echo 'MySQL ' . $database->query('SELECT VERSION()')->fetchColumn() . " OK\n";
-    $differences = Schema::differences();
-    if ($differences) {
-        echo "Schema mismatch. Сверьте отличия с database/schema.sql. Импорт полной схемы предназначен для пустой базы.\n";
-        foreach ($differences as $difference) {
-            echo "  $difference\n";
-        }
-
-        $ok = false;
-    } else {
-        echo "StudPulse schema OK\n";
-    }
-} catch (Throwable) {
-    echo "MySQL / schema BLOCKED_HOSTING\n";
-    $ok = false;
-}
-
+$ok = checkDatabaseSchema() && $ok;
 $directory = Config::storage();
 $private = is_dir($directory) && is_readable($directory) && is_writable($directory);
 echo 'Private storage ' . ($private ? 'OK' : 'FAIL') . PHP_EOL;
