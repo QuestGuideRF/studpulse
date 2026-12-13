@@ -195,6 +195,8 @@ final class DriveSyncWorker
     }
     private function download(string $url, mixed $sink): array
     {
+        ($this->guard)();
+        $this->verifyAccess();
         return $this->transport ? ($this->transport)('GET', $url, null, $sink) : DriveHttp::request('GET', $url, [$this->bearer], null, $sink);
     }
     private function begin(): array
@@ -683,8 +685,6 @@ final class DriveSyncWorker
             throw new ApiError(503, 'STORAGE', 'Не удалось создать временный файл');
         }
         try {
-            ($this->guard)();
-            $this->verifyAccess();
             $sink = @fopen($tmp, 'wb');
             if (!$sink) {
                 throw new ApiError(503, 'STORAGE', 'Не удалось открыть временный файл');
@@ -1226,8 +1226,6 @@ final class DriveSyncWorker
             }
             $useExisting = isset($local) && $this->sameBytes($file, $local) && $local['original_name'] === $name && MaterialStorage::available($local);
             if (!$useExisting) {
-                ($this->guard)();
-                $this->verifyAccess();
                 $sink = fopen($tmp, 'wb');
                 if ($sink === false) {
                     throw new ApiError(503, 'STORAGE', 'Не удалось открыть файл для записи');
@@ -1362,7 +1360,7 @@ final class DriveSyncWorker
                         if (
                             (DB::one(
                                 'SELECT status FROM users WHERE id=? FOR UPDATE',
-                                [$this->local($id)['owner_user_id']]
+                                [$currentLocal['owner_user_id'] ?? $user]
                             )['status'] ?? null) !== 'active'
                         ) {
                             throw new ApiError(409, 'DRIVE_SOURCE_GONE', 'Владелец материала удалён.');
@@ -2088,8 +2086,6 @@ final class DriveSyncWorker
             throw new ApiError(503, 'STORAGE', 'Не удалось подготовить проверку файла Google Drive.');
         }
         try {
-            ($this->guard)();
-            $this->verifyAccess();
             $reply = $this->download(DriveHttp::API . 'files/' . DriveSync::id($remote['id']) . '?alt=media', $file);
             if ($reply['status'] !== 200 || !rewind($file)) {
                 return false;
