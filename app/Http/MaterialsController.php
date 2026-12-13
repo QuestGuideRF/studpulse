@@ -614,8 +614,9 @@ final class MaterialsController
     {
         [$f, $path] = $this->readableFile($a, $id);
         $requested = ($_GET['preview'] ?? '') === '1';
-        $mime = $requested ? FilePreview::mime($path) : 'application/octet-stream';
-        $inline = FilePreview::mediaKind($mime) !== null || $mime === 'text/plain';
+        $share = ($_GET['share'] ?? '') === '1';
+        $mime = $requested || $share ? FilePreview::mime($path) : 'application/octet-stream';
+        $inline = $requested && (FilePreview::mediaKind($mime) !== null || $mime === 'text/plain');
         $size = filesize($path);
         if ($size === false) {
             throw new ApiError(503, 'STORAGE', 'Не удалось определить размер файла');
@@ -626,14 +627,14 @@ final class MaterialsController
         }
         [$start, $length] = self::fileRange($size, $inline ? $_SERVER['HTTP_RANGE'] ?? '' : '');
         fseek($stream, $start);
-        header('Content-Type: ' . ($inline ? $mime : 'application/octet-stream'));
+        header('Content-Type: ' . ($inline || $share ? $mime : 'application/octet-stream'));
         header('X-Content-Type-Options: nosniff');
         header('Content-Length: ' . $length);
         if ($inline) {
             header('Accept-Ranges: bytes');
         }
         header('Cache-Control: private, no-store');
-        if ($mime === 'application/pdf') {
+        if ($inline && $mime === 'application/pdf') {
             header('X-Frame-Options: SAMEORIGIN');
             header("Content-Security-Policy: default-src 'none'; frame-ancestors 'self'");
         } else {
