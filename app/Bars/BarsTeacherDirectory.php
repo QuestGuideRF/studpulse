@@ -1,19 +1,14 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use StudPulse\Http\ApiError;
-use StudPulse\Integrations\{HttpClient, MpeiSchedule};
-
+use StudPulse\Integrations\{HttpClient};
 /**
  * Сопоставляет имена преподавателей из БАРС и РУЗ при работе с журналом.
  */
 final class BarsTeacherDirectory
 {
     public const URL = 'https://bars.mpei.ru/bars_web/Open/EmployeeSchedule/_PartialSchedule';
-
     public static function search(string $query, string $by, ?string $group): array
     {
         $filters = [
@@ -25,7 +20,6 @@ final class BarsTeacherDirectory
             'FilterDiscipline' => $by === 'subject' ? $query : '',
             'FilterEmployeeScheduleType' => ['Value' => '1;2;3;4;'],
         ];
-
         try {
             $response = HttpClient::request(
                 'GET',
@@ -45,10 +39,8 @@ final class BarsTeacherDirectory
         } catch (ApiError) {
             throw new ApiError(502, 'BARS_TEACHERS_UNAVAILABLE', 'БАРС сейчас не ответил на поиск преподавателей.');
         }
-
         return self::entries($response['raw'], $group);
     }
-
     public static function entries(string $html, ?string $group): array
     {
         $page = BarsHtml::document($html);
@@ -59,8 +51,7 @@ final class BarsTeacherDirectory
                 'БАРС вернул справочник преподавателей в неизвестном формате.'
             );
         }
-
-        $groupKey = $group ? MpeiSchedule::groupKey($group) : '';
+        $groupKey = $group ? BarsGroupCode::key($group) : '';
         $contacts = [];
         foreach ($page->query('//*[@id="tbl__PartialSchedule"]//tbody/tr') as $row) {
             $cells = $page->query('./td', $row);
@@ -82,7 +73,7 @@ final class BarsTeacherDirectory
                 continue;
             }
             $groups = explode(';', preg_replace('/\([^()]*\)/u', '', BarsHtml::text($cells[3])) ?? '');
-            $own = $groupKey !== '' && in_array($groupKey, array_map(MpeiSchedule::groupKey(...), $groups), true);
+            $own = $groupKey !== '' && in_array($groupKey, array_map(BarsGroupCode::key(...), $groups), true);
             $contacts[$email] ??= [
                 'name' => mb_substr($name, 0, 180),
                 'email' => $email,
@@ -94,16 +85,13 @@ final class BarsTeacherDirectory
             }
             $contacts[$email]['ownGroup'] = $contacts[$email]['ownGroup'] || $own;
         }
-
         usort(
             $contacts,
             static fn(array $a, array $b): int => $b['ownGroup'] <=> $a['ownGroup'] ?: strcmp($a['name'], $b['name'])
         );
-
         return array_map(
             static function (array $item): array {
                 $item['subjects'] = array_slice(array_keys($item['subjects']), 0, 6);
-
                 return $item;
             },
             array_slice($contacts, 0, 18)
