@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Определяет подтверждённую область доступа к журналу, включая группу, период и роль.
  */
@@ -20,7 +16,6 @@ final class JournalScope
         if ($existing) {
             return [...$grant, ...$existing];
         }
-
         return DB::transaction(
             function () use ($grant, $period, $code): array {
                 DB::run(
@@ -76,12 +71,10 @@ final class JournalScope
                         'Журнал БАРС открыт, но локальный семестр сейчас недоступен.'
                     );
                 }
-
                 return [...$grant, ...$scope];
             }
         );
     }
-
     private static function lookup(string $code, array $period): ?array
     {
         $season = $period['season'];
@@ -102,7 +95,6 @@ final class JournalScope
                 'Для этой группы найдено несколько локальных журналов семестра.'
             );
         }
-
         return $scopes[0] ?? null;
     }
 }
