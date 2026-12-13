@@ -68,7 +68,7 @@
 .mk-person {font-size:.88rem;font-weight:550}
 .mk-person:is(:hover,:focus-visible),.mk-body a,.mk-file a {color:var(--accent-text)}
 .mk-person img,.mk-person i {display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-text);border-radius:50%;height:34px;width:34px;min-width:34px;font-style:normal;object-fit:cover}
-.mk-total {background:var(--surface-2);padding:14px;border-radius:14px;display:grid;gap:10px}
+.mk-total {background:var(--surface-2);padding:14px;border-radius:14px}
 .mk-total .mk-line {color:var(--text);font-size:.92rem}
 .mk-total strong {white-space:nowrap}
 .mk-total .mk-line strong {color:var(--accent-text)}
@@ -146,7 +146,6 @@
 .mk-settlement small {align-items:flex-start}
 .mk-settlement .mk-row .btn {flex:0 1 auto}
 .mk-settlement .mk-row:empty {display:none}
-.mk-contact dd {overflow-wrap:anywhere}
 .mk-secret,.mk-contact {overflow-wrap:anywhere}
 .mk-secret p {line-height:1.55;font-size:.9rem}
 .mk-secret details>summary {cursor:pointer;color:var(--accent-text);padding:8px 0}

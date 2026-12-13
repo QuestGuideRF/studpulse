@@ -314,7 +314,7 @@ final class WebPush
             $route['target'] = $entry['related_id'];
         }
         if ($type === 'market') {
-            $route['section'] = in_array($entry['related_type'],['marketOrder','marketChat','marketFinance','marketAdmin','marketReports','marketSettings'],true) ? $entry['related_type'] : 'marketListing';
+            $route['section'] = in_array($entry['related_type'],['marketOrder','marketChat','marketAdmin','marketReports','marketSettings'],true) ? $entry['related_type'] : 'marketListing';
             if (!(bool) $entry['details_allowed']) {
                 return ['type' => $type, 'id' => $entry['id'], 'title' => 'СтудМаркет'] + $route;
             }

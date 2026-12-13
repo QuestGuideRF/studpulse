@@ -19,11 +19,11 @@
   <link rel="modulepreload" href="/assets/js/pages-account.js?v=133">
   <?php else : ?>
   <?php if (in_array($path ?? '', ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=140">
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=141">
   <?php endif; ?>
   <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=134">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=158"></script>
+  <script type="module" src="/assets/js/app.js?v=159"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

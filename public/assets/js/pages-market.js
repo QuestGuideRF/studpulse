@@ -4,8 +4,8 @@ import { endpoint } from "./api.js?v=123";
 
 const labels={
     task:"Задание",service:"Услуга",pending:"На модерации",open:"Опубликовано",closed:"Скрыто",assigned:"Исполнитель выбран",rejected:"Отклонено",
-    choosing:"Ожидает выбора исполнителя",awaiting_acceptance:"Ожидает принятия",negotiating:"Согласование условий",awaiting_payment:"Ожидает оплаты",paid:"Ожидает подтверждения исполнителем",in_progress:"В работе",
-    submitted:"На проверке",revision:"На доработке",disputed:"Открыт спор",completed:"Завершён",cancelled:"Отменён",refund:"Возврат средств",
+    choosing:"Ожидает выбора исполнителя",awaiting_acceptance:"Ожидает принятия",negotiating:"Согласование условий",in_progress:"В работе",
+    submitted:"На проверке",revision:"На доработке",disputed:"Открыт спор",completed:"Завершён",cancelled:"Отменён",archived:"Архивный заказ",
     active:"Отправлен",withdrawn:"Отозван",selected:"Выбрали вас",
     owner:"Владелец",admin:"Администратор",moderator:"Модератор",student:"Студент",hidden:"Скрыто"
 };
@@ -46,7 +46,7 @@ const heart=(r,kind="listing")=>btn("mkHeart",icon("heart"),r.id,`mk-heart ${r.f
 const totals=q=>`<div class="mk-total">${line("Стоимость заказа",money(q.price))}</div>`;
 const loader=()=>{
     if(document.getElementById("market-styles"))return;
-    const l=document.createElement("link"); l.id="market-styles";l.rel="stylesheet";l.href="/assets/css/market.css?v=9";
+    const l=document.createElement("link"); l.id="market-styles";l.rel="stylesheet";l.href="/assets/css/market.css?v=10";
     return new Promise(resolve=>{l.onload=l.onerror=resolve;document.head.append(l)});
 };
 
@@ -101,10 +101,10 @@ export async function renderPage(app){
     const ctl=new AbortController(),signal=ctl.signal;
     app.cleanup=()=>ctl.abort();
     const params=Object.fromEntries(new URLSearchParams(location.search));
-    const {order,listing,profile,chat,operation}=params;
-    if([order,listing,profile,chat,operation].some(id=>id&&!/^[a-f0-9-]{36}$/i.test(id)))throw Error("Неверная ссылка СтудМаркета.");
+    const {order,listing,profile,chat}=params;
+    if([order,listing,profile,chat].some(id=>id&&!/^[a-f0-9-]{36}$/i.test(id)))throw Error("Неверная ссылка СтудМаркета.");
     const admin=location.pathname==="/market/admin",uid=app.state.user.id;
-    const view=admin?"admin":operation||params.view==="finance"?"settings":chat?"messages":order?"orders":Object.hasOwn(sections,params.view)?params.view:"catalog";
+    const view=admin?"admin":chat?"messages":order?"orders":Object.hasOwn(sections,params.view)?params.view:"catalog";
     const get=p=>app.api("/market"+p,{signal}),send=transport(app,signal);
     const [,home]=await Promise.all([loader(),get("/home")]);
     const A=app.actions, nav=app.navigate;
@@ -440,10 +440,10 @@ export async function renderPage(app){
             signal.addEventListener("abort",()=>clearInterval(timer));
         }
         function renderDetail(){
-            const active=!["completed","cancelled","refund"].includes(o.status);
+            const active=!["completed","cancelled","archived"].includes(o.status);
             const due=o.review_at||o.due_at;
             return box(`<small>Заказ № ${o.id.slice(0,8)}</small><h2>${e(o.title)}</h2>
-            <div class="mk-row">${tag(o.status)}${o.mode==="direct"?"":tag("Прежний заказ")}</div>
+            <div class="mk-row">${tag(o.status)}</div>
             ${line(o.review_at?"Проверка до":"Выполнить до",date(due)+" МСК")}
             ${active?`<small id="mk-time">${countdown(due)}</small>`:""}
             ${o.extension_at?line("Предложен срок",date(o.extension_at)):""}
