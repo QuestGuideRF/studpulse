@@ -1,59 +1,45 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Http\ApiError;
-
 /**
  * Запускает почтовый клиент для чтения и отправки университетской почты через отдельный процесс.
  */
 final class MpeiMailbox
 {
     private const SMTP = 'smtp://mail.mpei.ru:25';
-
     public static function available(): bool
     {
         return Config::bool('MPEI_MAIL_ENABLED') && function_exists('proc_open') && extension_loaded('sodium');
     }
-
     public static function python(): string
     {
         $configured = Config::get('MPEI_MAIL_PYTHON');
         if ($configured !== '') {
             return $configured;
         }
-
         $path = Config::storage() . '/mail/python-path';
         $installed = is_readable($path) ? trim((string) file_get_contents($path)) : '';
-
         return str_starts_with($installed, '/') ? $installed : 'python3';
     }
-
     public static function caFile(): string
     {
         return self::installedCaFile();
     }
-
     public static function installedCaFile(): string
     {
         return Config::storage() . '/mail/mpei-ca-chain.pem';
     }
-
     public static function caSource(): string
     {
         return Config::get('MPEI_MAIL_CA_FILE', '~/mpei-ca-chain.pem');
     }
-
     public static function shortLogin(string $login): ?string
     {
         $login = preg_replace('/@mpei\.ru$/iD', '', trim($login));
-
         return preg_match('/^[A-Za-z0-9._-]{1,64}$/D', $login) && filter_var($login . '@mpei.ru', FILTER_VALIDATE_EMAIL) ? $login : null;
     }
-
     /**
      * Запускает почтовый клиент в отдельном процессе, передаёт параметры запроса и проверяет его ответ в
      * пределах дедлайна.
@@ -67,10 +53,8 @@ final class MpeiMailbox
         if (!self::available()) {
             throw new ApiError(503, 'MPEI_MAIL_DISABLED', 'Почта МЭИ недоступна в конфигурации сервера.');
         }
-
         $output = self::temporaryFile();
         $keep = false;
-
         try {
             $process = @proc_open(
                 [self::python(), ROOT . '/scripts/mpei-mail.py'],
@@ -84,7 +68,6 @@ final class MpeiMailbox
             if (!is_resource($process)) {
                 throw new ApiError(503, 'MPEI_MAIL_PYTHON', 'Не удалось запустить серверный Python для почты.');
             }
-
             try {
                 self::write(
                     $pipes[0],
@@ -103,7 +86,6 @@ final class MpeiMailbox
                 fclose($pipes[0]);
                 $status = self::waitForReader($process);
             }
-
             rewind($output);
             $line = fgets($output, 16 * 1024 * 1024);
             $result = $line === false ? null : json_decode($line, true);
@@ -165,16 +147,12 @@ final class MpeiMailbox
             if ($action !== 'attachment') {
                 return $result['data'];
             }
-
             $file = self::temporaryFile();
-
             try {
                 if (stream_copy_to_stream($output, $file) === false || !rewind($file)) {
                     throw self::temporaryFailure();
                 }
-
                 $keep = true;
-
                 return [self::safeName($result['data']['name']), $file];
             } finally {
                 if (!$keep) {
@@ -185,7 +163,6 @@ final class MpeiMailbox
             fclose($output);
         }
     }
-
     private static function waitForReader($process): int
     {
         $deadline = hrtime(true) + 40_000_000_000;
@@ -193,7 +170,6 @@ final class MpeiMailbox
             $state = proc_get_status($process);
             if (!$state['running']) {
                 $exit = proc_close($process);
-
                 return $state['exitcode'] >= 0 ? $state['exitcode'] : $exit;
             }
             usleep(100000);
@@ -202,7 +178,6 @@ final class MpeiMailbox
         proc_close($process);
         throw new ApiError(504, 'MPEI_MAIL_TIMEOUT', 'Exchange не ответил вовремя. Обновите почтовую папку.');
     }
-
     /**
      * Передаёт письмо почтовому клиенту. Результаты временного сбоя и окончательного отказа обрабатываются
      * как разные состояния доставки.
@@ -244,7 +219,6 @@ final class MpeiMailbox
                     'Подтверждение отправки не получено. Проверьте доставку перед повторной отправкой.'
                 );
             }
-
             throw match ($error) {
                 77 => new ApiError(
                     503,
@@ -269,18 +243,15 @@ final class MpeiMailbox
             };
         }
     }
-
     public static function saveSent(string $login, #[\SensitiveParameter] string $password, $message): ?bool
     {
         if (Config::get('MPEI_MAIL_SAVE_SENT', 'true') === 'false') {
             return null;
         }
-
         $folder = self::read('sent-folder', $login, $password)['folder'] ?? '';
         if (!preg_match('/^[^{}\x00-\x1f\x7f]{1,120}$/uD', $folder)) {
             return false;
         }
-
         $path = rawurlencode(mb_convert_encoding($folder, 'UTF7-IMAP', 'UTF-8'));
         [$saved] = self::upload(
             "imaps://mail.mpei.ru:993/$path",
@@ -289,10 +260,8 @@ final class MpeiMailbox
             $message,
             [CURLOPT_PROTOCOLS => CURLPROTO_IMAPS, CURLOPT_LOGIN_OPTIONS => 'AUTH=PLAIN']
         );
-
         return $saved;
     }
-
     private static function upload(
         string $url,
         string $login,
@@ -303,7 +272,6 @@ final class MpeiMailbox
         if (!rewind($message) || !$ch = curl_init($url)) {
             throw self::upstream();
         }
-
         curl_setopt_array(
             $ch,
             $options + [
@@ -326,10 +294,8 @@ final class MpeiMailbox
         $error = curl_errno($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);
-
         return [$response !== false, $code, $error];
     }
-
     public static function replyId(mixed $value): ?string
     {
         if (
@@ -339,10 +305,8 @@ final class MpeiMailbox
         ) {
             return null;
         }
-
         return $value;
     }
-
     public static function mime(
         string $from,
         string $to,
@@ -366,7 +330,6 @@ final class MpeiMailbox
         $body = "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
             . chunk_split(base64_encode(str_replace(["\r\n", "\r", "\n"], ["\n", "\n", "\r\n"], $text)));
         $message = self::temporaryFile();
-
         try {
             $multipart = $attachments ? "Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n" : '';
             self::write($message, $headers . $multipart . $body);
@@ -382,7 +345,6 @@ final class MpeiMailbox
                 if (!$source) {
                     throw self::temporaryFailure();
                 }
-
                 try {
                     $filter = stream_filter_append(
                         $message,
@@ -393,13 +355,11 @@ final class MpeiMailbox
                     if (!$filter) {
                         throw self::temporaryFailure();
                     }
-
                     while (!feof($source)) {
                         $chunk = fread($source, 65536);
                         if ($chunk === false) {
                             throw self::temporaryFailure();
                         }
-
                         self::write($message, $chunk);
                     }
                     if (!stream_filter_remove($filter)) {
@@ -408,10 +368,8 @@ final class MpeiMailbox
                 } finally {
                     fclose($source);
                 }
-
                 self::write($message, "\r\n");
             }
-
             if ($attachments) {
                 self::write($message, "--$boundary--\r\n");
             }
@@ -421,24 +379,20 @@ final class MpeiMailbox
             throw $error;
         }
     }
-
     private static function temporaryFile()
     {
         return @tmpfile() ?: throw self::temporaryFailure();
     }
-
     private static function write($file, string $data): void
     {
         if (@fwrite($file, $data) !== strlen($data)) {
             throw self::temporaryFailure();
         }
     }
-
     public static function safeName(string $name): string
     {
         return mb_strcut(trim(preg_replace('~[\x00-\x1f\x7f/\\\\]+~', '_', $name)), 0, 180, 'UTF-8') ?: 'attachment';
     }
-
     private static function upstream(): ApiError
     {
         return new ApiError(
@@ -447,7 +401,6 @@ final class MpeiMailbox
             'Нет подтверждённого соединения с почтой МЭИ. Повторите позже.'
         );
     }
-
     private static function temporaryFailure(): ApiError
     {
         return new ApiError(
