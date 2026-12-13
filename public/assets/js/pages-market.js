@@ -1,46 +1,697 @@
-import{empty as ee,esc as c,heading as Ae}from"./ui.js?v=113";import{dateValue as pe}from"./time.js?v=110";const we={open:"Опубликовано",closed:"Скрыто",assigned:"Исполнитель выбран",deleted:"Удалено",moderated:"Скрыто оператором",pending:"Ожидает принятия",in_progress:"В работе",submitted:"Работа готова",revision:"На доработке",awaiting_payment:"Ожидает оплаты",payment_sent:"Заказчик сообщил о переводе",completed:"Завершён",cancelled:"Отменён",active:"Активен",withdrawn:"Отозван",selected:"Принят"},Re={request:"Заказ оформлен",accept:"Заказ принят",decline:"Заказ отклонён",withdraw:"Заказ отменён",submit:"Результат отправлен",revision:"Запрошена доработка",receive:"Работа принята",pay:"Заказчик сообщил о переводе",confirm_payment:"Исполнитель подтвердил получение оплаты",cancel_request:"Запрошена отмена",cancel_accept:"Отмена согласована",cancel_decline:"Отмена отклонена"},ue={task:"Задания",service:"Услуги",orders:"Мои заказы"},_e={customer:"Я заказчик",performer:"Я исполнитель",listings:"Мои объявления",responses:"Мои отклики"},Ce=["pending","in_progress","submitted","revision","awaiting_payment","payment_sent","completed","cancelled"],De=new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",maximumFractionDigits:2}),Me=new Intl.DateTimeFormat("ru-RU",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Moscow"}),N=a=>{const n=pe(a);return n&&Number.isFinite(+n)?Me.format(n):""},R=a=>c(De.format(Number(a))),Ne=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}),$e=a=>{const n=pe(a);if(!n||!Number.isFinite(+n))return"";const l=Object.fromEntries(Ne.formatToParts(n).map(({type:p,value:y})=>[p,y]));return`${l.year}-${l.month}-${l.day}T${l.hour}:${l.minute}`},te=a=>{if(!a)return"";const n=new Date(`${a}Z`),l=+new Date(`${$e(n.toISOString())}Z`)-+n,p=new Date(+n-l);if($e(p.toISOString())!==a)throw new Error("Укажите действительные дату и время по Москве.");return p.toISOString().replace(".000Z","Z")},Se=a=>a.code==="IDEMPOTENCY_IN_PROGRESS"||a.code==="RATE_LIMITED"||a.code==="INVALID_RESPONSE"||[0,408,500,502,503,504].includes(a.status),ze=a=>new Promise(n=>setTimeout(n,a));async function ae(a,n,l=7){for(let p=0;;p++)try{return await a()}catch(y){if(!Se(y)||p===l-1)throw y;n(),await ze(Math.max(y.details?.retryAfterMs||0,Math.min(12e3,750*2**p)))}}const E=a=>c(a??""),T=(a,n,l)=>`<option value="${E(a)}" ${a===l?"selected":""}>${c(n)}</option>`,f=(a,n,l="",p="")=>`<button type="button" class="btn ${p}" data-action="${a}" data-value="${E(l)}">${c(n)}</button>`,S=(a,n,l)=>`<form data-form="${a}" class="stack market-form">${n}<button type="submit" class="btn primary">${c(l)}</button><output class="muted market-progress" role="status"></output></form>`,Le=(a,n,l="",p=180)=>`<label>${c(n)}<input name="${a}" maxlength="${p}" required value="${E(l)}"></label>`,B=(a,n,l="",p=12e3,y=!0)=>`<label>${c(n)}<textarea name="${a}" rows="4" maxlength="${p}" ${y?"required":""}>${c(l)}</textarea></label>`,re=(a,n,l="",p="0.01")=>`<label>${c(n)}<input name="${a}" type="number" inputmode="decimal" step="0.01" min="${p}" max="99999999.99" value="${E(l)}" ${p==="0.01"?"required":""}></label>`,ke=(a,n="")=>`<label>${c(a)} (МСК)<input type="datetime-local" name="dueAt" value="${E($e(n))}" required></label>`,se=a=>`<label>${a?"Фотографии работ":"Вложения"}<input type="file" name="files[]" multiple accept="${a?".jpg,.jpeg,.png,.webp":".jpg,.jpeg,.png,.webp,.pdf,.docx,.xlsx,.pptx,.zip,.dwg,.dxf,.step,.stp"}"></label>`,Be="Телефон и Telegram будут доступны второй стороне принятого заказа. Номер телефона не подтверждён сервисом.",F=a=>`<p class="market-description">${c(a)}</p>`,Fe=a=>`/api/v1/market/files/${encodeURIComponent(a.id)}`;function Ze(a,n){const l={pending:"Ожидает принятия исполнителем",in_progress:"Ожидается результат",revision:"Ожидается исправленный результат",submitted:"Проверь результат",awaiting_payment:"Переведи согласованную сумму",payment_sent:"Ожидается подтверждение исполнителя"},p={pending:"Прими или отклони заказ",in_progress:"Выполни работу и отправь результат",revision:"Внеси правки и отправь результат",submitted:"Заказчик проверяет результат",awaiting_payment:"Ожидается перевод",payment_sent:"Проверь поступление и подтверди получение"};return(a.customer_user_id===n?l:p)[a.status]||""}function b(a={}){const n=new URLSearchParams(Object.entries(a).filter(([,l])=>l!=null&&l!==""));return`/market${n.size?`?${n}`:""}`}function Oe(a,n,l){return`<a class="tab${l?" active":""}" href="${E(b(a))}" ${l?'aria-current="page"':""}>${c(n)}</a>`}function W(a){return`<span class="market-person">${a.avatar?`<img class="market-avatar" alt="" loading="lazy" src="/api/v1/market/avatars/${encodeURIComponent(a.id)}">`:""}<span>${c(a.name||"Студент")}${a.group?` <span class="muted">· ${c(a.group)}</span>`:""}</span></span>`}function xe(a){return W({id:a.owner_user_id,name:a.owner_name,group:a.owner_group,avatar:a.owner_avatar})}function ge(a,{samples:n=!1,manage:l=!1}={}){return a.length?`<ul class="market-files">${a.map(p=>{const y=Fe(p);return`<li>${n&&p.mime_type.startsWith("image/")?`<img src="${y}?preview=1" alt="" loading="lazy">`:""}<a class="text-link" href="${y}" download>${c(p.original_name)}</a>${l?f("market-remove-file","Убрать",p.id,"text"):""}</li>`}).join("")}</ul>`:""}function K(a){return`<span class="badge market-status" data-state="${E(a)}">${c(we[a]||a)}</span>`}function Je(){if(document.getElementById("market-styles"))return;const a=document.createElement("link");return a.id="market-styles",a.rel="stylesheet",a.href="/assets/css/market.css?v=4",new Promise(n=>{a.onload=a.onerror=n,document.head.append(a)})}export async function renderPage(a){await Je();const n=new URLSearchParams(location.search),l=n.get("listing"),p=n.get("order"),y=p?"orders":Object.hasOwn(ue,n.get("view"))?n.get("view"):"task",U=Object.hasOwn(_e,n.get("role"))?n.get("role"):"customer",C=a.state.user?.id,ne=new AbortController;a.cleanup=()=>ne.abort();const q=e=>a.api(e,{signal:ne.signal}),fe=new WeakMap,O=(e,t,r="POST",s)=>{const i=JSON.stringify([e,r,t instanceof FormData?[...t].map(([h,$])=>[h,$ instanceof File?[$.name,$.size,$.lastModified]:$]):t]),m=s&&fe.get(s),g=m?.signature===i?m:{signature:i,key:crypto.randomUUID(),uploads:[]};s&&fe.set(s,g);const k=h=>{const $=s?.querySelector?.(".market-progress");$&&($.textContent=h)};return(async()=>{if(t instanceof FormData){const h=Object.fromEntries(t),$=t.getAll("files[]").filter(D=>D instanceof File&&D.name);if(delete h["files[]"],$.length){const{filePart:D,hashArchive:u}=await import("./upload-parts.js?v=2");for(const[P,I]of $.entries()){const L=Q=>k(`${Q} · ${P+1}/${$.length}`);L("Проверяем вложение");const M=g.uploads[P]??={id:crypto.randomUUID()};M.sha256??=await u(I);const Te={batch:g.key,id:M.id,name:I.name,size:I.size,sha256:M.sha256},Y=await ae(()=>a.api("/market/uploads",{method:"POST",body:Te,timeout:18e4}),()=>L("Возобновляем загрузку"));let A=Y?.receivedBytes;if(!Number.isSafeInteger(A)||A<0||A>I.size||!Number.isSafeInteger(Y.chunkBytes)||Y.chunkBytes<1)throw new Error("Сервер не подтвердил подготовку загрузки.");for(;A<I.size;){const Q=Math.min(I.size,A+Y.chunkBytes),{body:Ue,headers:qe}=await D(I,A,Q);L(`Загрузка ${Math.floor(100*A/I.size)}%`);const X=await ae(()=>a.api(`/market/uploads/${g.key}/${M.id}`,{method:"PUT",body:Ue,timeout:18e4,headers:qe}),()=>L("Возобновляем загрузку"));if(!Number.isSafeInteger(X.receivedBytes)||X.receivedBytes<Q||X.receivedBytes>I.size)throw new Error("Не удалось подтвердить часть загрузки.");A=X.receivedBytes}}h.uploadBatch=g.key,h.uploadCount=$.length}t=h}return k("Отправляем…"),/^\/market\/listings\/[^/]+\/order$/.test(e)?oe({path:e,body:t,key:g.key},k):ae(()=>a.api(e,{method:r,body:t,idempotencyKey:g.key,timeout:18e4}),()=>k("Подтверждаем отправку…"),4)})()};let G=!1,Z=null;const V=()=>`studpulse-market-order:${C}:${o.id}`,ie=()=>{try{return Z??JSON.parse(sessionStorage.getItem(V()))}catch{return Z}};async function oe(e,t){Z=e;try{sessionStorage.setItem(V(),JSON.stringify(e))}catch{}try{const r=await ae(()=>a.api(e.path,{method:"POST",body:e.body,idempotencyKey:e.key,timeout:18e4}),()=>t("Ожидаем подтверждение заказа…"));Z=null;try{sessionStorage.removeItem(V())}catch{}return r}catch(r){if(!Se(r)){Z=null;try{sessionStorage.removeItem(V())}catch{}throw r}throw new Error("Ожидается подтверждение заказа. Проверьте отправку, когда соединение восстановится.")}}const w=(e,t)=>a.modal(e,t),x=async(e,t)=>(a.closeModal(),a.toast(e),Promise.resolve().then(()=>a.refreshUnread?.()).catch(()=>{}),t?a.navigate(t):a.refresh()),v=(e,t)=>{a.actions[e]=t},ce=new WeakSet,_=(e,t)=>v(`form:${e}`,async(r,s)=>{const i=e==="market-order"||e==="market-confirm-order";if(ce.has(s)||i&&G)return;i&&(G=!0);const m=s.querySelector('button[type="submit"]'),g=s.querySelector(".market-progress");ce.add(s),s.setAttribute("aria-busy","true"),m&&(m.disabled=!0);try{return await t(r,s)}finally{ce.delete(s),i&&(G=!1),s.removeAttribute("aria-busy"),m&&(m.disabled=!1),g&&(g.textContent="")}});let o,d,j={},le=null,ye=new Map;function Ee(e){le=e,w("Укажи контактные данные",S("market-contact",`<p class="muted">${Be}</p><label>Номер телефона<input type="tel" name="phone" autocomplete="tel" maxlength="32" placeholder="+7 900 000-00-00" required></label>
-            <label>Telegram<input name="telegram" maxlength="33" autocomplete="off" placeholder="@username"></label>`,"Сохранить"))}async function J(e){return(await q("/market/contacts")).contact?e():Ee(e)}_("market-contact",async(e,t)=>{await O("/market/contacts",Object.fromEntries(e),"PUT",t);const r=le;le=null,r&&await r()}),v("market-create",()=>w("Создать",`<div class="stack">${f("market-create-kind","Создать задание","task","primary")}${f("market-create-kind","Предложить услугу","service")}</div>`));async function ve(e,t=null){Object.keys(j).length||({categories:j}=await q(`/market/listings?kind=${e}`));const r=`${Le("title",e==="task"?"Название задания":"Название услуги",t?.title)}
-            <label>Категория<select name="category" required>${T("","Выберите категорию",t?.category||"")}${Object.entries(j).map(([s,i])=>T(s,i,t?.category)).join("")}</select></label>
-            ${B("description","Описание",t?.description)}
-            <div class="market-fields">${re("price",e==="task"?"Бюджет, ₽":"Цена, ₽",t?.price)}
-            ${e==="task"?ke("Срок выполнения",t?.due_at):`<label>Срок, дней<input type="number" inputmode="numeric" name="durationDays" min="1" max="365" value="${E(t?.duration_days??2)}" required></label>`}</div>
-            ${t?"":se(e==="service")}`;_("market-listing",async(s,i)=>{e==="task"&&s.set("dueAt",te(s.get("dueAt"))),[...s.getAll("files[]")].every(g=>g instanceof File&&!g.size&&!g.name)&&s.delete("files[]"),t||s.set("kind",e);const m=await O(t?`/market/listings/${t.id}`:"/market/listings",t?Object.fromEntries(s):s,t?"PATCH":"POST",i);return x(t?"Объявление сохранено":"Объявление опубликовано",b({view:e,listing:m.id}))}),w(t?"Редактировать объявление":e==="task"?"Создать задание":"Предложить услугу",S("market-listing",r,t?"Сохранить":"Опубликовать"))}v("market-create-kind",e=>J(()=>ve(e.dataset.value))),v("market-edit",()=>ve(o.kind,o)),v("market-add-files",()=>w("Добавить вложения",S("market-files",se(o.kind==="service"),"Загрузить"))),_("market-files",async(e,t)=>{if(e.getAll("files[]").every(r=>!r.name))throw new Error("Выберите файлы.");return await O(`/market/listings/${o.id}/files`,e,"POST",t),x("Вложения добавлены")}),v("market-remove-file",e=>{const t=e.dataset.value;w("Убрать вложение",S("market-remove-file","<p>Вложение исчезнет из объявления.</p>","Убрать")),_("market-remove-file",async(r,s)=>(await O(`/market/files/${t}`,void 0,"DELETE",s),x("Вложение убрано")))}),v("market-publication",async e=>{const t=e.dataset.value,r=async s=>(await O(`/market/listings/${o.id}${t==="delete"?"":"/publication"}`,t==="delete"?void 0:{action:t},t==="delete"?"DELETE":"POST",s),x(t==="delete"?"Объявление удалено":t==="close"?"Объявление закрыто":"Объявление опубликовано",t==="delete"?b({view:"orders",role:"listings"}):null));if(t==="delete")w("Удалить объявление",S("market-delete","<p>Объявление исчезнет из каталога. История существующих заказов по услуге сохранится.</p>","Удалить")),_("market-delete",(s,i)=>r(i));else return t==="publish"?J(()=>r(e)):r(e)}),v("market-respond",()=>J(()=>w("Откликнуться",S("market-respond",`${B("comment","Комментарий","",3e3)}
-        <div class="market-fields">${re("price","Предлагаемая стоимость, ₽",o.price)}${ke("Предлагаемый срок",o.due_at)}</div>`,"Отправить отклик")))),_("market-respond",async(e,t)=>{const r=Object.fromEntries(e);return r.dueAt=te(r.dueAt),await O(`/market/listings/${o.id}/responses`,r,"POST",t),x("Отклик отправлен")}),v("market-withdraw",async e=>(await O(`/market/responses/${e.dataset.value}`,void 0,"DELETE",e),x("Отклик отозван"))),v("market-choose",e=>{const t=ye.get(e.dataset.value);t&&(w("Выбрать исполнителя",S("market-choose",`${W(t.applicant)}<p>${R(t.price)} · до ${c(N(t.due_at))}</p><p class="muted">После выбора исполнитель получит доступ к исходным вложениям и контактам.</p>`,"Выбрать исполнителя")),_("market-choose",async(r,s)=>{const i=await O(`/market/responses/${t.id}/accept`,void 0,"POST",s);return x("Исполнитель выбран",b({order:i.id}))}))}),v("market-order",()=>{if(!G)return ie()?w("Заказать услугу",S("market-confirm-order","","Проверить отправку")):J(()=>w("Заказать услугу",S("market-order",`<p>${R(o.price)}</p>
-            ${B("description","Что нужно сделать?")}${ke("Желаемый срок")}${se(!1)}`,"Отправить заказ")))}),_("market-confirm-order",async(e,t)=>{const r=ie();if(!r)return a.refresh();const s=m=>{t.querySelector(".market-progress").textContent=m};s("Ожидаем подтверждение заказа…");const i=await oe(r,s);return x("Заказ отправлен",b({order:i.id}))}),_("market-order",async(e,t)=>{const r=ie();if(r){const i=await oe(r,m=>{t.querySelector(".market-progress").textContent=m});return x("Заказ отправлен",b({order:i.id}))}e.set("expectedPrice",o.price),e.set("dueAt",te(e.get("dueAt"))),e.getAll("files[]").every(i=>!i.name)&&e.delete("files[]");const s=await O(`/market/listings/${o.id}/order`,e,"POST",t);return x("Заказ отправлен",b({order:s.id}))}),v("market-report",()=>w("Пожаловаться на объявление",S("market-report",B("reason","Причина жалобы","",500),"Отправить"))),_("market-report",async(e,t)=>{const r=await O("/reports",{targetType:"market",targetId:o.id,reason:e.get("reason")},"POST",t);a.closeModal(),a.toast(r.message)});async function H(e,t,r={}){if(await O(`/market/orders/${d.id}/action`,{action:e,...r},"POST",t),e==="receive")d=await q(`/market/orders/${d.id}`),await a.refreshUnread?.(),he();else return x("Заказ обновлён")}const me={accept:"Принять заказ",decline:"Отклонить заказ",withdraw:"Отменить заказ",receive:"Получил работу",revision:"На доработку",confirm_payment:"Получил оплату",cancel_request:"Запросить отмену",cancel_accept:"Согласиться на отмену",cancel_decline:"Продолжить заказ"};function he(){const e=d.contact;w("Оплата заказа",`<div class="stack market-payment"><strong class="market-price">${R(d.price)}</strong>${W(d.performer)}
-            ${e?`<div class="row"><strong>${c(e.phone)}</strong>${f("market-copy","Копировать номер","phone","text")}</div>
-            ${e.telegram?`<a class="text-link" href="https://t.me/${encodeURIComponent(e.telegram)}" target="_blank" rel="noopener noreferrer">@${c(e.telegram)}</a>`:""}`:'<p class="muted">Контакт исполнителя сейчас недоступен.</p>'}
-            ${f("market-copy","Копировать сумму","price","text")}
-            <p class="muted">Переведи согласованную сумму исполнителю напрямую. StudPulse не принимает и не проверяет платежи. Перед переводом проверь имя получателя в банковском приложении.</p>
-            ${d.status==="awaiting_payment"&&e?f("market-pay","Я перевёл деньги","","primary"):""}</div>`)}v("market-payment",he),v("market-pay",e=>H("pay",e)),v("market-copy",async e=>{await navigator.clipboard.writeText(e.dataset.value==="phone"?d.contact.phone:d.price),a.toast("Скопировано")}),a.onModalClose=()=>{d?.status==="awaiting_payment"&&n.get("order")&&document.querySelector('[data-action="market-order-action"][data-value="receive"]')&&a.refresh()},v("market-order-action",e=>{const t=e.dataset.value;if(t==="accept")return J(()=>H(t,e));if(t==="receive")return H(t,e);const r=["withdraw","revision","cancel_request"].includes(t),s=t==="confirm_payment"?"Подтверди, что деньги поступили на твой счёт.":t==="cancel_accept"?"После согласования заказ будет отменён. Материалы и история сохранятся.":"Подтверди действие.";w(me[t],S("market-action",r?B("comment",t==="revision"?"Что нужно доработать?":"Причина отмены","",3e3):`<p>${s}</p>`,me[t])),_("market-action",(i,m)=>H(t,m,r?{comment:i.get("comment")}:{}))}),v("market-result",()=>w("Отправить результат",S("market-result",`${B("comment","Комментарий к работе","",5e3,!1)}${se(!1)}`,"Работа выполнена"))),_("market-result",async(e,t)=>(e.getAll("files[]").every(r=>!r.name)&&e.delete("files[]"),await O(`/market/orders/${d.id}/result`,e,"POST",t),x("Результат отправлен")));function Ie(){const e=d.customer_user_id===C,t=d.status,r=["in_progress","revision","submitted"].includes(t),s=(k,h=!1)=>f("market-order-action",me[k],k,h?"primary":""),i=(t==="pending"?e?s("withdraw"):s("accept",!0)+s("decline"):"")+(e&&t==="submitted"?s("receive",!0)+s("revision"):"")+(!e&&["in_progress","revision"].includes(t)?f("market-result","Отправить результат","","primary"):"")+(e&&["awaiting_payment","payment_sent"].includes(t)?f("market-payment","Оплата заказа","","primary"):"")+(!e&&t==="payment_sent"?s("confirm_payment",!0):"")+(r?d.cancel_requested_by?d.cancel_requested_by===C?'<span class="muted">Ожидается согласование отмены</span>':s("cancel_accept")+s("cancel_decline"):s("cancel_request"):""),m=d.files.filter(k=>k.kind==="source"),g=d.contact?`<section class="card card-pad stack"><h2>Контакты</h2>${W(e?d.performer:d.customer)}<div class="row">
-            <a class="text-link" href="tel:${E(d.contact.phone)}">${c(d.contact.phone)}</a>${d.contact.telegram?`<a class="text-link" href="https://t.me/${encodeURIComponent(d.contact.telegram)}" target="_blank" rel="noopener noreferrer">@${c(d.contact.telegram)}</a>`:""}</div></section>`:"";return`<a class="text-link" href="${b({view:"orders",role:e?"customer":"performer"})}">← Мои заказы</a>
-            <article class="card card-pad stack"><div class="market-card-head"><h2>${c(d.title)}</h2>${K(t)}</div>
-            <div class="market-meta"><strong>${R(d.price)}</strong><span>До ${c(N(d.due_at))} МСК</span></div>
-            ${F(d.description)}${m.length?`<h3>Исходные материалы</h3>${ge(m)}`:""}
-            <div class="market-controls">${i}</div></article>${g}
-            <section class="card card-pad stack"><h2>История заказа</h2>${d.events.map(k=>`<div class="market-event">
-                <strong>${c(Re[k.event]||k.event)}</strong><time class="muted">${c(N(k.created_at))} МСК</time>
-                ${k.comment?F(k.comment):""}${ge(d.files.filter(h=>h.event_id===k.id))}</div>`).join("")}</section>`}function je(e){const t=o.owner_user_id===C,r=t&&["open","closed"].includes(o.state),s=o.kind==="task",i=r&&o.termsLocked,m=o.state==="open"&&(!s||pe(o.due_at)>new Date),g=o.myResponse?.state==="active",k=o.myOrderId?`<a class="btn primary" href="${b({order:o.myOrderId})}">Открыть заказ</a>`:"",h=r?(i?"":f("market-edit","Редактировать")+f("market-add-files","Добавить вложения"))+f("market-publication",o.state==="open"?s?"Закрыть отклики":"Скрыть":"Опубликовать",o.state==="open"?"close":"publish")+f("market-publication","Удалить","delete","text"):!t&&m?(s?g?f("market-withdraw","Отозвать отклик",o.myResponse.id):f("market-respond","Откликнуться","","primary"):f("market-order","Заказать","","primary"))+f("market-report","Пожаловаться","","text"):"";return`<a class="text-link" href="${b({view:o.kind})}">← ${ue[o.kind]}</a>
-            <article class="card card-pad stack"><div class="market-card-head"><h2>${c(o.title)}</h2>${K(o.state)}</div>
-            <div class="market-meta"><strong class="market-price">${R(o.price)}</strong><span>${c(s?`До ${N(o.due_at)} МСК`:`${o.duration_days} дн.`)}</span><span>${c(j[o.category]||o.category)}</span></div>
-            ${xe(o)}${F(o.description)}${o.file_count?`<h3>Вложения <span class="muted">${o.file_count}</span></h3>`:""}
-            ${ge(o.files,{samples:!s,manage:r&&!i})}${o.file_count&&!o.files.length?'<p class="muted">Исходные файлы открываются после выбора исполнителя.</p>':""}
-            ${i?'<p class="muted">Условия и вложения закреплены на время активных откликов.</p>':""}
-            <div class="market-controls">${k}${h}</div></article>
-            ${t&&s?`<section class="card card-pad stack"><h2>Отклики</h2>${e.items.length?e.items.map($=>`<div class="market-event">
-                <div class="market-card-head">${W($.applicant)}${K($.state)}</div><p>${R($.price)} · до ${c(N($.due_at))} МСК</p>${F($.comment)}
-                ${$.state==="active"&&["open","closed"].includes(o.state)?f("market-choose","Выбрать исполнителя",$.id,"primary"):""}</div>`).join(""):'<p class="muted">Откликов пока нет.</p>'}
-                ${de(e,n)}</section>`:""}`}function de(e,t){const r=Number(t.get("page")||1);if(r===1&&!e.nextPage)return"";const s=i=>E(b({...Object.fromEntries(t),page:i}));return`<nav class="market-controls" aria-label="Страницы">${r>1?`<a class="btn" href="${s(r-1)}">Назад</a>`:""}${e.nextPage?`<a class="btn" href="${s(e.nextPage)}">Дальше</a>`:""}</nav>`}function be(e){const t=b({view:e.kind,listing:e.id}),r=e.kind==="task";return`<article class="card card-pad market-card"><div class="market-card-head"><span class="muted">${c(j[e.category]||e.category)}</span>${K(e.state)}</div>
-            <h2><a href="${t}">${c(e.title)}</a></h2>${F(e.description)}
-            <div class="market-meta"><strong class="market-price">${R(e.price)}</strong><span>${c(r?`До ${N(e.due_at)} МСК`:`${e.duration_days} дн.`)}</span></div>
-            ${xe(e)}<footer class="market-card-foot"><span class="muted">Вложений ${e.file_count}${r?` · Откликов ${e.response_count}`:""}</span>
-            <a class="btn" href="${t}">${e.owner_user_id===C||e.state!=="open"?"Открыть":r?"Откликнуться":"Заказать"}</a></footer></article>`}const Pe=e=>`<nav class="tabs market-tabs" aria-label="СтудМаркет">${Object.entries(ue).map(([t,r])=>Oe({view:t},r,t===e)).join("")}</nav>`,z=(e,t=y)=>`<div class="market-page stack">${Ae("СтудМаркет","",f("market-create","Создать","","primary"))}${Pe(t)}${e}</div>`;if(!navigator.onLine)return z(`<div class="card">${ee("СтудМаркет требует подключения","Подключитесь к интернету и откройте раздел снова.","wifi")}</div>`);try{if(p)return d=await q(`/market/orders/${encodeURIComponent(p)}`),z(Ie());if(l){o=await q(`/market/listings/${encodeURIComponent(l)}`),j=o.categories||{};let i={items:[]};return o.owner_user_id===C&&o.kind==="task"&&(i=await q(`/market/listings/${o.id}/responses?page=${encodeURIComponent(n.get("page")||1)}`),ye=new Map(i.items.map(m=>[m.id,m]))),z(je(i),o.kind)}if(y==="orders"){const i=n.get("page")||1,m=n.get("status")||"",g=new URLSearchParams({page:i,role:U,status:m}),k=await q(U==="listings"?`/market/listings?mine=1&page=${encodeURIComponent(i)}`:U==="responses"?`/market/responses?page=${encodeURIComponent(i)}`:`/market/orders?${g}`);j=k.categories||{};const h=`<nav class="tabs market-tabs" aria-label="Мои заказы">${Object.entries(_e).map(([u,P])=>Oe({view:y,role:u},P,U===u)).join("")}</nav>`;_("market-orders-filter",u=>a.navigate(b({view:y,role:U,status:u.get("status")})));const $=["customer","performer"].includes(U)?S("market-orders-filter",`<label>Статус<select name="status">${T("","Все статусы",m)}${Ce.map(u=>T(u,we[u],m)).join("")}</select></label>`,"Показать"):"",D=k.items.map(u=>{if(U==="listings")return be(u);const P=U==="responses",I=b(P?{view:"task",listing:u.listing_id}:{order:u.id}),L=P&&["deleted","moderated"].includes(u.listing_state),M=P?u.comment:Ze(u,C);return`<article class="card card-pad stack"><div class="market-card-head">
-                    <h2>${L?c(u.title):`<a href="${I}">${c(u.title)}</a>`}</h2>${K(u.status||u.state)}</div>
-                    <div class="market-meta"><strong>${R(u.price)}</strong><span>До ${c(N(u.due_at))} МСК</span></div>${M?F(M):""}
-                    ${P&&u.state==="active"?f("market-withdraw","Отозвать отклик",u.id,"text"):""}</article>`}).join("");return z(`${h}${$}${D?`<div class="market-grid">${D}</div>`:`<div class="card">${ee("Пока ничего нет","","library")}</div>`}${de(k,n)}`)}const e=Object.fromEntries(["q","category","min","max","before","sort","page"].map(i=>[i,n.get(i)||""])),t=new URLSearchParams({...Object.fromEntries(Object.entries(e).filter(([,i])=>i)),kind:y});e.before&&t.set("before",te(`${e.before}T23:59:59+03:00`));const r=await q(`/market/listings?${t}`);j=r.categories,_("market-filter",i=>a.navigate(b({view:y,...Object.fromEntries(i)})));const s=`<form data-form="market-filter" class="card card-pad market-filter">
-            <label>Поиск<input type="search" name="q" maxlength="120" value="${E(e.q)}" placeholder="Название или описание"></label>
-            <label>Категория<select name="category">${T("","Все категории",e.category)}${Object.entries(j).map(([i,m])=>T(i,m,e.category)).join("")}</select></label>
-            <label>Сортировка<select name="sort">${T("new","Сначала новые",e.sort||"new")}${T("price-asc","Сначала дешевле",e.sort)}${T("price-desc","Сначала дороже",e.sort)}</select></label>
-            <details ${e.min||e.max||e.before?"open":""}><summary>Цена и срок</summary><div class="market-fields">
-            ${re("min","От, ₽",e.min,"0")}${re("max","До, ₽",e.max,"0")}
-            <label>Готовность до<input type="date" name="before" value="${E(e.before)}"></label></div></details><div class="row"><button type="submit" class="btn primary">Найти</button>
-            ${Object.entries(e).some(([i,m])=>m&&i!=="page"&&m!=="new")?`<a class="btn text" href="${b({view:y})}">Сбросить</a>`:""}</div></form>`;return z(`${s}${r.items.length?`<div class="market-grid">${r.items.map(be).join("")}</div>`:`<div class="card">${ee("Объявления не найдены","","library")}</div>`}${de(r,n)}`)}catch(e){if(ne.signal.aborted)return"";if(!navigator.onLine||e.status===0)return z(`<div class="card">${ee("СтудМаркет требует подключения","Попробуйте снова, когда появится интернет.","wifi")}</div>`);throw e}}
+import { esc as e } from "./ui.js?v=113";
+import { icon } from "./icons.js?v=114";
+import { endpoint } from "./api.js?v=123";
+
+const labels={
+    task:"Задание",service:"Услуга",pending:"На модерации",open:"Опубликовано",closed:"Скрыто",assigned:"Исполнитель выбран",rejected:"Отклонено",
+    choosing:"Ожидает выбора исполнителя",awaiting_acceptance:"Ожидает принятия",negotiating:"Согласование условий",awaiting_payment:"Ожидает оплаты",paid:"Ожидает подтверждения исполнителем",in_progress:"В работе",
+    submitted:"На проверке",revision:"На доработке",disputed:"Открыт спор",completed:"Завершён",cancelled:"Отменён",refund:"Возврат средств",
+    active:"Отправлен",withdrawn:"Отозван",selected:"Выбрали вас",
+    owner:"Владелец",admin:"Администратор",moderator:"Модератор",student:"Студент",hidden:"Скрыто"
+};
+const actions={cancel:"Отменить заказ",accept:"Принять заказ",result:"Передать результат",complete:"Подтвердить выполнение",
+    revision:"На доработку",dispute:"Открыть спор",extend:"Предложить продление",agree:"Принять продление",reject:"Отклонить продление",
+    review:"Оставить отзыв",support:"Обратиться в поддержку",decline:"Отказаться от заказа"};
+const events={result:"Результат",revision:"Доработка",dispute:"Открыт спор",support:"Обращение в поддержку",resolve:"Решение администрации",admin:"Лично от администрации",
+    proposeTerms:"Условия оплаты",acceptTerms:"Условия оплаты",contact_share:"Реквизиты и контакты",sent:"Отметка о переводе",
+    received:"Получение перевода",proposeRefund:"Предложение возврата",acceptRefund:"Согласование возврата",
+    refundSent:"Отметка о возврате",refundReceived:"Получение возврата",startWork:"В работе",complete:"Работа завершена"};
+const sections={catalog:["grid","Каталог"],mine:["book","Мои объявления"],orders:["market","Мои заказы"],messages:["inbox","Сообщения"],
+    favorites:["heart","Избранное"],settings:["settings","Настройки"]};
+const url=(o={},path="/market")=>path+"?"+new URLSearchParams(Object.entries(o).filter(([,v])=>v!=null&&v!==""));
+const link=(href,text,cls="btn")=>`<a class="${cls}" href="${e(href)}">${text}</a>`;
+const btn=(name,label,id="",cls="",more="")=>`<button type="button" class="btn ${cls}" data-action="${name}" data-id="${e(id)}" ${more}>${label}</button>`;
+const submit=label=>`<button type="submit" class="btn primary">${label}</button>`;
+const box=(body,cls="")=>`<section class="card card-pad stack ${cls}">${body}</section>`;
+const empty=(title,note="",symbol="inbox")=>box(`${icon(symbol)}<h3>${title}</h3><p class="muted">${note}</p>`,"mk-empty");
+const line=(left,right)=>`<div class="mk-line"><span>${left}</span><strong>${right}</strong></div>`;
+const option=(v,text,selected)=>`<option value="${e(v)}" ${v===selected?"selected":""}>${e(text)}</option>`;
+const text=(name,label,v="",attrs="required")=>`<label>${label}<input name="${name}" value="${e(v)}" ${attrs}></label>`;
+const comment=(label="Комментарий",required=true,value="",name="comment")=>`<label>${label}<textarea rows="4" name="${name}" maxlength="${name==="description"?8000:4000}" ${required?"required":""}>${e(value)}</textarea></label>`;
+const filesInput=`<label class="mk-upload">${icon("attachment")}<span>Прикрепить файлы</span><input type="file" aria-label="Прикрепить файлы" name="files[]" multiple accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.xlsx,.pptx,.dwg,.dxf,.step,.stp"></label><small class="mk-progress" role="status"></small>`;
+const money=n=>{const v=BigInt(n||0),a=v<0n?-v:v;return (v<0n?"−":"")+(a/100n).toLocaleString("ru-RU")+(a%100n?","+String(a%100n).padStart(2,"0"):"")+" ₽"};
+const decimal=n=>`${BigInt(n)/100n}.${String(BigInt(n)%100n).padStart(2,"0")}`;
+const stamp=s=>Date.parse(s?.replace(" ","T").slice(0,19)+"Z");
+const date=s=>s?new Date(stamp(s)).toLocaleString("ru-RU",{timeZone:"Europe/Moscow",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"—";
+const editDate=s=>s?new Date(stamp(s)+10800000).toISOString().slice(0,16):"";
+const countdown=s=>{let min=Math.ceil((stamp(s)-Date.now())/60000);return min<=0?"Срок истёк":`Осталось ${min>=1440?Math.floor(min/1440)+" д. ":""}${Math.floor(min/60)%24} ч. ${min%60} мин.`};
+const tag=s=>`<span class="mk-tag ${["completed","open"].includes(s)?"ok":""}">${e(labels[s]||s)}</span>`;
+const person=p=>p?link(url({profile:p.id}),`${p.avatar?`<img alt="" src="${endpoint("/market/avatars/"+p.id)}">`:`<i>${e(p.name?.[0])}</i>`}<span>${e(p.name)}${p.group?`<small>${e(p.group)}</small>`:""}</span>`,"mk-person"):"";
+const attachments=rows=>(rows||[]).map(f=>{
+    const path=endpoint("/market/files/"+f.id),img=f.mime_type.startsWith("image/");
+    return `<div class="mk-file">${img?`<a target="_blank" rel="noopener" href="${e(path)}?preview=1"><img alt="${e(f.original_name)}" loading="lazy" src="${e(path)}?preview=1"></a>`:""}
+    <a href="${e(path)}" download>${icon("download")}${e(f.original_name)}</a></div>`
+}).join("");
+const heart=(r,kind="listing")=>btn("mkHeart",icon("heart"),r.id,`mk-heart ${r.favorite?"saved":""}`,`data-kind="${kind}" aria-pressed="${!!r.favorite}" aria-label="${r.favorite?"Убрать из избранного":"В избранное"}"`);
+const totals=q=>`<div class="mk-total">${line("Стоимость заказа",money(q.price))}</div>`;
+const loader=()=>{
+    if(document.getElementById("market-styles"))return;
+    const l=document.createElement("link"); l.id="market-styles";l.rel="stylesheet";l.href="/assets/css/market.css?v=9";
+    return new Promise(resolve=>{l.onload=l.onerror=resolve;document.head.append(l)});
+};
+
+function transport(app,signal){
+    const jobs=new WeakMap();
+    async function retry(fn){
+        for(let i=0;;i++){
+            try{return await fn()} catch(err){
+                if(signal.aborted||i>=3||!(err.status===0||err.status>=500||err.code==="IDEMPOTENCY_IN_PROGRESS"))throw err;
+                await new Promise(r=>setTimeout(r,600*2**i));
+                signal.throwIfAborted();
+            }
+        }
+    }
+    return async (path,data={},method="POST",form)=>{
+        const body={...data},files=form?[...form.querySelectorAll('input[type="file"]')].flatMap(el=>[...el.files]):[];
+        const signature=JSON.stringify([path,method,body,files.map(f=>[f.name,f.size,f.lastModified])]);
+        let job=jobs.get(form);
+        if(job?.signature!==signature)job={signature,key:crypto.randomUUID(),uploads:[]};
+        if(form)jobs.set(form,job);
+        const progress=form?.querySelector(".mk-progress");
+        if(files.length){
+            const {hashArchive,filePart}=await import("./upload-parts.js?v=2");
+            if(files.length>12)throw Error("До 12 вложений за раз.");
+            for(const [i,file] of files.entries()){
+                if(file.size>52428800)throw Error("Размер одного файла не должен превышать 50 МиБ.");
+                if(progress)progress.textContent="Проверяем "+file.name;
+                const f=job.uploads[i]??={id:crypto.randomUUID()};
+                f.sha256??=await hashArchive(file);
+                let state=await retry(()=>app.api("/market/uploads",{method:"POST",body:{batch:job.key,id:f.id,name:file.name,size:file.size,sha256:f.sha256}}));
+                let offset=state.receivedBytes,step=state.chunkBytes;
+                if(!Number.isSafeInteger(offset)||offset<0||offset>file.size||!Number.isSafeInteger(step)||step<1)throw Error("Проверьте размер загрузки.");
+                while(offset<file.size){
+                    const end=Math.min(file.size,offset+step),part=await filePart(file,offset,end);
+                    const result=await retry(()=>app.api(`/market/uploads/${job.key}/${f.id}`,{...part,method:"PUT",timeout:180000}));
+                    if(!Number.isSafeInteger(result.receivedBytes)||result.receivedBytes<end||result.receivedBytes>file.size)throw Error("Не удалось подтвердить часть файла.");
+                    offset=result.receivedBytes;
+                    if(progress)progress.textContent=`${i+1}/${files.length} · ${Math.round(100*offset/file.size)}%`;
+                }
+            }
+            Object.assign(body,{uploadBatch:job.key,uploadCount:files.length});
+        }
+        const result=await retry(()=>app.api(path,{method,body,idempotencyKey:job.key,timeout:90000}));
+        if(form)jobs.delete(form);
+        return result;
+    }
+}
+
+const onboardingShown=new Set();
+
+export async function renderPage(app){
+    const ctl=new AbortController(),signal=ctl.signal;
+    app.cleanup=()=>ctl.abort();
+    const params=Object.fromEntries(new URLSearchParams(location.search));
+    const {order,listing,profile,chat,operation}=params;
+    if([order,listing,profile,chat,operation].some(id=>id&&!/^[a-f0-9-]{36}$/i.test(id)))throw Error("Неверная ссылка СтудМаркета.");
+    const admin=location.pathname==="/market/admin",uid=app.state.user.id;
+    const view=admin?"admin":operation||params.view==="finance"?"settings":chat?"messages":order?"orders":Object.hasOwn(sections,params.view)?params.view:"catalog";
+    const get=p=>app.api("/market"+p,{signal}),send=transport(app,signal);
+    const [,home]=await Promise.all([loader(),get("/home")]);
+    const A=app.actions, nav=app.navigate;
+    const done=(message,target)=>{app.closeModal();if(message)app.toast(message);return target?nav(target):app.refresh()};
+    function form(name,fn){
+        A["form:"+name]=(fd,el)=>{const b=Object.fromEntries(fd);delete b["files[]"];return fn(b,el)};
+    }
+    A.mkReauthenticate=()=>{
+        app.state.marketReturn={user:uid,url:location.pathname+location.search};
+        if(!home.profileReady)onboardingShown.delete(uid);
+        return A.reconnectBars();
+    };
+    function requestReauthentication(error){
+        if(error.code!=="REAUTH_REQUIRED")throw error;
+        app.modal("Подтвердите вход",`<div class="stack"><p>Повторите вход через БАРС для доступа к контактам и банковским данным.</p>${btn("mkReauthenticate","Войти в БАРС","","primary")}</div>`);
+        wipeMarketModal();
+    }
+    function modal(title,body,save,fn){
+        app.modal(title,`<form class="stack mk-modal" data-form="mkDialog">${body}${submit(save)}</form>`);
+        form("mkDialog",async (data,el)=>{try{return await fn(data,el)}catch(error){requestReauthentication(error)}});
+    }
+    const pager=(r,param="page")=>{
+        const n=Number(params[param]||1),page=i=>url({...params,[param]:i},location.pathname);
+        return n>1||r.nextPage?`<nav class="mk-row">${n>1?link(page(n-1),"← Назад"):""}${r.nextPage?link(page(r.nextPage),"Далее →"):""}</nav>`:"";
+    };
+    const categoryOptions=(value,first)=>option("",first,value)+home.categories.map(c=>option(c.id,c.name,value)).join("");
+    const header=`<header class="mk-head"><div><h1>СтудМаркет</h1><small>${icon("shield")}Прямые расчёты между участниками</small></div>
+        <div class="mk-row">${home.role!=="student"?link(admin?"/market":"/market/admin",icon("shield")+(admin?"Мой маркет":"Управление")):""}
+        ${!admin&&!home.blocked?btn("mkCreate",icon("plus")+"Объявление","","primary"):""}</div></header>
+        <nav class="mk-nav" aria-label="СтудМаркет">${Object.entries(sections).map(([k,[i,t]])=>link(k==="catalog"?"/market":url({view:k}),icon(i)+t+(k==="messages"&&home.unread?`<b>${home.unread}</b>`:""),view===k?"active":"")).join("")}</nav>
+        ${home.blocked?box("Новые сделки приостановлены. Вы можете завершать текущие заказы и обращаться за возвратом."):""}`;
+    A.mkHeart=async b=>{
+        const save=b.getAttribute("aria-pressed")!=="true";
+        await send("/market/favorites/"+b.dataset.id,{kind:b.dataset.kind,save},"PUT",b);
+        b.classList.toggle("saved",save);b.setAttribute("aria-pressed",String(save));b.setAttribute("aria-label",save?"Убрать из избранного":"В избранное");
+        if(view==="favorites"&&!save)return app.refresh();
+    };
+    A.mkReport=b=>modal("Пожаловаться",comment("Причина",true,"","reason"),"Отправить",async d=>{
+        const id=b.dataset.id;
+        if(b.dataset.kind==="review")await send("/market/reviews/"+id+"/report",d);
+        else await send("/market/reports/"+id,{kind:b.dataset.kind||"listing",...d});
+        app.closeModal();app.toast("Жалоба отправлена");
+    });
+    function editor(kind,l={}){
+        const task=kind==="task";
+        modal(l.id?"Изменение объявления":task?"Новое задание":"Новая услуга",`
+            ${text("title","Название",l.title,'maxlength="180" required')}
+            <div class="mk-pair"><label>Категория<select name="category" required>${categoryOptions(l.category_id,"Выберите категорию")}${option("other","Предложить новую")}</select></label>
+            ${text("subject","Предмет",l.subject,'maxlength="120" required')}</div>
+            <label hidden id="mk-category">Новая категория<input name="proposal" maxlength="80"></label>
+            ${comment("Описание",true,l.description,"description")}
+            <div class="mk-pair">${text("price","Стоимость, ₽",l.price?decimal(l.price):"",'inputmode="decimal" placeholder="1 – 100 000" required')}
+            ${task?text("dueAt","Срок по Москве",editDate(l.due_at),'type="datetime-local" required'):text("durationDays","Срок, дней",l.duration_days||1,'type="number" min="1" max="365" required')}</div>
+            <small id="mk-fee"></small>
+            ${task?`<label>Исполнитель<select name="assignment">${option("manual","Выберу из откликов",l.assignment)}${option("first","Первый, кто примет задание",l.assignment)}</select></label>`:""}
+            ${l.files?.length?'<label><input type="checkbox" name="removeFiles" value="1"> Убрать все прежние файлы</label>':""}
+            ${filesInput}<small>Фото увидят студенты в каталоге. Документы доступны исполнителю после принятия заказа. До 12 файлов по 50 МиБ.</small>
+            <small>Изменения проходят проверку. При правке задания прежние отклики закрываются.</small>`,"На модерацию",async (b,el)=>{
+                if(b.category==="other")b.category="";
+                if(b.dueAt)b.dueAt+=":00+03:00";
+                const r=await send("/market/listings"+(l.id?"/"+l.id:""),{...b,kind,revision:l.revision},l.id?"PATCH":"POST",el);
+                return done("Объявление на модерации",url({listing:r.id,view:"mine"}));
+            });
+        const select=document.querySelector('.mk-modal select[name="category"]'),price=document.querySelector('.mk-modal [name="price"]');
+        select.onchange=()=>{const label=document.getElementById("mk-category");label.hidden=select.value!=="other";label.querySelector("input").required=!label.hidden};
+        price.oninput=()=>{
+            const m=price.value.match(/^(\d{1,6})(?:[.,](\d\d?))?$/),p=m?BigInt(m[1]+(m[2]||"").padEnd(2,"0")):0n;
+            const f=(p*BigInt(home.fee)+5000n)/10000n;
+            document.getElementById("mk-fee").textContent=p>=100n&&p<=10000000n?`Заказчик заплатит ${money(p+(f+1n)/2n)} · исполнитель получит ${money(p-f/2n)} до расходов оператора`:"";
+        };
+        price.oninput();
+    }
+    A.mkCreate=()=>!home.profileReady?editProfile(true).catch(requestReauthentication):app.modal("Что хотите разместить?",`<div class="stack">${btn("mkType",icon("search")+"Задание · ищу исполнителя","task")}${btn("mkType",icon("book")+"Услугу · предлагаю помощь","service")}</div>`);
+    A.mkType=b=>editor(b.dataset.id);
+    const card=l=>`<article class="card mk-tile ${l.kind}">${heart(l)}
+        <a class="mk-card-link" href="${e(url({listing:l.id,view}))}">
+        ${l.cover?`<img class="mk-cover" loading="lazy" alt="" src="${endpoint("/market/files/"+l.cover)}?preview=1">`:""}
+        <div class="mk-kicker">${icon(l.kind==="task"?"flag":"book")}${labels[l.kind]}<span>${e(l.category)}</span></div>
+        <h3>${e(l.title)}</h3><small>${e(l.subject)}</small>
+        <div class="mk-meta"><strong>${money(l.price)}</strong><small>${icon("clock")}${l.due_at?date(l.due_at):l.duration_days+" дн."}</small></div></a>
+        <footer>${l.owner_user_id===uid?tag(l.state)+(l.kind==="task"?`<small>Откликов · ${l.responses}</small>`:""):link(url({profile:l.owner_user_id}),e(l.owner_name),"mk-owner")+(l.rating?`<small>★ ${l.rating}</small>`:"")}</footer></article>`;
+    const cards=(r,key)=>r.items.length?`<div class="mk-grid">${r.items.map(card).join("")}</div>${pager(r,key)}`:empty("Объявлений нет","Попробуйте другие условия поиска или создайте объявление.","search");
+    async function catalog(){
+        const mine=view==="mine",fav=view==="favorites";
+        const toggle=mine?["listings","Объявления","Отклики"]:["listings","Объявления","Исполнители"];
+        const alt=params.tab==="other";
+        const tabs=mine||fav?`<div class="mk-row">${link(url({view}),toggle[1],alt?"btn":"btn primary")}${link(url({view,tab:"other"}),toggle[2],alt?"btn primary":"btn")}</div>`:"";
+        if(alt&&(mine||fav)){
+            const r=await get(`/${mine?"responses":"favorites"}?page=${params.page||1}`);
+            A.mkWithdraw=async b=>{await send("/market/responses/"+b.dataset.id,{},"DELETE");return done("Отклик отозван")};
+            return tabs+(r.items.map(x=>box(mine?line(e(x.title),tag(x.state))+e(x.comment)+(x.state==="active"?btn("mkWithdraw","Отозвать",x.id):""):line(person(x),heart({...x,favorite:true},"person")))).join("")||empty("Пока пусто"))+pager(r);
+        }
+        form("mkSearch",b=>nav(url({view,...b})));
+        const wide=matchMedia("(min-width:621px)");
+        wide.addEventListener("change",()=>{
+            const filters=document.querySelector(".mk-catalog-filters");
+            if(filters&&wide.matches)filters.open=true;
+        },{signal});
+        const q={...params,mine:mine?"1":"",favorites:fav?"1":""};
+        const r=await get(url(q,"/listings"));
+        const filters=`<form class="mk-filter card" data-form="mkSearch">
+            <div class="mk-row mk-search"><label>${icon("search")}<input name="q" aria-label="Поиск" placeholder="Что ищете?" maxlength="120" value="${e(q.q)}"></label>
+            ${submit("Найти")}</div>
+            <details class="mk-catalog-filters" ${matchMedia("(min-width:621px)").matches||Object.keys(params).some(k=>["kind","category","subject","sort","min","max"].includes(k))?"open":""}><summary>Фильтры и сортировка</summary><div class="mk-fields"><select aria-label="Тип" name="kind">${option("","Все объявления",q.kind)}${option("task","Задания",q.kind)}${option("service","Услуги",q.kind)}</select>
+            <select aria-label="Категория" name="category">${categoryOptions(q.category,"Все категории")}</select>
+            <input name="subject" placeholder="Предмет" aria-label="Предмет" value="${e(q.subject)}">
+            <select aria-label="Сортировка" name="sort">${[["new","Сначала новые"],["price-asc","Дешевле"],["price-desc","Дороже"],["due","По сроку"]].map(([v,t])=>option(v,t,q.sort)).join("")}</select>
+            <input name="min" inputmode="decimal" aria-label="Минимальная цена" placeholder="От, ₽" value="${e(q.min)}">
+            <input name="max" inputmode="decimal" aria-label="Максимальная цена" placeholder="До, ₽" value="${e(q.max)}"></div></details>
+            ${Object.keys(params).some(k=>k!=="view")?link(url({view}),"Сбросить фильтры","text-link"):""}</form>`;
+        return tabs+(mine||fav?"":filters)+cards(r);
+    }
+
+    async function listingPage(){
+        const l=await get("/listings/"+listing),own=l.owner_user_id===uid,task=l.kind==="task",q=l.quote;
+        const quote={revision:l.revision,quote:q.hash};
+        A.mkEdit=()=>editor(l.kind,l);
+        A.mkPublish=b=>{
+            const action=b.dataset.id,del=action==="delete";
+            modal(b.textContent,"<p>Активные отклики будут закрыты. Условия оформленных заказов сохранятся.</p>","Подтвердить",async()=>{
+                await send("/market/listings/"+l.id+(del?"":"/publication"),{action},del?"DELETE":"POST");
+                return done("Объявление обновлено",url({view:"mine"}));
+            });
+        };
+        A.mkChoose=b=>modal("Выбрать исполнителя",person(l.offers.items.map(r=>({id:r.applicant_user_id,name:r.name,key:r.id})).find(r=>r.key===b.dataset.id))+totals(q),"Выбрать",async(d,el)=>{
+            const r=await send("/market/responses/"+b.dataset.id+"/accept",{},"POST",el);
+            return done("Исполнитель выбран",url({order:r.id}));
+        });
+        const call=task?(l.assignment==="first"?"Принять задание":"Откликнуться"):"Заказать";
+        A.mkBuy=()=>modal(l.title,totals(q)+(task&&l.assignment==="manual"?comment("Комментарий к отклику",false):"")+
+            (task?"<small>Дождитесь оплаты и подтвердите начало работы в заказе.</small>":"<small>Чат откроется, когда исполнитель примет заказ.</small>"),
+            call,async(b,el)=>{
+                const r=await send("/market/listings/"+l.id+(task?"/responses":"/order"),{...b,...quote},"POST",el);
+                return done(r.id?"Заказ оформляется":"Отклик отправлен",url(r.id?{order:r.id}:{view:"mine",tab:"other"}));
+            });
+        const tools=own?!["assigned","deleted"].includes(l.state)?btn("mkEdit","Изменить")+btn("mkPublish",l.state==="open"?"Скрыть":"На модерацию",l.state==="open"?"close":"publish")+btn("mkPublish","Удалить","delete","mk-danger"):"":
+            l.state==="open"?btn("mkBuy",call,"","primary")+btn("mkReport","Пожаловаться",listing):"";
+        return `<div class="mk-row">${link(url({view}),icon("left")+sections[view][1])}${home.role!=="student"?link("/market/admin","К модерации"):""}</div>
+        <div class="mk-split">${box(`${line(tag(l.kind),own?tag(l.state):heart(l))}
+            <h2>${e(l.title)}</h2><small>${e(l.category)} · ${e(l.subject)}</small>${person(l.owner)}
+            <p class="mk-body">${e(l.description)}</p><div class="mk-row">${attachments(l.files)}</div>${own&&l.reason?`<p>Модерация · ${e(l.reason)}</p>`:""}`)}
+            ${box(`<h2>${money(l.price)}</h2>${line("Срок",task?date(l.due_at)+" МСК":l.duration_days+" дн.")}
+            ${task?line("Назначение",l.assignment==="first"?"Первый исполнитель":"Из откликов"):""}${totals(q)}
+            <div class="mk-row">${tools}</div>`)}</div>
+            ${l.offers?.items.length?`<h2>Отклики</h2>${l.offers.items.map(r=>box(line(person({id:r.applicant_user_id,name:r.name}),btn("mkChoose","Выбрать",r.id,"primary"))+e(r.comment))).join("")}${pager(l.offers)}`:""}`;
+    }
+
+    async function profilePage(){
+        const p=await get(url({page:params.page,services:params.services},"/profiles/"+profile));
+        return box(line(person(p),profile===uid?link(url({view:"settings"}),"Настройки"):heart(p,"person")+btn("mkReport","Пожаловаться",p.id,"text",'data-kind="person"'))+
+            `<div class="mk-row">${tag("★ "+(p.rating||"Нет оценок"))}${tag("Завершено работ · "+p.completed)}${tag("Отзывы · "+p.review_count)}</div><small>${p.registered_at?"В СтудМаркете с "+date(p.registered_at):""}${p.activity_at?" · Последняя активность "+date(p.activity_at):""}</small>`)+
+            "<h2>Активные объявления</h2>"+(p.services.items.length?cards(p.services,"services"):empty("Пока нет объявлений"))+"<h2>Отзывы</h2>"+
+            (p.reviews.items.map(r=>box(line("★".repeat(r.rating)+" · "+e(r.name),date(r.created_at))+
+            `<p class="mk-body">${e(r.comment)}</p>${btn("mkReport","Пожаловаться",r.id,"text",'data-kind="review"')}`)).join("")||empty("Пока нет отзывов"))+pager(p.reviews);
+    }
+
+    async function orders(){
+        const chats=view==="messages";
+        const r=await get(url({chats:chats?"1":"",role:params.role,page:params.page,status:params.status},"/orders"));
+        const roles=[["","Все"],["customer","Я заказчик"],["performer","Я исполнитель"]];
+        const tabs=`<div class="mk-row">${roles.map(([role,t])=>link(url({view,role}),t,"btn "+((params.role||"")===role?"primary":""))).join("")}</div>`;
+        return tabs+(r.items.map(o=>{
+            const peer=uid===o.customer_user_id?o.seller:o.buyer;
+            const href=o.status==="choosing"?url({listing:o.listing_id,view:"mine"}):url(chats?{chat:o.id}:{order:o.id});
+            return link(href,`<div class="stack"><strong>${e(chats?peer:o.title)}</strong>
+                <small>${e(chats?o.title:peer||"Нет исполнителя")} · № ${e(o.id.slice(0,8))}</small>
+                ${chats?`<span>${e(o.last_message||"Вложение")}</span>`:tag(o.status)}</div>
+                <div class="stack">${chats?`<small>${date(o.last_at)}</small>${o.unread?tag(String(o.unread)):""}`:`<strong>${money(o.price)}</strong><small>${date(o.due_at)}</small>`}</div>`,"card card-pad mk-order-row");
+        }).join("")||empty(chats?"Пока нет сообщений":"Пока нет заказов",chats?"Здесь появятся чаты заказов.":"Найдите задание или услугу в каталоге."))+pager(r);
+    }
+
+    function chatPanel(o,staff,refreshOrder){
+        const path="/orders/"+o.id,peer=o.customer_user_id===uid?o.seller:o.buyer;
+        let cursor=0,first=0,wait=1600,timer,busy=false,typed=0,ack=0,ackInFlight=0,reply=null,refresh=false,archive=false;
+        let version=o.version;
+        const byId=id=>document.getElementById("mk-"+id);
+        const seen=(typing=false)=>{
+            if(staff||archive||document.hidden||signal.aborted||(!typing&&Math.max(ack,ackInFlight)>=cursor))return;
+            const n=cursor;
+            ackInFlight=Math.max(ackInFlight,n);
+            app.api("/market"+path+"/presence",{method:"POST",body:{typing,seen:n},timeout:8000})
+                .then(()=>ack=Math.max(n,ack)).catch(()=>{}).finally(()=>{if(ackInFlight===n)ackInFlight=0});
+
+        };
+        const message=m=>{
+            const mine=m.actor_user_id===uid,system=!["message","admin"].includes(m.event);
+            const body=m.comment.split(/(https?:\/\/[^\s<>"']+)/ig).map(s=>/^https?:\/\//i.test(s)?`<a href="${e(s)}" rel="noopener noreferrer nofollow" target="_blank">${e(s)}</a>`:e(s)).join("");
+            return `<article class="mk-msg ${system?"system":mine?"mine":""}" id="mk-msg-${m.id}" data-seq="${m.seq}">
+                <small>${e(events[m.event]||m.name||"СтудМаркет")}${staff&&m.recipient?" · "+(m.recipient===o.customer_user_id?"заказчику":"исполнителю"):""}</small>
+                ${m.reply!=null?`<blockquote>${e(m.reply||"Вложение")}</blockquote>`:""}
+                <p class="mk-body">${body}</p>${attachments(m.files)}
+                <footer>${date(m.created_at)}${mine&&!system?`<span data-seen="${m.seq}">✓</span>`:""}
+                ${!staff&&!m.recipient&&(!system||m.event==="result")?btn("mkReply","Ответить",m.id,"text"):""}${m.comment&&(!system||m.event==="result")?btn("mkCopy","Копировать",m.id,"text"):""}</footer>
+            </article>`;
+        };
+        async function poll(older=false){
+            clearTimeout(timer);
+            if(document.hidden||signal.aborted||busy||(!older&&archive))return;
+            const thread=byId("thread");
+            if(!thread){timer=setTimeout(()=>poll(),120);return}
+            busy=true;
+            try{
+                const query=older?"?before="+first:cursor?"?after="+cursor:"";
+                const r=await app.api("/market"+path+"/messages"+query,{timeout:8000});
+                if(signal.aborted||document.hidden)return;
+                const h=thread.scrollHeight,stick=!cursor||h-thread.clientHeight-thread.scrollTop<80;
+                const html=r.items.filter(m=>!byId("msg-"+m.id)).map(message).join("");
+                if(older||!first){
+                    first=r.items[0]?.seq||first;byId("earlier").hidden=!r.more;
+                }
+                thread.insertAdjacentHTML(older?"afterbegin":"beforeend",html);
+                if(older){
+                    archive=true;
+                    byId("latest").hidden=false;
+                    while(thread.childElementCount>160)thread.lastElementChild.remove();
+                }else {
+                    while(thread.childElementCount>160){
+                        const item=thread.firstElementChild;
+                        const cut=item.getBoundingClientRect().height;
+                        item.remove();
+                        if(!stick)thread.scrollTop=Math.max(0,thread.scrollTop-cut);
+                    }
+                    first=Number(thread.firstElementChild?.dataset.seq)||first;
+                    if(thread.childElementCount===160)byId("earlier").hidden=false;
+                }
+                if(older)thread.scrollTop+=thread.scrollHeight-h;
+                else if(r.items.length){
+                    cursor=r.items.at(-1).seq;
+                    if(stick)thread.scrollTop=thread.scrollHeight;
+                }
+                if(r.peer){
+                    byId("presence").textContent=r.peer.typing?"Печатает…":r.peer.seen_at?"В СтудМаркете · "+date(r.peer.seen_at):"";
+                    thread.querySelectorAll("[data-seen]").forEach(s=>{if(+s.dataset.seen<=r.peer.seen_seq){s.textContent="✓✓";delete s.dataset.seen}});
+                }
+                if(stick&&(!r.more||older))seen();
+                if(version!==r.version){
+                    await refreshOrder();
+                    version=r.version;
+                }
+                wait=r.more&&!older?120:r.items.length||r.peer?.typing?1600:Math.min(10000,Math.round(wait*1.4));
+            }catch(err){
+                if(!signal.aborted)byId("presence").textContent="Восстанавливаем связь…";
+                wait=Math.min(15000,wait*2);
+            }finally{
+                busy=false;
+                if(!signal.aborted&&!document.hidden&&!archive)timer=setTimeout(()=>poll(),refresh?50:wait);
+                refresh=false;
+            }
+        }
+        document.addEventListener("visibilitychange",()=>{clearTimeout(timer);if(!document.hidden)poll()},{signal});
+        window.addEventListener("online",()=>poll(),{signal});
+        signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
+        timer=setTimeout(()=>poll(),100);
+        document.addEventListener("scroll",ev=>{
+            const t=ev.target;
+            if(t.id==="mk-thread"&&t.scrollHeight-t.scrollTop-t.clientHeight<40)seen();
+        },{capture:true,signal});
+        A.mkEarlier=()=>poll(true);
+        A.mkLatest=()=>{
+            if(busy)return;
+            archive=false;cursor=0;first=0;
+            byId("thread").replaceChildren();
+            byId("latest").hidden=true;
+            return poll();
+        };
+        A.mkCopy=async b=>{await navigator.clipboard.writeText(byId("msg-"+b.dataset.id).querySelector("p").textContent);app.toast("Скопировано")};
+        A.mkReply=b=>{
+            reply=b.dataset.id||null;
+            byId("reply").hidden=!reply;
+            byId("quote").textContent=reply?byId("msg-"+reply).querySelector("p").textContent.slice(0,100)||"Вложение":"";
+            byId("message").focus();
+        };
+        app.onInput=ev=>{if(ev.target.id==="mk-message"&&Date.now()-typed>3000){typed=Date.now();seen(true)}};
+        form("mkMessage",async(d,el)=>{
+            await send("/market"+path+"/messages",{...d,reply},"POST",el);
+            if(signal.aborted)return;
+            el.reset();reply=null;byId("reply").hidden=true;el.querySelector(".mk-progress").textContent="";
+            el.querySelector(".mk-upload span").textContent="Прикрепить файлы";
+            byId("thread").scrollTop=byId("thread").scrollHeight;
+            if(busy)refresh=true;else if(archive)await A.mkLatest();else await poll();
+            byId("message")?.focus();
+        });
+        return box(`<div class="mk-line"><strong>${staff?"Переписка":e(peer?.name)}</strong><small id="mk-presence"></small></div>
+            <div class="mk-row"><div id="mk-earlier" hidden>${btn("mkEarlier","Показать предыдущие")}</div>
+            <div id="mk-latest" hidden>${btn("mkLatest","К новым сообщениям")}</div></div>
+            <div class="mk-thread" id="mk-thread" role="log" aria-label="Переписка"></div>
+            ${staff?"":`<form class="stack" data-form="mkMessage">
+            <div id="mk-reply" hidden><span id="mk-quote"></span>${btn("mkReply","Отмена","","text")}</div>
+            <textarea rows="2" name="comment" id="mk-message" maxlength="6000" aria-label="Сообщение" placeholder="Напишите сообщение…"></textarea>
+            <div class="mk-row">${filesInput}${submit(icon("send")+"Отправить")}</div></form>`}`,"mk-chat");
+    }
+
+    async function orderPage(){
+        let o=await get("/orders/"+(order||chat));
+        const staff=![o.customer_user_id,o.performer_user_id].includes(uid),base="/market/orders/"+o.id;
+        const refreshDetail=async()=>{
+            const updated=await get(base.slice("/market".length));
+            if (signal.aborted)return;
+            if(updated.chat&&!o.chat)return app.refresh();
+            const node=document.getElementById("mk-order-detail");
+            if(node&&(updated.version!==o.version)){
+                const open=node.querySelector("details")?.open;
+                o=updated;
+                node.innerHTML=renderDetail();
+                if(open&&node.querySelector("details"))node.querySelector("details").open=true;
+            }
+        };
+        A.mkOrder=b=>{
+            const a=b.dataset.id;
+            let content=({
+                complete:"<p>Подтверждение завершает проверку работы. Отметки о расчётах остаются отдельно.</p>",
+                accept:"<p>Подтвердите условия и срок заказа.</p>",cancel:"<p>Заказ будет отменён. Доступ к переданным реквизитам закроется.</p>",
+                decline:comment("Причина отказа"),
+                extend:text("dueAt","Предложить срок по Москве",editDate(o.due_at),'type="datetime-local" required'),
+                agree:"<p>"+date(o.extension_at)+" МСК</p>",reject:"<p>Сохранится прежний срок.</p>",
+                review:`<label>Оценка<select name="rating">${[5,4,3,2,1].map(v=>option(v,"★".repeat(v))).join("")}</select></label>`+comment(),
+                result:comment("Что сделано")+filesInput,revision:comment("Что нужно доработать"),
+                dispute:comment("Причина спора")+filesInput,support:comment("Опишите проблему")+filesInput
+            })[a];
+            modal(actions[a],content,actions[a],async(d,el)=>{
+                if(d.dueAt)d.dueAt+=":00+03:00";
+                await send(base+"/action",{...d,action:a,version:o.version},"POST",el);
+                return done("Заказ обновлён",url({order:o.id}));
+            });
+        };
+        {
+            const timer=setInterval(()=>{const n=document.getElementById("mk-time");if(n)n.textContent=countdown(o.review_at||o.due_at)},30000);
+            signal.addEventListener("abort",()=>clearInterval(timer));
+        }
+
+        if(!o.chat && o.status==="awaiting_acceptance"){
+            const timer=setInterval(()=>{if(!document.hidden)refreshDetail().catch(()=>{});},12000);
+            signal.addEventListener("abort",()=>clearInterval(timer));
+        }
+        function renderDetail(){
+            const active=!["completed","cancelled","refund"].includes(o.status);
+            const due=o.review_at||o.due_at;
+            return box(`<small>Заказ № ${o.id.slice(0,8)}</small><h2>${e(o.title)}</h2>
+            <div class="mk-row">${tag(o.status)}${o.mode==="direct"?"":tag("Прежний заказ")}</div>
+            ${line(o.review_at?"Проверка до":"Выполнить до",date(due)+" МСК")}
+            ${active?`<small id="mk-time">${countdown(due)}</small>`:""}
+            ${o.extension_at?line("Предложен срок",date(o.extension_at)):""}
+            ${o.warranty_until?line("Обращения в поддержку до",date(o.warranty_until)):""}
+            ${line("Заказчик",person(o.buyer))}${o.seller?line("Исполнитель",person(o.seller)):""}
+            <details><summary>Условия · ${money(o.price)}</summary><div class="stack"><small>${e(o.category)} · ${e(o.subject)}</small>
+            <p class="mk-body">${e(o.description)}</p>${attachments(o.files)}${totals(o)}</div></details>
+            ${o.status==="choosing"?link(url({listing:o.listing_id,view:"mine"}),"Открыть отклики"):""}
+            ${o.kind==="service"&&!active&&!staff&&o.customer_user_id===uid?link(url({listing:o.listing_id}),"Заказать снова"):""}
+            <div class="mk-row">${o.actions.map(a=>btn("mkOrder",actions[a],a,["result","complete","accept"].includes(a)?"primary":a==="dispute"?"mk-danger":"")).join("")}</div>
+            ${o.review_at?'<small>Если за 24 часа не запросить доработку и не открыть спор, заказ завершится автоматически.</small>':""}
+            ${o.status==="completed"?'<small>В поддержку можно обратиться в течение 48 часов. Отметки о расчётах ведутся отдельно.</small>':""}
+            ${settlementCard(o,staff,base,refreshDetail)}${staff?disputeTools(o):btn("mkReport","Пожаловаться на заказ",o.id,"text",'data-kind="order"')}`);
+        }
+        if(chat && matchMedia("(max-width:980px)").matches){
+            const show=()=>{if(!signal.aborted)document.querySelector(".mk-chat")?.scrollIntoView({block:"start"})};
+            const scroll=setTimeout(show,220);
+            signal.addEventListener("abort",()=>clearTimeout(scroll),{once:true});
+        }
+        return link(staff?"/market/admin?tab=disputes":url({view}),icon("left")+(staff?"Споры":sections[view][1]),"text-link")+
+            `<div class="mk-order"><div id="mk-order-detail">${renderDetail()}</div>${o.chat?chatPanel(o,staff,refreshDetail):""}</div>`;
+    }
+
+    async function settings(){
+        const s=await get("/settings");
+        A.mkAvatar=()=>modal("Фото профиля",'<input name="photo" type="file" accept="image/png,image/jpeg,image/webp" required>',"Сохранить",async({photo})=>{
+            if(!["image/jpeg","image/png","image/webp"].includes(photo.type))throw Error("Выберите JPG, PNG или WebP.");
+            const img=new Image();
+            img.src=await new Promise((resolve,reject)=>{
+                const reader=new FileReader();
+                reader.onload=()=>resolve(reader.result);
+                reader.onerror=()=>reject(Error("Не удалось открыть изображение."));
+                reader.readAsDataURL(photo);
+            });
+            await img.decode();
+            if(img.naturalWidth*img.naturalHeight>32000000)throw Error("Слишком большое изображение.");
+            const c=document.createElement("canvas");c.width=c.height=448;
+            const size=Math.min(img.width,img.height);
+            c.getContext("2d").drawImage(img,(img.width-size)/2,(img.height-size)/2,size,size,0,0,448,448);
+            const fd=new FormData();fd.set("file",await new Promise(r=>c.toBlob(r,"image/jpeg",.86)),"avatar.jpg");
+            await app.api("/profile/avatar",{method:"POST",body:fd});return done("Фото обновлено");
+        });
+
+        A.mkEditContacts=()=>editProfile(!home.profileReady).catch(requestReauthentication);
+        A.mkClearContacts=()=>modal("Удалить данные","<p>Контакты удалятся, доступ к ним во всех заказах будет отозван. История заказов останется.</p>","Удалить",async(_,el)=>{
+            await send("/market/settings",{},"DELETE",el);return done("Данные удалены");
+        });
+        return `<div class="mk-split">${box(`<h2>Профиль</h2>${person(s.person)}${btn("mkAvatar","Изменить фото")}
+            ${link("/settings","Настроить уведомления","text-link")}`)}
+            ${box(`<h2>Контакты и приватность</h2><p>Телефон, Telegram и данные СБП доступны в конкретном заказе только с вашего согласия.</p>
+            <div class="mk-row">${btn("mkEditContacts",s.configured?"Изменить контакты":"Заполнить профиль","","primary")}
+            ${s.configured?btn("mkClearContacts","Удалить контактные данные","","text"):""}</div>
+            <small>StudPulse не проверяет номер по SMS. Номер карты можно передать отдельно в заказе.</small>
+            ${link("/legal/terms","Правила использования","text-link")}${link("/legal/privacy","Конфиденциальность","text-link")}`)}</div>`;
+    }
+
+
+    const check=(name,label,selected=false)=>`<label class="mk-check"><input type="checkbox" name="${name}" ${selected?"checked":""}> <span>${label}</span></label>`;
+    function wipeMarketModal(){
+        const dialog=document.querySelector("#modal");
+        dialog?.addEventListener("close",()=>{
+            dialog.querySelectorAll(".mk-secret").forEach(node=>node.replaceChildren());
+            delete A.mkCopyContact;
+        },{once:true});
+    }
+    async function editProfile(first=false){
+        const s=home.profileReady?await get("/settings?details=1"):await get("/settings"),p=s.contacts||{};
+        modal(first?"Настройте профиль СтудМаркета":"Контакты и приватность",`<div class="mk-secret stack">
+            ${person(s.person)}<p>ФИО и группа взяты из БАРС. Данные увидит только участник заказа, если вы сами поделитесь ими.</p>
+            ${text("phone","Контактный телефон",p.phone,'type="tel" maxlength="35" placeholder="+7 900 000-00-00" autocomplete="off" required')}
+            <small>Номер обязателен. StudPulse не проверяет его по SMS.</small>
+            ${text("telegram","Telegram по желанию",p.telegram?"@"+p.telegram:"",'placeholder="@username" maxlength="100" autocomplete="off"')}
+            <details ${p.bank||p.sbpPhone||p.useContactPhone?"open":""}><summary>СБП по желанию</summary><div class="stack">
+            ${text("bank","Название банка",p.bank,'maxlength="80" autocomplete="off"')}
+            ${text("sbpPhone","Отдельный телефон для СБП",p.sbpPhone,'type="tel" maxlength="35" autocomplete="off"')}
+            ${check("useContactPhone","Использовать контактный телефон для СБП",!!p.useContactPhone)}
+            <small>Номер карты можно передать отдельно в конкретном заказе.</small></div></details>
+            ${check("allowSharing","Разрешить мне делиться данными в заказах",s.allowSharing)}
+            ${check("publicActivity","Показывать последнюю активность в профиле и чате",s.publicActivity)}
+            ${check("capable","Мне 18 лет либо я приобрёл полную дееспособность",s.capable)}
+            <small>Подтверждение требуется для оформления заказов. Каталог доступен без него.</small></div>`,
+            "Сохранить профиль",async(d,el)=>{
+                for(const k of ["useContactPhone","allowSharing","publicActivity","capable"])d[k]=d[k]==="on";
+                await send("/market/settings",d,"PUT",el);return done("Профиль сохранён");
+            });
+        wipeMarketModal();
+        document.querySelectorAll("#modal input[type=tel]").forEach(input=>{
+            const format=()=>{
+                const raw=input.value.trim(),digits=raw.replace(/[^0-9]/g,"");
+                if(!/^(?:[+]7|[78])[0-9 ().-]*$/.test(raw)||digits.length!==11)return;
+                input.value="+7 "+digits.slice(1,4)+" "+digits.slice(4,7)+"-"+digits.slice(7,9)+"-"+digits.slice(9);
+            };
+            input.addEventListener("blur",format);
+            format();
+        });
+    }
+    const patterns={prepay:"Полная предоплата",after:"Оплата после выполнения",partial:"Частичная предоплата",cash:"Наличными при встрече",custom:"Индивидуальный порядок"};
+    const methods={sbp:"СБП",card:"Перевод по номеру карты",cash:"Наличные",other:"По договорённости"};
+    const paymentStates={unagreed:"Условия не согласованы",awaiting:"Ожидается перевод",sent:"Заказчик сообщил о переводе",
+        partial:"Частичная оплата подтверждена исполнителем",confirmed:"Получение полной суммы подтверждено исполнителем",
+        contested:"Получение денег оспаривается",refund_agreed:"Возврат согласован",returned:"Получение возврата подтверждено заказчиком"};
+    const phases={advance:"Предоплата",final:"Расчёт",refund:"Возврат"};
+    const paymentActions={proposeTerms:"Предложить условия",acceptTerms:"Согласовать условия",startWork:"Начать работу",
+        sent:"Я перевёл деньги",received:"Подтвердить получение",paymentProblem:"Сообщить о проблеме",
+        proposeRefund:"Предложить возврат",acceptRefund:"Согласовать возврат",refundSent:"Я отправил возврат",refundReceived:"Подтвердить возврат"};
+
+    function settlementCard(o,staff,base,refresh){
+        const s=o.settlement,t=s?.terms,p=t?.proposal;
+        if(!s||(!o.chat&&!staff))return "";
+        A.mkCopyAmount=async()=>{
+            const phase=s.actions.sent,amount=phase==="advance"?t.advance:phase==="final"?s.remaining:t?.refund_agreed?t.refund_amount:o.price;
+            await navigator.clipboard.writeText(decimal(amount));app.toast("Сумма скопирована");
+        };
+        A.mkReveal=async()=>{
+            let r;
+            try{r=await get("/orders/"+o.id+"/contacts")}catch(error){return requestReauthentication(error)}
+            const names={phone:"Телефон",telegram:"Telegram",sbpPhone:"Телефон для СБП",bank:"Банк",card:"Номер карты"};
+            const rows=Object.entries(r.contacts).map(([k,v])=>[names[k],k==="telegram"?"@"+v:v]);
+            app.modal("Реквизиты и контакты",`<div class="mk-secret stack"><p>Проверьте имя получателя и сумму в приложении банка.</p>
+                ${rows.length?rows.map(([k,v],i)=>`<dl class="mk-contact"><dt>${e(k)}</dt><dd>${e(v)}</dd></dl>${btn("mkCopyContact","Скопировать",i,"text")}`).join("")+btn("mkCopyContact","Скопировать реквизиты","all"):"<p>Доступ отозван или ещё не предоставлен.</p>"}</div>`);
+            A.mkCopyContact=async b=>{
+                await navigator.clipboard.writeText(b.dataset.id==="all"?rows.map(p=>p.join(" · ")).join("\n"):rows[+b.dataset.id]?.[1]||"");
+                app.toast("Скопировано");
+            };
+            wipeMarketModal();
+        };
+        A.mkShare=()=>{
+            modal("Поделиться данными",`<div class="mk-secret stack"><p>Сведения сможет открыть только другой участник заказа. Передачу можно отключить в настройках.</p>
+                ${check("phone","Контактный телефон")}${check("telegram","Telegram")}${check("sbpPhone","Телефон для СБП")}${check("bank","Название банка")}
+                ${text("card","Номер карты по желанию","","inputmode=numeric maxlength=28 autocomplete=off")}
+                <small>Укажите только номер карты. CVV, срок действия, PIN и коды банка передавать нельзя.</small></div>`,
+                "Предоставить доступ",async(d,el)=>{
+                    for(const k of ["phone","telegram","sbpPhone","bank"])d[k]=d[k]==="on";
+                    await send(base+"/contacts",d,"PUT",el);app.closeModal();return refresh();
+                });
+            wipeMarketModal();
+        };
+        A.mkRevoke=()=>modal("Отозвать доступ","<p>Реквизиты перестанут открываться в этом заказе.</p>","Отозвать",async(_,el)=>{
+            await send(base+"/contacts",{revoke:true},"PUT",el);app.closeModal();return refresh();
+        });
+        A.mkSettlement=b=>{
+            const a=b.dataset.id;
+            let content="<p>Подтвердите действие.</p>";
+            if(a==="proposeTerms")content=`<label>Порядок оплаты<select name="pattern">${Object.entries(patterns).map(([k,v])=>option(k,v,p?.pattern||t?.pattern||"after")).join("")}</select></label>
+                <label>Способ расчёта<select name="method">${Object.entries(methods).map(([k,v])=>option(k,v,p?.method||t?.method||"sbp")).join("")}</select></label>
+                ${text("advance","Предоплата в рублях для частичной оплаты",p?.advance||t?.advance?decimal(p?.advance||t.advance):"","inputmode=decimal")}
+                ${comment("Дополнительные условия",false,p?.note||t?.note||"","note")}<small>Реквизиты передавайте отдельно через «Поделиться данными».</small>`;
+            if(a==="proposeRefund")content=text("amount","Сумма возврата в рублях",decimal(s.received),"inputmode=decimal required");
+            if(a==="paymentProblem")content=comment("Что произошло")+filesInput;
+            if(["sent","refundSent","received","refundReceived"].includes(a))content=`<p>Проверьте перевод в банковском приложении. Скриншот не подтверждает поступление денег. Перед загрузкой скройте лишние реквизиты.</p>${["sent","refundSent"].includes(a)?filesInput:""}`;
+            modal(paymentActions[a],content,paymentActions[a],async(d,el)=>{
+                await send(base+"/settlement",{...d,action:a,version:o.version},"POST",el);app.closeModal();return refresh();
+            });
+        };
+        const history=s.transfers||[];
+        return `<section class="mk-settlement stack"><div class="mk-line"><h3>Условия оплаты</h3><strong>${money(o.price)}</strong></div>
+            <span class="mk-tag">${e(paymentStates[s.state])}</span>${line("Получатель",e((t?.refund_agreed?o.buyer:o.seller)?.name||"—"))}
+            ${t?.pattern?line(t.agreed_at?"Согласовано":"Предложено",e(patterns[t.pattern]+" · "+methods[t.method])):""}
+            ${p?line("Новое предложение",e(patterns[p.pattern]+" · "+methods[p.method])):""}
+            ${p?.advance?line("Предложенная предоплата",money(p.advance)):""}
+            ${p?.note?`<p class="mk-body">${e(p.note)}</p>`:""}
+            ${t?.note?`<p class="mk-body">${e(t.note)}</p>`:""}
+            ${t?.advance?line("Предоплата",money(t.advance)):""}${t?.agreed_at?line("Остаток",money(s.remaining)):""}
+            ${t?.refund_amount?line(t.refund_agreed?"Согласован возврат":"Предложен возврат",money(t.refund_amount)):""}
+            ${history.length?`<details><summary>История отметок</summary><div class="stack">${history.map(x=>line(e(phases[x.phase])+" · "+date(x.confirmed_at||x.sent_at),money(x.amount)+(x.state==="confirmed"?" · Получено":" · Отметка об отправке"))).join("")}</div></details>`:""}
+            ${staff?"":`<small>StudPulse не хранит деньги. Проверьте получателя и сумму в банке. Берегите банковские пароли и коды, избегайте подозрительных ссылок.</small>
+            <div class="mk-row">${btn("mkCopyAmount","Скопировать сумму","","text")}${s.canReveal?btn("mkReveal","Показать реквизиты"):""}
+            ${o.status!=="cancelled"?btn("mkShare","Поделиться данными"):""}${s.canRevoke?btn("mkRevoke","Отозвать доступ","","text"):""}</div>
+            <div class="mk-row">${Object.keys(s.actions).map(k=>btn("mkSettlement",paymentActions[k],k,["sent","received","acceptTerms","startWork"].includes(k)?"primary":"")).join("")}</div>`}
+        </section>`;
+    }
+    const adminButton=(title,action,id="",value="",extra={})=>btn("mkAdmin",e(title),id,"",`data-command="${action}" data-value="${e(value)}" data-revision="${extra.revision||0}" data-version="${extra.version||0}"`);
+    A.mkAdmin=b=>{
+        const {id,command:action,value,revision,version}=b.dataset;
+        const needsReason=["reject","hide","resolve","supportClose","message","block","settlementNote","closeReport"].includes(action);
+        let content=needsReason?comment(action==="message"?"Личное сообщение":"Причина",true,"","reason"):"";
+        if(["rename","category"].includes(action))content=text("value","Категория",value,'maxlength="80" required');
+        if(action==="merge")content=`<label>Перенести объявления в<select name="value">${home.categories.filter(c=>c.id!==id).map(c=>option(c.id,c.name)).join("")}</select></label>`;
+        if(action==="role")content=`<label>Полномочия<select name="value">${["student","moderator","admin"].map(k=>option(k,labels[k],value)).join("")}</select></label>`;
+        modal(b.textContent,content||"<p>Подтвердите изменение.</p>","Подтвердить",async(d,el)=>{
+            await send("/market/admin",{id,action,value,revision:+revision,version:+version,...d},"POST",el);
+            return done("Изменения сохранены",["resolve","supportClose"].includes(action)?"/market/admin?tab=disputes":null);
+        });
+    };
+    function disputeTools(o){
+        const tools=o.status==="disputed"?[["Работа завершена","completed"],["На доработку","revision"],["Вернуть к согласованию","negotiating"],
+            ["Отменить заказ","cancelled"]].map(([t,v])=>adminButton(t,"resolve",o.id,v,o)).join(""):o.support?adminButton("Закрыть обращение","supportClose",o.id):"";
+        return `<h3>Рассмотрение обращения</h3><div class="mk-row">${tools}
+            ${adminButton("Предложить решение","settlementNote",o.id)}
+            ${adminButton("Написать заказчику","message",o.id,o.customer_user_id)}${adminButton("Написать исполнителю","message",o.id,o.performer_user_id)}</div>
+            <details><summary>История действий</summary>${o.events.map(t=>`<p>${date(t.created_at)} · ${e(labels[t.status]||t.status)} · ${e(t.comment)}</p>`).join("")}</details>`;
+    }
+    async function panel(){
+        if(home.role==="student")throw Error("Нет доступа к управлению.");
+        const owner=home.role==="owner",moderator=home.role==="moderator";
+        const tabs={queue:"На проверке",listings:"Объявления",categories:"Категории",reviews:"Отзывы",reports:"Жалобы"};
+        if(!moderator)Object.assign(tabs,{stats:"Статистика",users:"Пользователи и роли",orders:"Заказы",disputes:"Споры",audit:"Аудит"});
+        const tab=Object.hasOwn(tabs,params.tab)?params.tab:"queue",href=o=>url(o,"/market/admin");
+        const r=await get(url({...params,tab},"/admin"));
+        const head=`<div class="mk-line"><h2>Управление</h2>${tag(home.role)}</div><div class="mk-row">${Object.entries(tabs).map(([k,t])=>link(href({tab:k}),t,"btn "+(tab===k?"primary":""))).join("")}</div>`;
+        if(tab==="stats"){
+            form("mkPeriod",d=>nav(href({tab,period:"custom",...d})));
+            const fields={orders_count:"Заказы",active_count:"Активные",completed:"Завершено",cancelled:"Отменено",disputes:"Споры",
+                unconfirmed:"Отправлено без подтверждения",users_active:"Активные пользователи",declared:"Заявленная стоимость заказов",
+                marked:"Сумма получения по отметкам участников"};
+            return head+box(`<div class="mk-row">${[["day","Сегодня"],["week","7 дней"],["month","30 дней"],["all","Всё время"]].map(([period,t])=>link(href({tab,period}),t,"btn "+(period===(params.period||"all")?"primary":""))).join("")}</div>
+                <form class="mk-row" data-form="mkPeriod">${text("from","С",params.from,'type="date" required')}${text("to","По",params.to,'type="date" required')}${submit("Показать")}</form>`)+
+                `<div class="mk-grid">${Object.entries(fields).map(([k,t])=>box(`<small>${t}</small><h2>${["declared","marked"].includes(k)?money(r[k]):e(r[k])}</h2>`)).join("")}</div>`+
+                box("<h3>Популярные категории</h3>"+r.categories.map(x=>line(e(x.category),e(x.orders_count))).join(""));
+        }
+        form("mkUser",d=>nav(href({tab,...d})));
+        const tools=tab==="categories"&&!moderator?adminButton("Добавить категорию","category"):tab==="users"?`<form class="mk-row" data-form="mkUser">${text("q","ФИО или ID",params.q,"")}${submit("Найти")}</form>`:"";
+        const rows=r.items.map(x=>{
+            const {id,state}=x;
+            switch(tab){
+                case "queue":case "listings":
+                    return line(link(url({listing:id}),e(x.title),"text-link"),tag(state))+line(e(x.category),money(x.price))+
+                        `<div class="mk-row">${state==="pending"?(x.category_state==="open"?adminButton("Опубликовать","publish",id,"",x):"Нужно утвердить категорию")+adminButton("Отклонить","reject",id,"",x):state==="open"?adminButton("Скрыть","hide",id,"",x):""}</div>`;
+                case "categories":
+                    return line(e(x.name),tag(state))+(moderator?"":`<div class="mk-row">${adminButton(state==="open"?"Скрыть":"Утвердить","categoryState",id,state==="open"?"hidden":"open")}${adminButton("Переименовать","rename",id,x.name)}${adminButton("Объединить","merge",id)}</div>`);
+                case "users":
+                    return line(e(x.display_name),tag(x.role))+`<small>${e(id)} · ${x.blocked?"Заблокирован":"Активен"}</small><div class="mk-row">
+                        ${x.role!=="owner"?adminButton(x.blocked?"Разблокировать":"Заблокировать","block",id,x.blocked?"0":"1")+(owner?adminButton("Изменить роль","role",id,x.role):""):""}
+                        </div>`;
+                case "reports":
+                    return line(x.reports_count>=3?"Повторные жалобы · "+x.reports_count:"Жалоба",date(x.created_at))+e(x.reason)+`<p>${x.kind==="review"?e(x.comment):x.kind==="listing"?link(url({listing:x.target}),e(x.title),"text-link"):x.kind==="person"?link(url({profile:x.target}),"Профиль","text-link"):"Заказ № "+e(x.target)}</p>`+
+                        (x.kind==="review"&&x.published?adminButton("Скрыть отзыв","review",x.target,"0"):"")+adminButton("Закрыть жалобу","closeReport",id);
+                case "reviews":
+                    return line(e(x.name),"★".repeat(x.rating))+e(x.comment)+adminButton(x.published?"Скрыть":"Опубликовать","review",id,x.published?"0":"1");
+                case "orders":case "disputes":
+                    return line(e(x.title),money(x.price))+`<small>№ ${id}</small>${tag(x.status)}`+
+                        (x.support||x.status==="disputed"?link(url({order:id}),"Рассмотреть обращение"):"");
+                case "audit":
+                    return (x.verified?"":'<strong class="mk-danger">Проверьте подпись записи</strong>')+line(e(x.action),date(x.created_at))+`<small>${e(x.actor_user_id||"Система")} · ${e(x.target)}</small><p>${e(x.detail)}</p>`;
+                default:return "";
+            }
+        });
+        const integrity=r.intact===false?box('<strong role="alert">Обнаружено нарушение непрерывности журнала аудита.</strong>'):"";
+        return head+tools+integrity+(rows.length?rows.map(x=>box(x)).join(""):empty("Нет записей"))+pager(r);
+    }
+    app.onChange=({target})=>{
+        const label=target.closest(".mk-upload");
+        if(label&&target.files)label.querySelector("span").textContent=target.files.length?"Выбрано файлов · "+target.files.length:"Прикрепить файлы";
+    };
+    if(!home.profileReady&&!admin&&!onboardingShown.has(uid))app.mounted=()=>{
+        onboardingShown.add(uid);
+        return editProfile(true).catch(err=>app.toast(err.message,true));
+    };
+    const body=await (admin?panel():listing?listingPage():order||chat?orderPage():profile?profilePage():view==="settings"?settings():["orders","messages"].includes(view)?orders():catalog());
+    return `<div class="mk">${header}${body}</div>`;
+}

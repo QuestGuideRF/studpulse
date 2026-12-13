@@ -1,40 +1,20 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
-use DateTimeImmutable;
-use DateTimeZone;
+use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-use StudPulse\Security\{Auth, Crypto};
-/**
- * Ведёт каталог СтудМаркета, объявления, контакты и отклики. Проверяет доступ подтверждённых студентов.
- */
+use StudPulse\Security\Auth;
+
 final class Market
 {
-    public const CATEGORIES = [
-        'engineering' => 'Чертежи и проектирование',
-        'programming' => 'Программирование',
-        'math-physics' => 'Математика и физика',
-        'tutoring' => 'Консультации и репетиторство',
-        'design' => 'Дизайн и презентации',
-        'documents' => 'Работа с документами',
-        'other' => 'Прочее',
-    ];
     private const PAGE = 24;
-    private const LISTING_COLUMNS = 'l.*, u.display_name AS owner_name,
-        EXISTS(SELECT 1 FROM user_profiles p WHERE p.user_id=u.id AND p.avatar_jpeg IS NOT NULL) AS owner_avatar,
-        (SELECT g.canonical_code FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id
-         JOIN terms t ON t.id=m.term_id WHERE m.user_id=u.id AND m.valid_from<=UTC_TIMESTAMP(6)
-         AND m.valid_to>UTC_TIMESTAMP(6) AND g.archived_at IS NULL AND t.archived_at IS NULL
-         AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at ORDER BY m.verified_at DESC,m.id DESC LIMIT 1) AS owner_group,
-        (SELECT COUNT(*) FROM market_files f WHERE f.listing_id=l.id) AS file_count,
-        (SELECT COUNT(*) FROM market_responses r WHERE r.listing_id=l.id AND r.state IN (\'active\',\'selected\')) AS response_count';
     public static function student(Auth $auth, bool $write = false): string
     {
         $auth->browserOnly();
         $id = $auth->user['id'];
-        $user = $write ? DB::one('SELECT status,university_verified_at FROM users WHERE id=? FOR SHARE', [$id]) : $auth->user;
-        if (($user['status'] ?? null) !== 'active' || empty($user['university_verified_at'])) {
+        $user = $write ? DB::one('SELECT provider,status,university_verified_at FROM users WHERE id=? FOR SHARE', [$id]) : $auth->user;
+        if (($user['provider'] ?? '') !== 'bars' || ($user['status'] ?? null) !== 'active' || empty($user['university_verified_at'])) {
             throw new ApiError(
                 403,
                 'MARKET_STUDENT',
@@ -43,91 +23,25 @@ final class Market
         }
         return $id;
     }
-    public static function contact(string $user): ?array
-    {
-        $row = DB::one(
-            "SELECT c.ciphertext FROM market_contacts c JOIN users u ON u.id=c.user_id AND u.status='active' WHERE c.user_id=?",
-            [$user]
-        );
-        return $row ? json_decode(Crypto::decrypt($row['ciphertext']), true, 8, JSON_THROW_ON_ERROR) : null;
-    }
-    public static function requireContact(string $user, bool $own = true): array
-    {
-        return self::contact($user) ?? throw $own ? new ApiError(422, 'MARKET_CONTACT_REQUIRED', 'Укажите контактный телефон для участия в заказе.') : new ApiError(409, 'MARKET_CONTACT_UNAVAILABLE', 'Контакт второй стороны недоступен.');
-    }
-    public static function saveContact(string $user, array $body): array
-    {
-        $phone = Input::text($body, 'phone', 32);
-        if (!preg_match('/^[+\d\s()\-]+$/uD', $phone)) {
-            self::invalid('Введите российский номер телефона.');
-        }
-        $digits = preg_replace('/\D/', '', $phone);
-        if (str_starts_with($phone, '+') && !preg_match('/^\+7[\d\s()\-]+$/uD', $phone)) {
-            self::invalid('Используйте код +7.');
-        }
-        if (strlen($digits) === 11 && in_array($digits[0], ['7', '8'], true)) {
-            $digits = substr($digits, 1);
-        }
-        if (!preg_match('/^[3489]\d{9}$/D', $digits)) {
-            self::invalid('Введите 10 цифр российского номера.');
-        }
-        $telegram = Input::text($body, 'telegram', 33, false);
-        if (str_starts_with($telegram, '@')) {
-            $telegram = substr($telegram, 1);
-        }
-        if ($telegram !== '' && !preg_match('/^[a-zA-Z][a-zA-Z0-9_]{3,30}[a-zA-Z0-9]$/D', $telegram)) {
-            self::invalid('Укажите имя пользователя Telegram.');
-        }
-        $value = ['phone' => '+7' . $digits, 'telegram' => $telegram];
-        if (self::contact($user) !== $value) {
-            DB::run(
-                'INSERT INTO market_contacts(user_id,ciphertext) VALUES(?,?) AS incoming ON DUPLICATE KEY UPDATE ciphertext=incoming.ciphertext',
-                [$user, Crypto::encrypt(json_encode($value, JSON_THROW_ON_ERROR))]
-            );
-        }
-        return $value;
-    }
     public static function person(string $id): array
     {
-        return DB::one(
+        return self::people([$id])[$id]??[];
+    }
+
+    public static function people(array $ids): array
+    {
+        $ids=array_values(array_unique($ids));
+        $parameters=implode(',',array_fill(0,count($ids),'?'));
+        if (!$ids) return [];
+        return array_column(DB::all(
             "SELECT u.id,u.display_name AS name,
             EXISTS(SELECT 1 FROM user_profiles p WHERE p.user_id=u.id AND p.avatar_jpeg IS NOT NULL) AS avatar,
             (SELECT g.canonical_code FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id JOIN terms t ON t.id=m.term_id
              WHERE m.user_id=u.id AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
              AND g.archived_at IS NULL AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
-             ORDER BY m.verified_at DESC,m.id DESC LIMIT 1) AS `group` FROM users u WHERE u.id=?",
-            [$id]
-        ) ?? [];
-    }
-    public static function price(mixed $value, bool $zero = false): string
-    {
-        if (
-            !(is_string($value) || is_int($value))
-            || !preg_match('/^(\d{1,8})(?:[.,](\d{1,2}))?$/D', (string) $value, $parts)
-        ) {
-            self::invalid('Укажите стоимость в рублях с точностью до копеек.');
-        }
-        $price = (int) $parts[1] . '.' . str_pad($parts[2] ?? '', 2, '0');
-        if (!$zero && $price === '0.00') {
-            self::invalid('Стоимость должна быть больше нуля.');
-        }
-        return $price;
-    }
-    /**
-     * Принимает дату со смещением и приводит её к UTC для MySQL. При необходимости отклоняет уже истёкший
-     * срок.
-     */
-    public static function due(mixed $value, bool $future = true): string
-    {
-        $date = Input::date($value);
-        if (!$date) {
-            self::invalid('Укажите срок выполнения.');
-        }
-        $instant = new DateTimeImmutable($date);
-        if ($future && $instant->getTimestamp() <= time()) {
-            self::invalid('Укажите будущий срок выполнения.');
-        }
-        return $instant->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+             ORDER BY m.verified_at DESC,m.id DESC LIMIT 1) AS `group` FROM users u WHERE u.id IN ($parameters)",
+            $ids
+        ),null,'id');
     }
     public static function invalid(string $message): never
     {
@@ -141,43 +55,7 @@ final class Market
     {
         throw new ApiError(409, 'MARKET_STATE', $message);
     }
-    private static function fields(array $body, string $kind): array
-    {
-        $title = Input::text($body, 'title');
-        $description = Input::text($body, 'description', 12000);
-        $category = Input::text($body, 'category', 24);
-        if (!isset(self::CATEGORIES[$category])) {
-            self::invalid('Выберите категорию.');
-        }
-        $price = self::price($body['price'] ?? null);
-        if ($kind === 'task') {
-            return [
-                $title,
-                $description,
-                $category,
-                $price,
-                self::due($body['dueAt'] ?? null),
-                null,
-            ];
-        }
-        $days = filter_var(
-            $body['durationDays'] ?? null,
-            FILTER_VALIDATE_INT,
-            ['options' => ['min_range' => 1, 'max_range' => 365]]
-        );
-        if ($days === false) {
-            self::invalid('Укажите ориентировочный срок от 1 до 365 дней.');
-        }
-        return [
-            $title,
-            $description,
-            $category,
-            $price,
-            null,
-            $days,
-        ];
-    }
-    public static function paginate(string $sql, array $params, array $input): array
+    public static function paginate(string $sql, array $params, array $input, ?callable $projectPage=null): array
     {
         $page = filter_var(
             $input['page'] ?? 1,
@@ -188,354 +66,316 @@ final class Market
             self::invalid('Некорректная страница каталога.');
         }
         $offset = ($page - 1) * self::PAGE;
-        $items = DB::all($sql . ' LIMIT ' . (self::PAGE + 1) . ' OFFSET ' . $offset, $params);
+        $pageSql = $sql . ' LIMIT ' . (self::PAGE + 1) . ' OFFSET ' . $offset;
+        $items = DB::all($projectPage ? $projectPage($pageSql) : $pageSql, $params);
         $more = count($items) > self::PAGE;
         if ($more) {
             array_pop($items);
         }
         return ['items' => $items, 'nextPage' => $more && $page < 500 ? $page + 1 : null];
     }
-    public static function catalog(string $user, array $query): array
-    {
-        $kind = $query['kind'] ?? 'task';
-        if (!in_array($kind, ['task', 'service'], true)) {
-            self::invalid('Укажите вид объявления.');
-        }
-        $mine = ($query['mine'] ?? '') === '1';
-        $where = $mine ? ['l.owner_user_id=?', "l.state<>'deleted'"] : [
-            "l.kind=?",
-            "l.state='open'",
-            "u.status='active'",
-            '(l.due_at IS NULL OR l.due_at>UTC_TIMESTAMP())',
-        ];
-        $params = [$mine ? $user : $kind];
-        $q = Input::text($query, 'q', 120, false);
-        if ($q !== '') {
-            $where[] = "(l.title LIKE ? ESCAPE '!' OR l.description LIKE ? ESCAPE '!')";
-            $term = '%' . strtr($q, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
-            array_push($params, $term, $term);
-        }
-        if (($category = Input::text($query, 'category', 24, false)) !== '') {
-            if (!isset(self::CATEGORIES[$category])) {
-                self::invalid('Некорректная категория.');
-            }
-            $where[] = 'l.category=?';
-            $params[] = $category;
-        }
-        $min = Input::text($query, 'min', 12, false);
-        $max = Input::text($query, 'max', 12, false);
-        if ($min !== '') {
-            $where[] = 'l.price>=?';
-            $params[] = self::price($min, true);
-        }
-        if ($max !== '') {
-            $where[] = 'l.price<=?';
-            $params[] = self::price($max, true);
-        }
-        if (
-            $min !== ''
-            && $max !== ''
-            && (int) str_replace('.', '', self::price($min, true)) > (int) str_replace('.', '', self::price($max, true))
-        ) {
-            self::invalid('Проверьте диапазон цен.');
-        }
-        if (($query['before'] ?? '') !== '') {
-            $before = self::due($query['before'], false);
-            $where[] = $kind === 'task' ? 'l.due_at<=?' : 'TIMESTAMPADD(DAY,l.duration_days,UTC_TIMESTAMP())<=?';
-            $params[] = $before;
-        }
-        $sort = match ($query['sort'] ?? 'new') {
-            'price-asc' => 'l.price ASC,',
-            'price-desc' => 'l.price DESC,',
-            'new' => '',
-            default => self::invalid('Некорректная сортировка.'),
-        };
-        $columns = str_replace(
-            'l.*',
-            'l.id,l.kind,l.owner_user_id,l.title,LEFT(l.description,280) AS description,l.category,l.price,l.due_at,l.duration_days,l.state,l.created_at',
-            self::LISTING_COLUMNS
-        );
-        return self::paginate(
-            'SELECT ' . $columns . ' FROM market_listings l JOIN users u ON u.id=l.owner_user_id WHERE '
-                . implode(' AND ', $where)
-                . ' ORDER BY '
-                . $sort
-                . 'l.created_at DESC,l.id DESC',
-            $params,
-            $query
-        ) + ['categories' => self::CATEGORIES];
-    }
     public static function listing(string $id, bool $lock = false): array
     {
         return DB::one('SELECT * FROM market_listings WHERE id=?' . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? self::unavailable();
     }
-    /**
-     * Вызывается под блокировкой объявления, которую также берёт создание отклика. Это сохраняет
-     * условия и исходные файлы задания, на которые уже согласились откликнувшиеся.
-     */
-    private static function requireEditableTerms(array $listing): void
+
+    public static function member(string $id, bool $lock=false): array
     {
-        if (
-            $listing['kind'] === 'task'
-            && DB::one("SELECT id FROM market_responses WHERE listing_id=? AND state='active' LIMIT 1 FOR UPDATE", [$listing['id']])
-        ) {
-            self::changed('У задания есть активные отклики. Условия и вложения изменить нельзя.');
-        }
-    }
-    public static function participantOrder(string $user, string $listing, bool $accepted = false): ?array
-    {
-        return DB::one(
-            'SELECT id FROM market_orders WHERE listing_id=? AND (customer_user_id=? OR performer_user_id=?)'
-                . ($accepted ? ' AND accepted_at IS NOT NULL' : '')
-                . ' ORDER BY created_at DESC,id DESC LIMIT 1',
-            [$listing, $user, $user]
-        );
-    }
-    public static function detail(string $user, string $id): array
-    {
-        $listing = DB::one(
-            'SELECT ' . self::LISTING_COLUMNS
-                . ",u.status AS owner_status,
-                EXISTS(SELECT 1 FROM market_responses r WHERE r.listing_id=l.id AND r.state='active') AS active_response
-                FROM market_listings l JOIN users u ON u.id=l.owner_user_id WHERE l.id=?",
-            [$id]
-        );
-        if (!$listing) {
+        $row = DB::one("SELECT u.status,u.provider,u.university_verified_at,m.role,m.blocked,m.seen_at
+            FROM users u LEFT JOIN market_members m ON m.user_id=u.id WHERE u.id=?".($lock?' FOR SHARE':''), [$id]);
+        if (!$row || $row['provider'] !== 'bars' || !$row['university_verified_at'] || $row['status'] !== 'active') {
             self::unavailable();
         }
-        $owner = $listing['owner_user_id'] === $user;
-        $order = $listing['kind'] === 'task' ? self::participantOrder($user, $id, true) : null;
-        $public = $listing['state'] === 'open' && $listing['owner_status'] === 'active';
-        $listing['myResponse'] = $listing['kind'] === 'task' && !$owner ? DB::one(
-            "SELECT id,comment,price,due_at,state FROM market_responses
-            WHERE listing_id=? AND applicant_user_id=? ORDER BY (state='active') DESC,updated_at DESC,id DESC LIMIT 1",
-            [$id, $user]
-        ) : null;
-        $ownResponse = $listing['myResponse'] && in_array($listing['state'], ['closed', 'assigned'], true);
-        if (!$owner && !$public && !$order && !$ownResponse) {
-            self::unavailable();
-        }
-        $listing['termsLocked'] = $owner && $listing['kind'] === 'task' && (bool) $listing['active_response'];
-        unset($listing['owner_status'], $listing['active_response']);
-        $listing['categories'] = self::CATEGORIES;
-        $listing['files'] = $owner || $public && $listing['kind'] === 'service' ? MarketStorage::listingFiles($id) : ($order ? MarketStorage::snapshotFiles(json_decode(MarketOrders::record($user, $order['id'])['source_files'], true, 8, JSON_THROW_ON_ERROR)) : []);
-        $listing['myOrderId'] = $order['id'] ?? null;
-        return $listing;
+        $row['role'] = strtolower($id) === strtolower(Config::get('MARKET_OWNER_ID')) ? 'owner' : ($row['role'] ?: 'student');
+        return $row;
     }
-    public static function create(string $user, array $body): array
+
+    public static function active(string $user): array
     {
-        self::requireContact($user);
-        $kind = $body['kind'] ?? null;
-        if (!in_array($kind, ['task', 'service'], true)) {
-            self::invalid('Укажите вид объявления.');
+        $row = self::member($user,true);
+        if ($row['blocked']) {
+            throw new ApiError(403,'MARKET_BLOCKED','Новые сделки недоступны. Открытые заказы и возвраты доступны в разделе заказов.');
         }
-        $fields = self::fields($body, $kind);
-        $id = DB::id();
-        DB::run(
-            'INSERT INTO market_listings(id,owner_user_id,kind,title,description,category,price,due_at,duration_days) VALUES(?,?,?,?,?,?,?,?,?)',
-            [$id, $user, $kind, ...$fields]
-        );
-        MarketStorage::store($user, $kind === 'task' ? 'source' : 'sample', listing: $id, body: $body);
-        if ($kind === 'task') {
-            Notices::marketNewTask($user, $id);
-        }
-        return ['id' => $id];
+        return $row;
     }
-    public static function modify(string $user, string $id, array $body, ?string $command = null): array
+
+    public static function home(string $user): array
     {
-        $listing = self::listing($id, true);
-        if ($listing['owner_user_id'] !== $user) {
-            self::unavailable();
-        }
-        if (in_array($listing['state'], ['assigned', 'deleted', 'moderated'], true)) {
-            self::changed();
-        }
-        $kind = $listing['kind'];
-        if ($command !== null) {
-            $state = match ($command) {
-                'close' => 'closed',
-                'publish' => 'open',
-                'delete' => 'deleted',
-                default => self::invalid('Неизвестное действие.'),
-            };
-            if ($listing['state'] === $state) {
-                return ['id' => $id];
+        DB::run('INSERT INTO market_members(user_id,seen_at) VALUES(?,NOW(6))
+            ON DUPLICATE KEY UPDATE seen_at=IF(seen_at IS NULL OR seen_at<NOW()-INTERVAL 30 SECOND,NOW(6),seen_at)',[$user]);
+        $m = self::member($user);
+        return [
+            'role'=>$m['blocked']?'student':$m['role'], 'blocked'=>(bool)$m['blocked'],
+            'profileReady'=>MarketProfiles::ready($user),
+            'categories'=>DB::all("SELECT id,name FROM market_categories WHERE state='open' ORDER BY name"),
+            'unread'=>(int)DB::one("SELECT COUNT(*) n FROM market_readers r JOIN market_order_events e ON e.order_id=r.order_id
+                AND e.seq>r.seen_seq WHERE r.user_id=? AND (e.recipient IS NULL OR e.recipient=?) AND NOT(e.actor_user_id <=> ?)",[$user,$user,$user])['n']
+        ];
+    }
+
+    public static function date(mixed $value): string
+    {
+        $date=Input::date($value);
+        if (!$date || strtotime($date.' UTC')<=time()) self::invalid('Укажите будущий срок выполнения.');
+        return $date;
+    }
+
+    public static function category(string $name, ?string $actor, ?string $rename=null): string
+    {
+        $name=trim(preg_replace('/\s+/u',' ',$name));
+        $slug=preg_replace('/[^\p{L}\p{N}]/u','',str_replace('ё','е',mb_strtolower($name)));
+        if ($slug==='' || mb_strlen($name)>80) self::invalid('Проверьте название категории.');
+        // Сериализуем проверку похожих написаний и создание. Скрытые названия тоже заняты.
+        DB::one('SELECT id FROM market_settings WHERE id=1 FOR UPDATE');
+        $similar=false;
+        $length=mb_strlen($slug);
+        foreach (DB::all('SELECT id,slug,state,merged_into FROM market_categories FOR SHARE') as $row) {
+            if ($row['id']===$rename) continue;
+            $other=$row['slug'];
+            if ($slug===$other) {
+                if (!$actor || $rename) self::changed('Такая категория уже существует.');
+                if ($row['state']==='hidden') self::changed('Категория скрыта.');
+                if ($row['merged_into'] && !DB::one("SELECT id FROM market_categories WHERE id=? AND state='open' FOR SHARE",[$row['merged_into']])) {
+                    self::changed('Категория скрыта.');
+                }
+                return $row['merged_into'] ?: $row['id'];
             }
-            if ($state === 'open') {
-                self::requireContact($user);
-                if ($kind === 'task' && strtotime($listing['due_at'] . ' UTC') <= time()) {
-                    self::invalid('Перед публикацией укажите новый срок.');
+            if (!$similar && $length>=5 && abs($length-mb_strlen($other))<=1) {
+                $chars=array_flip(array_unique(mb_str_split($slug.$other)));
+                $bytes=static fn($s)=>implode('',array_map(static fn($c)=>chr($chars[$c]),mb_str_split($s)));
+                if (levenshtein($bytes($slug),$bytes($other))<=1) $similar=true;
+            }
+        }
+        if ($similar) self::changed('Есть похожая категория. Выберите её или уточните название.');
+        if ($rename) {
+            DB::run("UPDATE market_categories SET name=?,slug=? WHERE id=? AND state<>'merged'",[$name,$slug,$rename]);
+            return $rename;
+        }
+        $id=DB::id();
+        DB::run('INSERT INTO market_categories(id,name,slug,owner_user_id,state) VALUES(?,?,?,?,?)',
+            [$id,$name,$slug,$actor,$actor?'pending':'open']);
+        return $id;
+    }
+
+    private static function fields(string $user,array $b,string $kind): array
+    {
+        if (!in_array($kind,['task','service'],true)) self::invalid('Выберите тип объявления.');
+        $category=Input::id($b['category']??null);
+        if (!$category) {
+            $category=self::category(Input::text($b,'proposal',80),$user);
+        } elseif (!DB::one("SELECT id FROM market_categories WHERE id=? AND state='open' FOR SHARE",[$category])) {
+            self::changed('Категория недоступна.');
+        }
+        $days=$kind==='service'?filter_var($b['durationDays']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>365]]):null;
+        $assignment=$kind==='task'?($b['assignment']??'manual'):'manual';
+        if ($days===false || !in_array($assignment,['manual','first'],true)) self::invalid('Проверьте срок и способ назначения.');
+        $price=self::price($b['price']??null);
+        MarketPayments::rejectContactText(Input::text($b,'title')." ".Input::text($b,'description',8000)." ".Input::text($b,'subject',120));
+        return [Input::text($b,'title'),Input::text($b,'subject',120),Input::text($b,'description',8000),
+            $category,$price,$kind==='task'?self::date($b['dueAt']??null):null,$days,$assignment];
+    }
+
+    public static function create(string $user,array $b): array
+    {
+        MarketProfiles::requireReady($user);
+        self::active($user);
+        $id=DB::id();
+        $kind=Input::text($b,'kind',8);
+        DB::run('INSERT INTO market_listings(id,owner_user_id,kind,title,subject,description,category_id,price,due_at,duration_days,assignment)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)',[$id,$user,$kind,...self::fields($user,$b,$kind)]);
+        MarketStorage::store($user,'source',$id,body:$b);
+        return ['id'=>$id];
+    }
+
+    public static function modify(string $user,string $id,array $body,?string $command=null): array
+    {
+        $l=self::listing($id,true);
+        if ($l['owner_user_id']!==$user || in_array($l['state'],['assigned','deleted'],true)) self::unavailable();
+        if ($command===null) {
+            self::active($user);
+            if (Input::revision($body)!==$l['revision']) self::changed('Объявление уже изменилось.');
+            DB::run("UPDATE market_listings SET title=?,subject=?,description=?,category_id=?,price=?,due_at=?,duration_days=?,
+                assignment=?,state='pending',reason=NULL,revision=revision+1 WHERE id=?",[...self::fields($user,$body,$l['kind']),$id]);
+            if (!empty($body['removeFiles'])) {
+                DB::run('UPDATE market_files SET current_file=0 WHERE listing_id=?',[$id]);
+            }
+            MarketStorage::store($user,'source',$id,body:$body);
+        } else {
+            $state=match($command){'delete'=>'deleted','close'=>'closed','publish'=>'pending',default=>self::invalid('Выберите действие.')};
+            if ($state==='pending') self::active($user);
+            DB::run('UPDATE market_listings SET state=?,revision=revision+1 WHERE id=?',[$state,$id]);
+        }
+        self::closeOffers($id);
+        return ['id'=>$id];
+    }
+
+    public static function closeOffers(string $id): void
+    {
+        DB::run("UPDATE market_responses SET state='closed' WHERE listing_id=? AND state='active'",[$id]);
+        DB::run("UPDATE market_orders SET status='cancelled',version=version+1 WHERE listing_id=? AND status='choosing'",[$id]);
+    }
+
+    public static function available(array $l): void
+    {
+        if ($l['state']!=='open' || ($l['due_at'] && strtotime($l['due_at'].' UTC')<=time()) ||
+            !DB::one("SELECT id FROM market_categories WHERE id=? AND state='open' FOR SHARE",[$l['category_id']])) self::changed('Объявление больше недоступно.');
+        self::active($l['owner_user_id']);
+    }
+
+    public static function catalog(string $user,array $q): array
+    {
+        $where=["l.state='open'","c.state='open'","u.status='active'","u.university_verified_at IS NOT NULL",
+            'COALESCE(m.blocked,0)=0','(l.due_at IS NULL OR l.due_at>NOW())'];
+        $p=[$user];
+        if (($q['mine']??'')==='1') {
+            $where=["l.owner_user_id=?","l.state<>'deleted'"];
+            $p[]=$user;
+        }
+        foreach (['kind'=>'l.kind','category'=>'l.category_id','owner'=>'l.owner_user_id'] as $k=>$col) {
+            if (!empty($q[$k])) { $where[]="$col=?"; $p[]=Input::text($q,$k,40); }
+        }
+        if (!empty($q['favorites'])) $where[]='f.target IS NOT NULL';
+        foreach (['q'=>"CONCAT_WS(' ',l.title,l.subject,l.description,c.name)",'subject'=>'l.subject'] as $k=>$col) {
+            if (!empty($q[$k])) { $where[]="LOCATE(?, $col)>0"; $p[]=Input::text($q,$k,120); }
+        }
+        foreach (['min'=>'>=','max'=>'<='] as $k=>$op) {
+            if (!empty($q[$k])) { $where[]="l.price $op ?"; $p[]=self::price($q[$k]); }
+        }
+        $sort=match($q['sort']??''){'price-asc'=>'l.price','price-desc'=>'l.price DESC','due'=>'l.due_at IS NULL,l.due_at,l.duration_days',default=>'l.created_at DESC'};
+        $fields="l.id,l.kind,l.subject,l.title,l.price,l.state,l.owner_user_id,l.due_at,l.duration_days,l.assignment,l.revision";
+        $page="SELECT $fields,l.created_at,c.name category,u.display_name owner_name,f.target IS NOT NULL favorite
+            FROM market_listings l JOIN market_categories c ON c.id=l.category_id JOIN users u ON u.id=l.owner_user_id
+            LEFT JOIN market_members m ON m.user_id=l.owner_user_id
+            LEFT JOIN market_favorites f ON f.user_id=? AND f.kind='listing' AND f.target=l.id
+            WHERE ".implode(' AND ',$where)." ORDER BY $sort,l.id";
+        return self::paginate($page,$p,$q,static fn(string $sql):string=>
+            "SELECT $fields,l.category,l.owner_name,l.favorite,
+            (SELECT ROUND(AVG(r.rating),1) FROM market_reviews r WHERE r.target_user_id=l.owner_user_id AND r.published=1) rating,
+            (SELECT COUNT(*) FROM market_responses r WHERE r.listing_id=l.id AND r.state='active') responses,
+            (SELECT id FROM market_files x WHERE x.listing_id=l.id AND x.kind='sample' AND x.current_file=1 LIMIT 1) cover
+            FROM ($sql) l ORDER BY $sort,l.id");
+    }
+
+    public static function detail(string $user,string $id): array
+    {
+        $l=self::listing($id);
+        $own=$l['owner_user_id']===$user;
+        $staff=MarketAdmin::level($user)>0;
+        if (!$own && !$staff) self::available($l);
+        if (!$own && !$staff) unset($l['reason']);
+        $l['category']=DB::one('SELECT name FROM market_categories WHERE id=?',[$l['category_id']])['name'];
+        $l['owner']=self::person($l['owner_user_id']);
+        $l['files']=array_values(array_filter(MarketStorage::listingFiles($id),fn($f)=>$own||$staff||$f['kind']==='sample'));
+        $l['favorite']=(bool)DB::one("SELECT target FROM market_favorites WHERE user_id=? AND target=? AND kind='listing'",[$user,$id]);
+        $l['quote']=['price'=>$l['price'],'hash'=>self::quoteHash($l)];
+        if ($own && $l['kind']==='task') $l['offers']=self::responses($user,$id,$_GET);
+        return $l;
+    }
+
+    private static function quoteHash(array $l): string
+    {
+        return hash('sha256',implode('|',[$l['id'],$l['revision'],$l['price'],'direct']));
+    }
+
+    public static function price(mixed $value,int $min=100): int
+    {
+        if ((!is_string($value) && !is_int($value)) ||
+            !preg_match('/^(\d{1,6})(?:[.,](\d{1,2}))?$/D',(string)$value,$m)) self::invalid('Укажите сумму в рублях с точностью до копеек.');
+        $n=100*(int)$m[1]+(int)str_pad($m[2]??'',2,'0');
+        if ($n<$min || $n>10000000) self::invalid('Сумма выходит за допустимые пределы.');
+        return $n;
+    }
+
+    public static function checkQuote(array $l,array $body): void
+    {
+        if (Input::revision($body)!==$l['revision'] || ($body['quote']??'')!==self::quoteHash($l)) {
+            self::changed('Условия изменились. Обновите карточку.');
+        }
+    }
+
+    public static function respond(string $user,string $id,array $body): array
+    {
+        self::active($user);
+        $l=self::listing($id,true);
+        if ($l['kind']!=='task'||$l['owner_user_id']===$user) self::unavailable();
+        self::available($l);
+        $order=MarketOrders::choosing($id);
+        self::checkQuote($l,$body);
+        MarketProfiles::requireCapacity($user,$l['owner_user_id']);
+        if ($l['assignment']==='first') return MarketOrders::assign($l,$order,$user,null);
+        if (DB::one("SELECT id FROM market_responses WHERE listing_id=? AND active_applicant=? FOR UPDATE",[$id,$user])) self::changed('Вы уже откликнулись.');
+        $key=DB::id();
+        DB::run('INSERT INTO market_responses(id,listing_id,applicant_user_id,comment) VALUES(?,?,?,?)',
+            [$key,$id,$user,Input::text($body,'comment',1000,false)]);
+        Notices::market($l['owner_user_id'],'Новый отклик на задание','marketListing',$id,$key);
+        return ['response'=>$key];
+    }
+
+    public static function responses(string $user,?string $id,array $q): array
+    {
+        return self::paginate("SELECT r.*,l.title,u.display_name name FROM market_responses r JOIN market_listings l ON l.id=r.listing_id
+            JOIN users u ON r.applicant_user_id=u.id WHERE ".($id?"l.id=? AND l.owner_user_id=? AND r.state='active'":'r.applicant_user_id=?').
+            " ORDER BY r.created_at DESC,r.id",$id?[$id,$user]:[$user],$q);
+    }
+
+    public static function withdraw(string $user,string $id): array
+    {
+        if (!DB::run("UPDATE market_responses SET state='withdrawn' WHERE id=? AND applicant_user_id=? AND state='active'",[$id,$user])->rowCount()) self::changed();
+        return ['id'=>$id];
+    }
+
+    public static function profile(string $user,string $id,array $query): array
+    {
+        self::member($id);
+        $p=self::person($id);
+        $p['completed']=DB::one("SELECT COUNT(*) n FROM market_orders WHERE status='completed' AND (customer_user_id=? OR performer_user_id=?)",[$id,$id])['n'];
+        $p+=DB::one('SELECT ROUND(AVG(rating),2) rating,COUNT(*) review_count FROM market_reviews WHERE published=1 AND target_user_id=?',[$id]);
+        $p+=DB::one('SELECT p.created_at registered_at,IF(p.public_activity=1,m.seen_at,NULL) activity_at
+            FROM users u LEFT JOIN market_contact_profiles p ON p.user_id=u.id LEFT JOIN market_members m ON m.user_id=u.id
+            WHERE u.id=?',[$id]);
+        $p['favorite']=(bool)DB::one("SELECT target FROM market_favorites WHERE kind='person' AND user_id=? AND target=?",[$user,$id]);
+        $p['reviews']=self::paginate("SELECT r.id,r.rating,r.comment,r.created_at,u.display_name name FROM market_reviews r
+            JOIN users u ON u.id=r.author_user_id WHERE r.published=1 AND r.target_user_id=? ORDER BY r.created_at DESC,r.id",[$id],$query);
+        $p['services']=self::catalog($user,['owner'=>$id,'page'=>$query['services']??1]);
+        return $p;
+    }
+
+    public static function favorite(string $user,string $id,array $b): array
+    {
+        $kind=Input::text($b,'kind',12);
+        if (!in_array($kind,['listing','person'],true)) self::invalid('Неизвестный тип.');
+        if (!empty($b['save'])) {
+            self::active($user);
+            if ($kind==='listing') self::available(self::listing($id));
+            else self::member($id);
+            DB::run("INSERT IGNORE INTO market_favorites(user_id,kind,target) VALUES(?,?,?)",[$user,$kind,$id]);
+        } else DB::run("DELETE FROM market_favorites WHERE user_id=? AND kind=? AND target=?",[$user,$kind,$id]);
+        return ['id'=>$id];
+    }
+
+    public static function report(string $user,string $id,string $reason,string $kind='listing'): array
+    {
+        self::active($user);
+        if ($kind==='listing') self::available(self::listing($id));
+        elseif ($kind==='person') {
+            if ($user===$id) self::unavailable();
+            self::member($id);
+        } elseif ($kind==='order') {
+            if (!MarketOrders::participant(MarketOrders::get($id),$user)) self::unavailable();
+        } elseif ($kind!=='review' || !DB::one('SELECT id FROM market_reviews WHERE id=? AND published=1',[$id])) self::unavailable();
+        MarketPayments::rejectContactText($reason);
+        $event=DB::id();
+        if (DB::run('INSERT IGNORE INTO market_reports(id,user_id,kind,target,reason) VALUES(?,?,?,?,?)',[$event,$user,$kind,$id,$reason])->rowCount()) {
+            $count=(int)DB::one('SELECT COUNT(DISTINCT user_id) n FROM market_reports
+                WHERE kind=? AND target=? AND created_at>=NOW()-INTERVAL 7 DAY',[$kind,$id])['n'];
+            if ($count>=3) {
+                $admins=array_column(DB::all("SELECT user_id FROM market_members WHERE role IN ('admin','moderator') AND blocked=0"),'user_id');
+                $day=gmdate('Y-m-d');
+                foreach (array_unique([...$admins,Config::get('MARKET_OWNER_ID')]) as $staff) {
+                    if ($staff) Notices::market($staff,'Несколько жалоб на один объект','marketReports',$id,$day);
                 }
             }
-            if ($state === 'deleted' && $kind === 'task' && self::participantOrder($user, $id, true)) {
-                self::changed('История принятого заказа сохранена.');
-            }
-            DB::run('UPDATE market_listings SET state=? WHERE id=?', [$state, $id]);
-            if ($state === 'deleted') {
-                DB::run(
-                    "UPDATE market_responses SET state='closed' WHERE listing_id=? AND state='active'",
-                    [$id]
-                );
-                DB::run('DELETE FROM market_files WHERE listing_id=?', [$id]);
-            }
-            return ['id' => $id];
         }
-        $defaults = [
-            'title' => $listing['title'],
-            'description' => $listing['description'],
-            'category' => $listing['category'],
-            'price' => $listing['price'],
-            'dueAt' => $listing['due_at'] ? gmdate('c', strtotime($listing['due_at'] . ' UTC')) : null,
-            'durationDays' => $listing['duration_days'],
-        ];
-        $fields = self::fields(array_replace($defaults, $body), $kind);
-        $current = [
-            $listing['title'], $listing['description'], $listing['category'], $listing['price'],
-            $listing['due_at'], $listing['duration_days'],
-        ];
-        if ($fields === $current) {
-            return ['id' => $id];
-        }
-        self::requireEditableTerms($listing);
-        DB::run(
-            'UPDATE market_listings SET title=?,description=?,category=?,price=?,due_at=?,duration_days=? WHERE id=?',
-            [...$fields, $id]
-        );
-        return ['id' => $id];
-    }
-    public static function listingAttachments(string $user, string $id, array $body = []): array
-    {
-        $listing = self::listing($id, true);
-        if ($listing['owner_user_id'] !== $user || !in_array($listing['state'], ['open', 'closed'], true)) {
-            self::unavailable();
-        }
-        self::requireEditableTerms($listing);
-        $files = MarketStorage::store($user, $listing['kind'] === 'task' ? 'source' : 'sample', listing: $id, body: $body);
-        if (!$files) {
-            self::invalid('Выберите файлы для загрузки.');
-        }
-        return ['files' => $files];
-    }
-    public static function removeAttachment(string $user, string $id): array
-    {
-        $file = DB::one('SELECT listing_id,owner_user_id FROM market_files WHERE id=?', [$id]);
-        if (!$file || !$file['listing_id'] || $file['owner_user_id'] !== $user) {
-            self::unavailable();
-        }
-        $listing = self::listing($file['listing_id'], true);
-        if ($listing['owner_user_id'] !== $user || !in_array($listing['state'], ['open', 'closed'], true)) {
-            self::unavailable();
-        }
-        if ($listing['kind'] === 'task' && self::participantOrder($user, $listing['id'], true)) {
-            self::changed('Вложения принятых заказов сохраняются.');
-        }
-        self::requireEditableTerms($listing);
-        DB::run('DELETE FROM market_files WHERE id=?', [$id]);
-        return ['deleted' => true];
-    }
-    /**
-     * Проверяет состояние задания и участника, сохраняет отклик и уведомляет владельца. Выбор отклика и
-     * создание заказа происходят отдельной операцией.
-     */
-    public static function respond(string $user, string $id, array $body): array
-    {
-        self::requireContact($user);
-        $listing = self::listing($id, true);
-        if (
-            $listing['kind'] !== 'task'
-            || $listing['state'] !== 'open'
-            || strtotime($listing['due_at'] . ' UTC') <= time()
-        ) {
-            self::changed();
-        }
-        self::requireContact($listing['owner_user_id'], false);
-        if ($listing['owner_user_id'] === $user) {
-            self::invalid('Нельзя откликнуться на своё задание.');
-        }
-        $comment = Input::text($body, 'comment', 3000);
-        $price = self::price($body['price'] ?? $listing['price']);
-        $due = self::due($body['dueAt'] ?? gmdate('c', strtotime($listing['due_at'] . ' UTC')));
-        if (
-            DB::one(
-                'SELECT id FROM market_responses WHERE listing_id=? AND active_applicant=?',
-                [$id, $user]
-            )
-        ) {
-            self::changed('У вас уже есть активный отклик.');
-        }
-        $rid = DB::id();
-        DB::run(
-            'INSERT INTO market_responses(id,listing_id,applicant_user_id,comment,price,due_at) VALUES(?,?,?,?,?,?)',
-            [
-                $rid,
-                $id,
-                $user,
-                $comment,
-                $price,
-                $due,
-            ]
-        );
-        Notices::market($listing['owner_user_id'], 'Новый отклик на задание', 'marketListing', $id, DB::id());
-        return ['id' => $rid];
-    }
-    public static function responses(string $user, ?string $id, array $query): array
-    {
-        if ($id !== null && self::listing($id)['owner_user_id'] !== $user) {
-            self::unavailable();
-        }
-        $result = self::paginate(
-            'SELECT r.*,l.title,l.state AS listing_state,u.display_name AS applicant_name
-            FROM market_responses r JOIN market_listings l ON l.id=r.listing_id JOIN users u ON u.id=r.applicant_user_id WHERE '
-                . ($id === null ? 'r.applicant_user_id=?' : 'r.listing_id=? AND l.owner_user_id=?')
-                . ' ORDER BY r.updated_at DESC,r.id DESC',
-            $id === null ? [$user] : [$id, $user],
-            $query
-        );
-        if ($id !== null) {
-            foreach ($result['items'] as &$row) {
-                $row['applicant'] = self::person($row['applicant_user_id']);
-            }
-        }
-        return $result;
-    }
-    public static function withdraw(string $user, string $id): array
-    {
-        $response = DB::one(
-            'SELECT listing_id FROM market_responses WHERE id=? AND applicant_user_id=?',
-            [$id, $user]
-        );
-        if (!$response) {
-            self::unavailable();
-        }
-        self::listing($response['listing_id'], true);
-        if (
-            !DB::run(
-                "UPDATE market_responses SET state='withdrawn' WHERE id=? AND applicant_user_id=? AND state='active'",
-                [$id, $user]
-            )->rowCount()
-        ) {
-            self::changed();
-        }
-        return ['withdrawn' => true];
-    }
-    public static function report(string $user, string $id, string $reason): array
-    {
-        $listing = self::listing($id, true);
-        if ($listing['state'] !== 'open' || $listing['owner_user_id'] === $user) {
-            self::unavailable();
-        }
-        $existing = DB::one(
-            "SELECT id FROM content_reports WHERE user_id=? AND target_type='market' AND target_id=? AND reason=? LIMIT 1",
-            [$user, $id, $reason]
-        );
-        if ($existing) {
-            return ['id' => $existing['id'], 'message' => 'Обращение уже зарегистрировано'];
-        }
-        $report = DB::id();
-        DB::run(
-            "INSERT INTO content_reports(id,user_id,target_type,target_id,reason) VALUES(?,?,'market',?,?)",
-            [$report, $user, $id, $reason]
-        );
-        return ['id' => $report, 'message' => 'Обращение сохранено для оператора проекта'];
+        return ['id'=>$id];
     }
 }

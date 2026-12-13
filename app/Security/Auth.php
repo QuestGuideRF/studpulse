@@ -297,13 +297,13 @@ final class Auth
             throw new ApiError(403, 'SCOPE_REQUIRED', 'Недостаточно полномочий токена');
         }
     }
-    public function browserOnly(bool $recent = false): void
+    public function browserOnly(bool $recent = false, int $maxAgeSeconds = 900): void
     {
         $this->require();
         if (!$this->session || $this->apiToken) {
             throw new ApiError(403, 'BROWSER_SESSION_REQUIRED', 'Нужна браузерная сессия');
         }
-        if ($recent && strtotime($this->session['authenticated_at'] . ' UTC') < time() - 900) {
+        if ($recent && strtotime($this->session['authenticated_at'] . ' UTC') < time() - $maxAgeSeconds) {
             throw new ApiError(403, 'REAUTH_REQUIRED', 'Для этого действия повторите вход');
         }
     }

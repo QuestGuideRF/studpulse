@@ -167,7 +167,7 @@ try {
     }
     if (
         !preg_match(
-            '~^/(?:login|legal/(?:privacy|terms)|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|market|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline)?$~i',
+            '~^/(?:login|legal/(?:privacy|terms)|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|market(?:/admin)?|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline)?$~i',
             $path
         )
     ) {
@@ -179,6 +179,12 @@ try {
     if (!$public) {
         try {
             $a = new Auth($request);
+            if ($a->user && in_array(strtolower($path),['/market','/market/admin'],true)) {
+                $student=\StudPulse\Domain\Market::student($a);
+                if (strtolower($path)==='/market/admin') {
+                    \StudPulse\Domain\MarketAdmin::require($student,1);
+                }
+            }
             if (!$a->user) {
                 header('Location: /login', true, 303);
                 exit;

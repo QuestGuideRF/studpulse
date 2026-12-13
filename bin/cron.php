@@ -3,7 +3,7 @@ declare(strict_types=1);
 // Один проход фоновых задач. Блокировка MySQL защищает от пересечения запусков, а этап помогает найти источник сбоя.
 use StudPulse\Bars\AcademicWatch;
 use StudPulse\Database\DB;
-use StudPulse\Domain\Notices;
+use StudPulse\Domain\{MarketOrders, Notices};
 use StudPulse\Integrations\WebPush;
 use StudPulse\Integrations\MpeiMailConnections;
 use StudPulse\Integrations\{MpeiMailCache, MpeiMailbox};
@@ -20,7 +20,6 @@ $locked = false;
 $exit = 0;
 try {
     require_once dirname(__DIR__) . '/app/bootstrap.php';
-    DriveSyncWorker::requireRuntime();
     $acquired = DB::one("SELECT GET_LOCK('studpulse:notifications',0) AS acquired")['acquired'] ?? null;
     if ($acquired === null) {
         throw new RuntimeException('Notifications lock unavailable');
@@ -49,7 +48,12 @@ try {
             $exit = 1;
         }
         $stage = 'проверка напоминаний';
-        printf("[%s] Новых напоминаний: %d\n", $timestamp(), Notices::dueReminders());
+        try {
+            printf("[%s] Новых напоминаний: %d\n", $timestamp(), Notices::dueReminders());
+        } catch (Throwable $error) {
+            fprintf(STDERR,"[%s] %s · %s\n",$timestamp(),$stage,get_class($error));
+            $exit=1;
+        }
         if (\StudPulse\Config::bool('MPEI_MAIL_ENABLED')) {
             try {
                 printf(
@@ -90,14 +94,11 @@ try {
 } catch (Throwable $error) {
     fwrite(STDERR, "[{$timestamp()}] Сбой на этапе «{$stage}» (" . get_class($error) . ")\n");
     $exit = 1;
-} finally {
-    if ($locked) {
-        DB::run("SELECT RELEASE_LOCK('studpulse:notifications')");
-    }
 }
-if ($locked) {
+if ($locked) try {
     $tasks = [
         'library' => static function () use (&$exit, $argv, $timestamp): void {
+            DriveSyncWorker::requireRuntime();
             $run = DriveSync::tick();
             if (!$run) {
                 return;
@@ -155,5 +156,13 @@ if ($locked) {
             $exit = 1;
         }
     }
+    try {
+        MarketOrders::tick();
+    } catch (Throwable $error) {
+        fprintf(STDERR,"[%s] СтудМаркет · %s\n",$timestamp(),get_class($error));
+        $exit=1;
+    }
+} finally {
+    DB::run("SELECT RELEASE_LOCK('studpulse:notifications')");
 }
 exit($exit);

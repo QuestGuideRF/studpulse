@@ -104,6 +104,10 @@ final class Router
             };
             if (!in_array($method, ['GET', 'HEAD'], true)) {
                 $auth->verifyCsrf($r);
+                if ($pattern==='/market/orders/{id}/presence') {
+                    RateLimit::check('market:presence:'.$auth->user['id'],90);
+                    return $invokeController();
+                }
                 if ($drawChunk && $pattern === '/draw/uploads/{id}') {
                     return $invokeController();
                 }
@@ -127,7 +131,8 @@ final class Router
                                     'create',
                                     'respond',
                                     'requestService',
-                                    'attachments',
+                                    'reportReview',
+                                    'reportTarget',
                                     'result',
                                 ],
                                 true

@@ -705,18 +705,15 @@ foreach (
         $op['security'] = [['cookieAuth' => []]];
         $op['tags'] = ['СтудМаркет'];
         $op['description'] = match ($action) {
-            'catalog' => 'Каталог авторизованных студентов. Исходные файлы задания и контакты не входят в выдачу.',
-            'listing' => 'Карточка объявления с вложениями в пределах доступных прав. termsLocked сообщает владельцу, что условия задания и вложения закреплены активными откликами.',
-            'update', 'attachments', 'deleteFile' => 'Изменение объявления владельцем. Условия и вложения задания закреплены, пока есть активные отклики.',
-            'contacts', 'saveContacts' => 'Контакты текущего пользователя. После принятия заказа доступны второй стороне.',
-            'choose' => 'Атомарный выбор исполнителя. Цена и срок берутся из принятого отклика.',
-            'requestService' => 'Новый заказ по цене объявления. При повторе после сбоя отправьте то же тело и тот же Idempotency-Key.',
+            'catalog' => 'Каталог для подтверждённых студентов. Денежные значения ответа в копейках.',
+            'choose' => 'Атомарный выбор исполнителя по условиям задания.',
+            'requestService' => 'Заказ услуги с проверкой неизменности объявления по revision и quote.',
+            'messages' => 'Чат заказа. after и before указывают номер сообщения.',
             'beginUpload' => 'Начинает или возобновляет загрузку одного вложения и возвращает полученное смещение.',
             'uploadChunk' => 'Принимает двоичную часть вложения. Повтор проверяется по диапазону и SHA-256.',
-            'order', 'orders' => 'Заказы текущего пользователя. Контакты второй стороны выдаются только после принятия.',
-            'action' => 'Переход заказа с проверкой роли и текущего статуса. Факт перевода сообщают участники.',
+            'action' => 'Переход заказа с проверкой роли, версии, оплаты и текущего статуса.',
+            'admin' => 'Модерация и рассмотрение обращений. Администратор не подтверждает банковские операции.',
             'file' => 'Файл по проверке принадлежности заказу или объявлению. preview=1 открывает безопасное изображение.',
-            'moderate' => 'Скрытие объявления оператором из недавней браузерной сессии.',
             default => 'Операция СтудМаркета для подтверждённого студента МЭИ.',
         };
         $query = match ($action) {
@@ -727,7 +724,7 @@ foreach (
                 'category' => ['type' => 'string'],
                 'min' => ['type' => 'string'],
                 'max' => ['type' => 'string'],
-                'before' => ['type' => 'string', 'format' => 'date-time'],
+                'subject' => ['type' => 'string'],
                 'sort' => ['enum' => ['new', 'price-asc', 'price-desc']],
                 'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500],
             ],
@@ -736,6 +733,7 @@ foreach (
                 'status' => ['type' => 'string'],
                 'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500],
             ],
+            'messages'=>['after'=>['type'=>'integer','minimum'=>0],'before'=>['type'=>'integer','minimum'=>1]],
             'responses', 'myResponses' => ['page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500]],
             'file' => ['preview' => ['enum' => ['1']]],
             default => [],
@@ -747,7 +745,6 @@ foreach (
             $op['responses']['200']['content'] = [$action === 'file' ? 'application/octet-stream' : 'image/jpeg' => ['schema' => ['type' => 'string', 'format' => 'binary']]];
         }
         $props = match ($action) {
-            'saveContacts' => ['phone' => ['type' => 'string'], 'telegram' => ['type' => 'string']],
             'beginUpload' => [
                 'batch' => ['type' => 'string', 'format' => 'uuid'],
                 'id' => ['type' => 'string', 'format' => 'uuid'],
@@ -760,42 +757,38 @@ foreach (
                 'title' => ['type' => 'string'],
                 'description' => ['type' => 'string'],
                 'category' => ['type' => 'string'],
+                'subject'=>['type'=>'string'],'assignment'=>['enum'=>['first','manual']],'proposal'=>['type'=>'string'],
                 'price' => ['type' => 'string'],
                 'dueAt' => ['type' => 'string', 'format' => 'date-time'],
                 'durationDays' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365],
             ],
-            'respond' => [
-                'comment' => ['type' => 'string'],
-                'price' => ['type' => 'string'],
-                'dueAt' => ['type' => 'string', 'format' => 'date-time'],
-            ],
-            'requestService' => [
-                'description' => ['type' => 'string'],
-                'dueAt' => ['type' => 'string', 'format' => 'date-time'],
-                'expectedPrice' => ['type' => 'string'],
-            ],
+            'respond','requestService' => ['comment'=>['type'=>'string'],'revision'=>['type'=>'integer'],'quote'=>['type'=>'string']],
             'action' => [
-                'action' => [
-                    'enum' => [
-                        'accept',
-                        'decline',
-                        'withdraw',
-                        'revision',
-                        'receive',
-                        'pay',
-                        'confirm_payment',
-                        'cancel_request',
-                        'cancel_accept',
-                        'cancel_decline',
-                    ],
-                ],
-                'comment' => ['type' => 'string'],
+                'action'=>['enum'=>['cancel','accept','decline','result','revision','complete','dispute','extend','agree','reject','review','support']],
+                'version'=>['type'=>'integer'],'comment'=>['type'=>'string'],'rating'=>['type'=>'integer'],'dueAt'=>['type'=>'string','format'=>'date-time']
             ],
             'publication' => ['action' => ['enum' => ['close', 'publish']]],
-            'result' => ['comment' => ['type' => 'string']],
+            'result' => ['comment' => ['type'=>'string'],'version'=>['type'=>'integer']],
+            'saveSettings'=>[
+                'phone'=>['type'=>'string','writeOnly'=>true],'telegram'=>['type'=>'string','writeOnly'=>true],
+                'bank'=>['type'=>'string','writeOnly'=>true],'sbpPhone'=>['type'=>'string','writeOnly'=>true],
+                'capable'=>['type'=>'boolean'],'allowSharing'=>['type'=>'boolean'],'publicActivity'=>['type'=>'boolean'],'useContactPhone'=>['type'=>'boolean'],
+            ],
+            'share'=>['card'=>['type'=>'string','writeOnly'=>true],'phone'=>['type'=>'boolean'],'telegram'=>['type'=>'boolean'],
+                'bank'=>['type'=>'boolean'],'sbpPhone'=>['type'=>'boolean'],'revoke'=>['type'=>'boolean']],
+            'settlement'=>['action'=>['enum'=>['proposeTerms','acceptTerms','startWork','sent','received','paymentProblem','proposeRefund','acceptRefund','refundSent','refundReceived']],
+                'version'=>['type'=>'integer'],'pattern'=>['enum'=>['prepay','after','partial','cash','custom']],
+                'method'=>['enum'=>['sbp','card','cash','other']],'advance'=>['type'=>'string'],'amount'=>['type'=>'string'],
+                'note'=>['type'=>'string'],'comment'=>['type'=>'string']],
+            'reportTarget'=>['kind'=>['enum'=>['person','order','listing']],'reason'=>['type'=>'string']],
+            'send'=>['comment'=>['type'=>'string'],'reply'=>['type'=>'string','format'=>'uuid']],
+            'presence'=>['typing'=>['type'=>'boolean'],'seen'=>['type'=>'integer']],
+            'favorite'=>['kind'=>['enum'=>['person','listing']],'save'=>['type'=>'boolean']],
+            'reportReview'=>['reason'=>['type'=>'string']],
+            'admin'=>['action'=>['type'=>'string'],'id'=>['type'=>'string','format'=>'uuid'],'value'=>['type'=>'string'],'reason'=>['type'=>'string'],'version'=>['type'=>'integer'],'revision'=>['type'=>'integer']],
             default => [],
         };
-        $acceptsFiles = in_array($action, ['create', 'requestService', 'result', 'attachments'], true);
+        $acceptsFiles = in_array($action, ['create', 'update', 'result', 'action', 'send', 'settlement'], true);
         if ($acceptsFiles) {
             $props += [
                 'uploadBatch' => ['type' => 'string', 'format' => 'uuid'],
@@ -804,7 +797,7 @@ foreach (
         }
         if ($props) {
             $op['requestBody'] = [
-                'required' => !in_array($action, ['result', 'attachments'], true),
+                'required' => true,
                 'content' => ['application/json' => ['schema' => ['type' => 'object', 'properties' => $props]]],
             ];
         }

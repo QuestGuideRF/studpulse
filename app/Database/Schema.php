@@ -8,6 +8,11 @@ final class Schema
 {
     // Миграция сохраняет старые необязательные поля, если в них есть уникальные данные.
     private const RETAINED_COLUMNS = [
+        'market_settings.fee_bps' => ['smallint unsigned', false, '500'],
+        'market_members.eligible_until' => ['datetime(6)', true, null],
+        'market_members.payout_cipher' => ['text', true, null],
+        'market_members.payout_mode' => ['varchar(12)', true, null],
+        'market_members.payout_shop' => ['varchar(64)', true, null],
         'idempotency_keys.response_status' => ['smallint', true, null],
         'push_subscriptions.last_success_at' => ['datetime(6)', true, null],
         'push_subscriptions.last_mail_success_at' => ['datetime(6)', true, null],
@@ -22,6 +27,10 @@ final class Schema
             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()'
             ) as $column
         ) {
+            if (preg_match('/^legacy_market_(contacts|listings|responses|orders|order_events|files)$/D', $column['TABLE_NAME'])) {
+                continue;
+            }
+            if (in_array($column['TABLE_NAME'],['market_ledger','market_operations','market_report_checks','market_accounts','market_provider_health'],true)) continue;
             $actualTables[$column['TABLE_NAME']] = true;
             $actualColumns[$column['TABLE_NAME'] . '.' . $column['COLUMN_NAME']] = [
                 self::columnType($column['COLUMN_TYPE']),
@@ -30,6 +39,7 @@ final class Schema
             ];
         }
         $differences = [];
+        array_push($differences,...self::triggerDifferences());
         foreach ($columns as $field => $definition) {
             if (!isset($actualColumns[$field])) {
                 $differences[] = "$field (нет столбца)";
@@ -109,6 +119,27 @@ final class Schema
         }
         return $differences;
     }
+    private static function triggerDifferences(): array
+    {
+        $sql=file_get_contents(ROOT.'/database/schema.sql');
+        preg_match_all('/^CREATE TRIGGER (market_\w+) (BEFORE|AFTER) (UPDATE|DELETE|INSERT) ON (market_\w+) FOR EACH ROW ([^;]+);/m',
+            (string)$sql,$expected,PREG_SET_ORDER);
+        if (count($expected)!==3) throw new \RuntimeException('Market trigger definitions unreadable');
+        $actual=array_column(DB::all('SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,EVENT_OBJECT_TABLE,ACTION_STATEMENT,SQL_MODE
+            FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()'),null,'TRIGGER_NAME');
+        $normalize=static fn(string $body):string=>strtolower(preg_replace('/[\s`]+/','',trim($body)));
+        $differences=[];
+        foreach ($expected as [,$name,$timing,$event,$table,$body]) {
+            $trigger=$actual[$name]??null;
+            if (!$trigger || $trigger['ACTION_TIMING']!==$timing || $trigger['EVENT_MANIPULATION']!==$event ||
+                $trigger['EVENT_OBJECT_TABLE']!==$table || $normalize($trigger['ACTION_STATEMENT'])!==$normalize($body)
+                || (str_starts_with($body,'SET NEW.') && !preg_match('/\bSTRICT_(?:ALL|TRANS)_TABLES\b/',$trigger['SQL_MODE']))) {
+                $differences[]="$name (отсутствует или отличается определение)";
+            }
+        }
+        return $differences;
+    }
+
     private static function expected(): array
     {
         $sql = file_get_contents(ROOT . '/database/schema.sql');

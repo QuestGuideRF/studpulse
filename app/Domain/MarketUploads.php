@@ -12,6 +12,8 @@ final class MarketUploads
     public const CHUNK_BYTES = 524288;
     private const RESERVE_BYTES = 134217728;
     private const LIFETIME = 86400;
+    private const MAX_PENDING = 24;
+    private const MAX_TEMP_BYTES = 104857600;
     private static function uuid(mixed $id): string
     {
         if (!is_string($id) || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $id)) {
@@ -21,11 +23,19 @@ final class MarketUploads
     }
     private static function folder(string $root, string $user, mixed $batch): string
     {
-        return $root . '/.upload-' . hash('sha256', $user . ':' . self::uuid($batch));
+        $id=self::uuid($batch);
+        $current=self::prefix($root,$user).$id;
+        $legacy=$root.'/.upload-'.hash('sha256',$user.':'.$id);
+        return !is_dir($current) && !is_link($legacy) && is_dir($legacy)?$legacy:$current;
     }
-    private static function locked(string $root, callable $operation): mixed
+    private static function prefix(string $root,string $user): string
     {
-        $path = $root . '/.upload.lock';
+        return $root . '/.upload-' . hash('sha256',$user) . '-';
+    }
+    private static function locked(string $root, callable $operation, string $scope='shared'): mixed
+    {
+        // Lock stripes keep the number of files bounded while unrelated users upload in parallel.
+        $path = $root . '/.upload-' . ($scope==='shared'?'space':substr(hash('sha256',$scope),0,2)) . '.lock';
         $lock = is_link($path) ? false : @fopen($path, 'c+b');
         if (!$lock) {
             self::storageError();
@@ -56,6 +66,26 @@ final class MarketUploads
         }
         return json_decode((string) file_get_contents($path, false, null, 0, 4096), true, 8, JSON_THROW_ON_ERROR);
     }
+    private static function quota(string $prefix,int $size,string $folder): void
+    {
+        $batches=glob($prefix.'*',GLOB_ONLYDIR) ?: [];
+        $files=0;
+        $total=$size;
+        $inBatch=0;
+        foreach ($batches as $batch) {
+            if (is_link($batch)) continue;
+            foreach (glob($batch.'/*.json') ?: [] as $path) {
+                $meta=self::metadata($path);
+                if (!$meta) continue;
+                $total+=(int)$meta['size'];
+                ++$files;
+                if ($batch===$folder) ++$inBatch;
+                if ($files>=self::MAX_PENDING || $total>self::MAX_TEMP_BYTES || $inBatch>=12) {
+                    throw new ApiError(413,'MARKET_UPLOAD_QUOTA','Лимит временных вложений исчерпан.');
+                }
+            }
+        }
+    }
     public static function begin(string $root, string $user, array $body): array
     {
         $folder = self::folder($root, $user, $body['batch'] ?? null);
@@ -65,6 +95,7 @@ final class MarketUploads
         $original = $body['name'] ?? null;
         if (
             !is_int($size)
+            || $size > 52428800
             || $size < 1
             || !is_string($sha)
             || !preg_match('/^[a-f0-9]{64}$/D', $sha)
@@ -76,10 +107,8 @@ final class MarketUploads
         $name = MarketStorage::filename($original);
         return self::locked(
             $root,
-            static function () use ($root, $folder, $id, $size, $sha, $name): array {
-                if (is_link($folder) || !is_dir($folder) && !@mkdir($folder, 0700)) {
-                    self::storageError();
-                }
+            static function () use ($root, $user, $folder, $id, $size, $sha, $name): array {
+                if (is_link($folder)) self::storageError();
                 $path = $folder . '/' . $id;
                 $meta = ['name' => $name, 'size' => $size, 'sha256' => $sha];
                 $previous = self::metadata($path . '.json');
@@ -87,6 +116,11 @@ final class MarketUploads
                     throw new ApiError(409, 'MARKET_UPLOAD_CHANGED', 'Параметры вложения изменились.');
                 }
                 if ($previous === null) {
+                    if (!str_starts_with($folder,self::prefix($root,$user))) {
+                        throw new ApiError(409,'MARKET_UPLOAD_CHANGED','Начните новую загрузку для дополнительных файлов.');
+                    }
+                    self::quota(self::prefix($root,$user),$size,$folder);
+                    if (!is_dir($folder) && !@mkdir($folder,0700)) self::storageError();
                     self::checkSpace($root, $size);
                     $json = json_encode($meta, JSON_THROW_ON_ERROR);
                     $temp = $path . '.tmp';
@@ -95,6 +129,8 @@ final class MarketUploads
                         || @file_put_contents($temp, $json) !== strlen($json)
                         || !@rename($temp, $path . '.json')
                     ) {
+                        if (!is_link($temp)) @unlink($temp);
+                        @rmdir($folder);
                         self::storageError();
                     }
                 }
@@ -102,7 +138,7 @@ final class MarketUploads
                 clearstatcache(true, $path . '.part');
                 $received = is_file($path . '.part') && !is_link($path . '.part') ? filesize($path . '.part') : 0;
                 return ['receivedBytes' => $received, 'chunkBytes' => self::CHUNK_BYTES];
-            }
+            }, self::prefix($root,$user)
         );
     }
     /**
@@ -155,16 +191,16 @@ final class MarketUploads
                     if ($start !== $offset) {
                         throw new ApiError(409, 'MARKET_UPLOAD_OFFSET', 'Смещение загрузки вложения изменилось.');
                     }
-                    self::checkSpace($root, $size);
-                    if (!UploadPart::append($file, $offset, $chunk)) {
-                        self::storageError();
-                    }
+                    self::locked($root,static function () use ($root,$size,$file,$offset,$chunk): void {
+                        self::checkSpace($root,$size);
+                        if (!UploadPart::append($file,$offset,$chunk)) self::storageError();
+                    });
                     touch($folder);
                     return ['receivedBytes' => $end + 1];
                 } finally {
                     fclose($file);
                 }
-            }
+            }, self::prefix($root,$user)
         );
     }
     /**
@@ -173,7 +209,7 @@ final class MarketUploads
      */
     public static function ready(string $root, string $user, mixed $batch, mixed $count): iterable
     {
-        if (!is_int($count) || $count < 1) {
+        if (!is_int($count) || $count > 12 || $count < 1) {
             Market::invalid('Некорректное количество вложений.');
         }
         $folder = self::folder($root, $user, $batch);
@@ -186,7 +222,7 @@ final class MarketUploads
                 }
                 touch($folder);
                 return $entries;
-            }
+            }, self::prefix($root,$user)
         );
         foreach ($entries as $entry) {
             $meta = self::metadata($entry);
@@ -211,38 +247,33 @@ final class MarketUploads
     public static function collect(string $root, float $deadline, ?bool &$complete = null): int
     {
         $complete = true;
-        return self::locked(
-            $root,
-            static function () use ($root, $deadline, &$complete): int {
-                $count = 0;
-                foreach (new \FilesystemIterator($root) as $folder) {
-                    if (microtime(true) >= $deadline) {
-                        $complete = false;
-                        break;
-                    }
-                    if (
-                        $folder->isLink()
-                        || !$folder->isDir()
-                        || !preg_match('/^\.upload-[a-f0-9]{64}$/D', $folder->getFilename())
-                        || $folder->getMTime() > time() - self::LIFETIME
-                    ) {
-                        continue;
-                    }
-                    foreach (new \FilesystemIterator($folder->getPathname()) as $file) {
-                        if (microtime(true) >= $deadline) {
-                            $complete = false;
-                            return $count;
-                        }
-                        if (!$file->isDir() || $file->isLink()) {
-                            @unlink($file->getPathname());
-                        }
-                    }
-                    if (@rmdir($folder->getPathname())) {
-                        ++$count;
-                    }
-                }
-                return $count;
+        $count = 0;
+        foreach (new \FilesystemIterator($root) as $folder) {
+            if (microtime(true) >= $deadline) {
+                $complete = false;
+                break;
             }
-        );
+            if (
+                $folder->isLink()
+                || !$folder->isDir()
+                || !preg_match('/^\.upload-[a-f0-9]{64}(?:-[a-f0-9-]{36})?$/D', $folder->getFilename())
+                || $folder->getMTime() > time() - self::LIFETIME
+            ) {
+                continue;
+            }
+            $path=$folder->getPathname();
+            $scope=$root.'/'.substr($folder->getFilename(),0,72).'-';
+            $removed=self::locked($root,static function () use ($path,$deadline): bool {
+                clearstatcache(true,$path);
+                if (!is_dir($path) || is_link($path) || filemtime($path)>time()-self::LIFETIME) return false;
+                foreach (new \FilesystemIterator($path) as $file) {
+                    if (microtime(true) >= $deadline) return false;
+                    if (!$file->isDir() || $file->isLink()) @unlink($file->getPathname());
+                }
+                return @rmdir($path);
+            },$scope);
+            if ($removed) ++$count;
+        }
+        return $count;
     }
 }

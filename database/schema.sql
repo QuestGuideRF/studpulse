@@ -1091,12 +1091,32 @@ CREATE TABLE `draw_catalog` (
   CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-CREATE TABLE `market_contacts` (
+CREATE TABLE `market_settings` (
+  `id` int unsigned NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_members` (
   `user_id` char(36) NOT NULL,
-  `ciphertext` text NOT NULL,
-  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  `role` enum('student','moderator','admin') NOT NULL DEFAULT 'student',
+  `blocked` tinyint NOT NULL DEFAULT 0,
+  `seen_at` datetime(6) DEFAULT NULL,
   PRIMARY KEY (`user_id`),
-  CONSTRAINT `market_contacts_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+  KEY `members_role` (`role`),
+  CONSTRAINT `sp_members_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_categories` (
+  `id` char(36) NOT NULL,
+  `name` varchar(80) NOT NULL,
+  `slug` varchar(100) NOT NULL,
+  `state` enum('pending','open','hidden','merged') NOT NULL,
+  `merged_into` char(36) DEFAULT NULL,
+  `owner_user_id` char(36) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `categories_slug` (`slug`),
+  KEY `categories_state_name` (`state`,`name`),
+  CONSTRAINT `sp_categories_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `market_listings` (
@@ -1104,19 +1124,27 @@ CREATE TABLE `market_listings` (
   `owner_user_id` char(36) NOT NULL,
   `kind` enum('task','service') NOT NULL,
   `title` varchar(180) NOT NULL,
+  `subject` varchar(120) NOT NULL,
   `description` text NOT NULL,
-  `category` varchar(24) NOT NULL,
-  `price` decimal(10,2) NOT NULL,
-  `due_at` datetime DEFAULT NULL,
-  `duration_days` smallint unsigned DEFAULT NULL,
-  `state` enum('open','closed','assigned','deleted','moderated') NOT NULL DEFAULT 'open',
+  `category_id` char(36) NOT NULL,
+  `price` int unsigned NOT NULL,
+  `due_at` datetime(6) DEFAULT NULL,
+  `duration_days` smallint unsigned,
+  `assignment` enum('first','manual') NOT NULL,
+  `state` enum('pending','open','closed','assigned','deleted','rejected') NOT NULL DEFAULT 'pending',
+  `reason` varchar(500),
+  `revision` int unsigned NOT NULL DEFAULT 1,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
-  KEY `market_listing_catalog` (`kind`,`state`,`created_at`,`id`),
-  KEY `market_listing_price` (`kind`,`state`,`price`,`id`),
-  KEY `market_listing_owner` (`owner_user_id`,`created_at`),
-  CONSTRAINT `market_listing_user` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`)
+  KEY `listings_kind_state_created_at_id` (`kind`,`state`,`created_at`,`id`),
+  KEY `listings_state_price_id` (`state`,`price`,`id`),
+  KEY `listings_category_id_state` (`category_id`,`state`),
+  KEY `listings_owner_user_id_created_at` (`owner_user_id`,`created_at`),
+  KEY `listings_state_created_at_id` (`state`,`created_at`,`id`),
+  CONSTRAINT `sp_listings_price` CHECK (price >= 100 AND price <= 10000000),
+  CONSTRAINT `sp_listings_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `sp_listings_category_id` FOREIGN KEY (`category_id`) REFERENCES `market_categories` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `market_responses` (
@@ -1124,58 +1152,99 @@ CREATE TABLE `market_responses` (
   `listing_id` char(36) NOT NULL,
   `applicant_user_id` char(36) NOT NULL,
   `comment` text NOT NULL,
-  `price` decimal(10,2) NOT NULL,
-  `due_at` datetime NOT NULL,
   `state` enum('active','withdrawn','closed','selected') NOT NULL DEFAULT 'active',
   `active_applicant` char(36) GENERATED ALWAYS AS (IF(`state`='active',`applicant_user_id`,NULL)) STORED,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
-  UNIQUE KEY `market_response_once` (`listing_id`,`active_applicant`),
-  KEY `market_response_applicant` (`applicant_user_id`,`updated_at`),
-  CONSTRAINT `market_response_listing` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
-  CONSTRAINT `market_response_user` FOREIGN KEY (`applicant_user_id`) REFERENCES `users` (`id`)
+  UNIQUE KEY `responses_listing_id_active_applicant` (`listing_id`,`active_applicant`),
+  KEY `responses_applicant_user_id_updated_at` (`applicant_user_id`,`updated_at`),
+  CONSTRAINT `sp_responses_listing_id` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `sp_responses_applicant_user_id` FOREIGN KEY (`applicant_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `market_orders` (
   `id` char(36) NOT NULL,
   `listing_id` char(36) NOT NULL,
   `response_id` char(36) DEFAULT NULL,
+  `kind` enum('task','service') NOT NULL,
   `customer_user_id` char(36) NOT NULL,
-  `performer_user_id` char(36) NOT NULL,
+  `performer_user_id` char(36) DEFAULT NULL,
   `source_files` json NOT NULL,
   `title` varchar(180) NOT NULL,
   `description` text NOT NULL,
-  `price` decimal(10,2) NOT NULL,
+  `subject` varchar(120) NOT NULL,
+  `category` varchar(80) NOT NULL,
+  `price` int unsigned NOT NULL,
+  `fee_bps` int unsigned NOT NULL,
+  `total` int unsigned NOT NULL,
+  `reward` int unsigned NOT NULL,
+  `cost` int unsigned NOT NULL,
   `due_at` datetime NOT NULL,
-  `status` enum('pending','in_progress','submitted','revision','awaiting_payment','payment_sent','completed','cancelled') NOT NULL,
-  `cancel_requested_by` char(36) DEFAULT NULL,
+  `duration_days` smallint unsigned,
+  `status` enum('choosing','awaiting_payment','paid','in_progress','submitted','revision','disputed','completed','cancelled','refund','awaiting_acceptance','negotiating') NOT NULL,
+  `payment` enum('unpaid','pending','held','payable','released','refunding','refunded') NOT NULL DEFAULT 'unpaid',
+  `mode` enum('off','sandbox','test','live','direct') NOT NULL,
+  `extension_by` char(36) DEFAULT NULL,
+  `extension_at` datetime(6) DEFAULT NULL,
+  `review_at` datetime(6) DEFAULT NULL,
   `accepted_at` datetime(6) DEFAULT NULL,
+  `completed_at` datetime(6) DEFAULT NULL,
+  `warranty_until` datetime(6) DEFAULT NULL,
+  `deal_expires` datetime(6) DEFAULT NULL,
+  `support` tinyint NOT NULL DEFAULT 0,
+  `version` int unsigned NOT NULL DEFAULT 1,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  `checkout_until` datetime(6) DEFAULT NULL,
+  `checkout_closed` tinyint NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `market_order_response_once` (`response_id`),
-  KEY `market_orders_listing` (`listing_id`,`accepted_at`),
-  KEY `market_orders_customer` (`customer_user_id`,`updated_at`),
-  KEY `market_orders_performer` (`performer_user_id`,`updated_at`),
-  CONSTRAINT `market_order_listing` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
-  CONSTRAINT `market_order_response` FOREIGN KEY (`response_id`) REFERENCES `market_responses` (`id`),
-  CONSTRAINT `market_order_customer` FOREIGN KEY (`customer_user_id`) REFERENCES `users` (`id`),
-  CONSTRAINT `market_order_performer` FOREIGN KEY (`performer_user_id`) REFERENCES `users` (`id`),
-  CONSTRAINT `market_order_cancel_actor` FOREIGN KEY (`cancel_requested_by`) REFERENCES `users` (`id`)
+  UNIQUE KEY `orders_response_id` (`response_id`),
+  KEY `orders_listing_id_status` (`listing_id`,`status`),
+  KEY `orders_customer_user_id_updated_at` (`customer_user_id`,`updated_at`),
+  KEY `orders_performer_user_id_updated_at` (`performer_user_id`,`updated_at`),
+  KEY `orders_status_review_at` (`status`,`review_at`),
+  KEY `orders_status_due_at` (`status`,`due_at`),
+  KEY `orders_mode_created_at` (`mode`,`created_at`),
+  KEY `orders_mode_completed_at` (`mode`,`completed_at`),
+  KEY `orders_payment_mode` (`payment`,`mode`),
+  KEY `orders_checkout_deadline` (`status`,`checkout_closed`,`checkout_until`,`id`,`payment`),
+  CONSTRAINT `sp_orders_price` CHECK (price >= 100 AND price <= 10000000),
+  CONSTRAINT `sp_orders_reward` CHECK (reward > 0),
+  CONSTRAINT `sp_orders_listing_id` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `sp_orders_response_id` FOREIGN KEY (`response_id`) REFERENCES `market_responses` (`id`),
+  CONSTRAINT `sp_orders_customer_user_id` FOREIGN KEY (`customer_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `sp_orders_performer_user_id` FOREIGN KEY (`performer_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `market_order_events` (
   `id` char(36) NOT NULL,
+  `seq` bigint unsigned NOT NULL AUTO_INCREMENT,
   `order_id` char(36) NOT NULL,
-  `actor_user_id` char(36) NOT NULL,
-  `event` varchar(24) NOT NULL,
+  `actor_user_id` char(36) DEFAULT NULL,
+  `recipient` char(36) DEFAULT NULL,
+  `event` varchar(32) NOT NULL,
+  `status` varchar(24) NOT NULL,
   `comment` text NOT NULL,
+  `reply_to` char(36) DEFAULT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (`id`),
-  KEY `market_event_order` (`order_id`,`created_at`,`id`),
-  CONSTRAINT `market_event_order_fk` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
-  CONSTRAINT `market_event_actor` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
+  PRIMARY KEY (`seq`),
+  UNIQUE KEY `order_events_id` (`id`),
+  KEY `order_events_order_id_seq` (`order_id`,`seq`),
+  KEY `order_events_actor_user_id` (`actor_user_id`),
+  KEY `order_events_event_created_at` (`event`,`created_at`),
+  CONSTRAINT `sp_order_events_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_order_events_actor_user_id` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_readers` (
+  `order_id` char(36) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `seen_seq` bigint NOT NULL DEFAULT 0,
+  `typing_until` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`order_id`,`user_id`),
+  CONSTRAINT `sp_readers_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_readers_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `market_files` (
@@ -1184,20 +1253,170 @@ CREATE TABLE `market_files` (
   `listing_id` char(36) DEFAULT NULL,
   `order_id` char(36) DEFAULT NULL,
   `event_id` char(36) DEFAULT NULL,
-  `kind` enum('source','sample','result') NOT NULL,
+  `kind` enum('source','sample','result','chat','evidence') NOT NULL,
+  `current_file` tinyint NOT NULL DEFAULT 1,
   `original_name` varchar(240) NOT NULL,
   `mime_type` varchar(120) NOT NULL,
   `size_bytes` bigint unsigned NOT NULL,
   `checksum_sha256` char(64) NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
-  KEY `market_file_listing` (`listing_id`,`kind`),
-  KEY `market_file_order` (`order_id`,`kind`,`event_id`),
-  CONSTRAINT `market_file_owner` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`),
-  CONSTRAINT `market_file_listing_fk` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
-  CONSTRAINT `market_file_order_fk` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
-  CONSTRAINT `market_file_event` FOREIGN KEY (`event_id`) REFERENCES `market_order_events` (`id`)
+  KEY `files_listing_id_current_file` (`listing_id`,`current_file`),
+  KEY `files_order_id_event_id` (`order_id`,`event_id`),
+  KEY `files_event_id` (`event_id`),
+  CONSTRAINT `sp_files_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `sp_files_listing_id` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
+  CONSTRAINT `sp_files_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_files_event_id` FOREIGN KEY (`event_id`) REFERENCES `market_order_events` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_favorites` (
+  `user_id` char(36) NOT NULL,
+  `kind` enum('listing','person') NOT NULL,
+  `target` char(36) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`user_id`,`kind`,`target`),
+  KEY `favorites_user_id_kind_created_at` (`user_id`,`kind`,`created_at`),
+  CONSTRAINT `sp_favorites_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_reviews` (
+  `id` char(36) NOT NULL,
+  `order_id` char(36) NOT NULL,
+  `author_user_id` char(36) NOT NULL,
+  `target_user_id` char(36) NOT NULL,
+  `rating` tinyint unsigned NOT NULL,
+  `comment` text NOT NULL,
+  `published` tinyint NOT NULL DEFAULT 1,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `reviews_order_id_author_user_id` (`order_id`,`author_user_id`),
+  KEY `reviews_target_user_id_published_created_at` (`target_user_id`,`published`,`created_at`),
+  KEY `reviews_created_at` (`created_at`),
+  CONSTRAINT `sp_reviews_rating` CHECK (rating >= 1 AND rating <= 5),
+  CONSTRAINT `sp_reviews_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_reviews_author_user_id` FOREIGN KEY (`author_user_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `sp_reviews_target_user_id` FOREIGN KEY (`target_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_reports` (
+  `id` char(36) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `kind` enum('listing','review','person','order') NOT NULL,
+  `target` char(36) NOT NULL,
+  `reason` varchar(500) NOT NULL,
+  `closed_at` datetime(6) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `reports_closed_at_created_at` (`closed_at`,`created_at`),
+  UNIQUE KEY `reports_user_id_kind_target` (`user_id`,`kind`,`target`),
+  CONSTRAINT `sp_reports_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_audit` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `actor_user_id` char(36) DEFAULT NULL,
+  `action` varchar(48) NOT NULL,
+  `target` varchar(80) NOT NULL,
+  `detail` text NOT NULL,
+  `signature` char(64) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `chain_seq` bigint unsigned DEFAULT NULL,
+  `key_id` varchar(32) DEFAULT NULL,
+  `previous_signature` char(64) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `audit_target_created_at` (`target`,`created_at`),
+  UNIQUE KEY `audit_chain_seq` (`chain_seq`),
+  CONSTRAINT `sp_audit_actor_user_id` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+
+CREATE TABLE `market_audit_head` (
+  `id` tinyint unsigned NOT NULL,
+  `chain_seq` bigint unsigned NOT NULL,
+  `signature` char(64) NOT NULL,
+  `legacy_count` bigint unsigned NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_order_source_files` (
+  `file_id` char(36) NOT NULL,
+  `order_id` char(36) NOT NULL,
+  PRIMARY KEY (`file_id`,`order_id`),
+  KEY `order_source_order` (`order_id`),
+  CONSTRAINT `sp_order_source_file` FOREIGN KEY (`file_id`) REFERENCES `market_files` (`id`),
+  CONSTRAINT `sp_order_source_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT IGNORE INTO market_audit_head(id,chain_seq,signature,legacy_count)
+SELECT 1,0,REPEAT('0',64),COUNT(*) FROM market_audit WHERE chain_seq IS NULL;
+CREATE TABLE `market_contact_profiles` (
+  `user_id` char(36) NOT NULL,
+  `contacts` text NOT NULL,
+  `capable` tinyint(1) NOT NULL DEFAULT 0,
+  `public_activity` tinyint(1) NOT NULL DEFAULT 0,
+  `allow_sharing` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `sp_market_contact_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_order_shares` (
+  `order_id` char(36) NOT NULL,
+  `owner_id` char(36) NOT NULL,
+  `details` text NOT NULL,
+  `shared_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`order_id`,`owner_id`),
+  KEY `market_shares_owner` (`owner_id`),
+  CONSTRAINT `sp_market_share_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_market_share_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_direct_terms` (
+  `order_id` char(36) NOT NULL,
+  `pattern` enum('prepay','after','partial','cash','custom') DEFAULT NULL,
+  `method` enum('sbp','card','cash','other') DEFAULT NULL,
+  `advance` int unsigned NOT NULL DEFAULT 0,
+  `note` varchar(500) NOT NULL DEFAULT '',
+  `proposed_by` char(36) DEFAULT NULL,
+  `proposal` json DEFAULT NULL,
+  `agreed_at` datetime(6) DEFAULT NULL,
+  `disputed` tinyint(1) NOT NULL DEFAULT 0,
+  `refund_by` char(36) DEFAULT NULL,
+  `refund_amount` int unsigned NOT NULL DEFAULT 0,
+  `refund_agreed` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`order_id`),
+  CONSTRAINT `sp_direct_terms_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `market_direct_transfers` (
+  `order_id` char(36) NOT NULL,
+  `phase` enum('advance','final','refund') NOT NULL,
+  `amount` int unsigned NOT NULL,
+  `state` enum('sent','confirmed') NOT NULL,
+  `sent_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `confirmed_at` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`order_id`,`phase`),
+  CONSTRAINT `sp_direct_transfer_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
+  CONSTRAINT `sp_direct_transfer_amount` CHECK (amount > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TRIGGER market_audit_no_update BEFORE UPDATE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
+CREATE TRIGGER market_audit_no_delete BEFORE DELETE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
+
+SET @market_original_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES',@@SESSION.sql_mode), @@SESSION.sql_mode,
+  CONCAT_WS(',',NULLIF(@@SESSION.sql_mode,''),'STRICT_ALL_TABLES'));
+CREATE TRIGGER market_orders_immutable_terms BEFORE UPDATE ON market_orders FOR EACH ROW SET NEW.price=IF(NEW.price=OLD.price AND NEW.total=OLD.total AND NEW.reward=OLD.reward AND NEW.cost=OLD.cost AND NEW.fee_bps=OLD.fee_bps AND NEW.mode=OLD.mode AND NEW.listing_id=OLD.listing_id AND NEW.customer_user_id=OLD.customer_user_id,OLD.price,NULL);
+
+SET SESSION sql_mode = @market_original_sql_mode;
+
+
+INSERT INTO market_settings(id) VALUES(1);
+INSERT INTO market_categories(id,name,slug,state) VALUES
+(UUID(),'Онлайн-помощь','онлайнпомощь','open'),
+(UUID(),'Помощь лично','помощьлично','open');
+
 CREATE TABLE `km` (
   `id` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `group_id` char(36) NOT NULL,

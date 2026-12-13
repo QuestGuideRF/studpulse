@@ -1,8 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Http;
-use StudPulse\Database\DB;
-use StudPulse\Domain\{Access, Input, Market, MarketOrders, MarketStorage};
+use StudPulse\Domain\{Input, Market, MarketChat, MarketAdmin, MarketPayments, MarketProfiles, MarketOrders, MarketStorage};
 use StudPulse\Security\Auth;
 /**
  * Обслуживает каталог, отклики, заказы и вложения СтудМаркета через проверки студенческого доступа.
@@ -16,14 +15,6 @@ final class MarketController
     public function listing(Auth $auth, string $id): array
     {
         return Market::detail(Market::student($auth), $id);
-    }
-    public function contacts(Auth $auth): array
-    {
-        return ['contact' => Market::contact(Market::student($auth))];
-    }
-    public function saveContacts(Auth $auth, Request $request): array
-    {
-        return ['contact' => Market::saveContact(Market::student($auth, true), $request->body)];
     }
     public function create(Auth $auth, Request $request): array
     {
@@ -41,10 +32,6 @@ final class MarketController
     {
         return Market::modify(Market::student($auth, true), $id, [], Input::text($request->body, 'action', 16));
     }
-    public function attachments(Auth $auth, Request $request, string $id): array
-    {
-        return Market::listingAttachments(Market::student($auth, true), $id, $request->body);
-    }
     public function beginUpload(Auth $auth, Request $request): array
     {
         $user = Market::student($auth, true);
@@ -54,10 +41,6 @@ final class MarketController
     {
         $user = Market::student($auth, true);
         return \StudPulse\Domain\MarketUploads::append(MarketStorage::uploadDirectory(), $user, $batch, $id, $request);
-    }
-    public function deleteFile(Auth $auth, string $id): array
-    {
-        return Market::removeAttachment(Market::student($auth, true), $id);
     }
     public function file(Auth $auth, string $id): never
     {
@@ -101,45 +84,118 @@ final class MarketController
     }
     public function result(Auth $auth, Request $request, string $id): array
     {
-        return MarketOrders::result(Market::student($auth, true), $id, $request->body);
+        return MarketOrders::action(Market::student($auth, true), $id, ['action'=>'result']+$request->body);
     }
     public function avatar(Auth $auth, string $id): never
     {
-        $viewer = Market::student($auth);
-        if (
-            $viewer !== $id
-            && !DB::one(
-                "SELECT id FROM users WHERE id=? AND status='active' AND university_verified_at IS NOT NULL AND (
-            EXISTS (SELECT 1 FROM market_listings WHERE owner_user_id=? AND state='open') OR
-            EXISTS (SELECT 1 FROM market_responses r JOIN market_listings l ON l.id=r.listing_id WHERE r.applicant_user_id=? AND l.owner_user_id=?) OR
-            EXISTS (SELECT 1 FROM market_orders WHERE (customer_user_id=? AND performer_user_id=?) OR (customer_user_id=? AND performer_user_id=?)))",
-                [
-                    $id,
-                    $id,
-                    $id,
-                    $viewer,
-                    $viewer,
-                    $id,
-                    $id,
-                    $viewer,
-                ]
-            )
-        ) {
-            Market::unavailable();
-        }
+        Market::student($auth);
+        Market::member($id);
         AvatarController::stream($id);
     }
-    public function moderate(Auth $auth, Request $request, string $id): array
+    public function home(Auth $auth): array
     {
-        $auth->browserOnly(true);
-        if (($auth->user['app_role'] ?? null) !== 'system_admin') {
-            Market::unavailable();
-        }
-        $listing = Market::listing($id, true);
-        if ($listing['state'] !== 'deleted' && $listing['state'] !== 'moderated') {
-            DB::run("UPDATE market_listings SET state='moderated' WHERE id=?", [$id]);
-            Access::audit($auth, 'market.moderate', 'market', $id, $request->correlationId);
-        }
-        return ['id' => $id];
+        $user=Market::student($auth);
+        return Market::home($user);
+    }
+
+    public function profile(Auth $auth, string $id): array
+    {
+        $user=Market::student($auth);
+        return Market::profile($user,$id,$_GET);
+    }
+
+    public function favorites(Auth $auth): array
+    {
+        $user=Market::student($auth);
+        return Market::paginate("SELECT u.id,u.display_name name FROM market_favorites f JOIN users u ON u.id=f.target
+            WHERE f.user_id=? AND f.kind='person' AND u.status='active' AND u.university_verified_at IS NOT NULL ORDER BY f.created_at DESC",[$user],$_GET);
+    }
+
+    public function favorite(Auth $auth, Request $request, string $id): array
+    {
+        $user=Market::student($auth,true);
+        return Market::favorite($user,$id,$request->body);
+    }
+
+    public function reportReview(Auth $auth, Request $request, string $id): array
+    {
+        $user=Market::student($auth,true);
+        return Market::report($user,$id,Input::text($request->body,'reason',500),'review');
+    }
+
+    public function messages(Auth $auth, string $id): array
+    {
+        $user=Market::student($auth);
+        return MarketChat::messages($user,$id,$_GET);
+    }
+
+    public function send(Auth $auth, Request $request, string $id): array
+    {
+        $user=Market::student($auth,true);
+        return MarketChat::send($user,$id,$request->body);
+    }
+
+    public function presence(Auth $auth, Request $request, string $id): array
+    {
+        $user=Market::student($auth,true);
+        return MarketChat::presence($user,$id,$request->body);
+    }
+
+    public function settings(Auth $auth): array
+    {
+        $details=($_GET['details']??'')==='1';
+        if ($details) $auth->browserOnly(true,300);
+        return MarketProfiles::settings(Market::student($auth),$details);
+    }
+
+    public function saveSettings(Auth $auth,Request $request): array
+    {
+        $auth->browserOnly(true,300);
+        return MarketProfiles::save(Market::student($auth,true),$request->body);
+    }
+
+    public function clearSettings(Auth $auth): array
+    {
+        $auth->browserOnly(true,300);
+        MarketProfiles::erase(Market::student($auth,true));
+        return ['ok'=>true];
+    }
+
+    public function share(Auth $auth,Request $request,string $id): array
+    {
+        $auth->browserOnly(true,300);
+        return MarketProfiles::share(Market::student($auth,true),$id,$request->body);
+    }
+
+    public function reveal(Auth $auth,string $id): array
+    {
+        $auth->browserOnly(true,300);
+        return MarketProfiles::reveal(Market::student($auth),$id);
+    }
+
+    public function settlement(Auth $auth,Request $request,string $id): array
+    {
+        return MarketPayments::action(Market::student($auth,true),$id,$request->body);
+    }
+
+    public function reportTarget(Auth $auth,Request $request,string $id): array
+    {
+        $kind=Input::text($request->body,'kind',12);
+        if (!in_array($kind,['person','order','listing'],true)) Market::invalid('Проверьте тип жалобы.');
+        return Market::report(Market::student($auth,true),$id,Input::text($request->body,'reason',500),$kind);
+    }
+
+    public function panel(Auth $auth): array
+    {
+        $user=Market::student($auth);
+        return MarketAdmin::panel($user,$_GET);
+    }
+
+    public function admin(Auth $auth, Request $request): array
+    {
+        $sensitive=in_array($request->body['action']??null,['role','resolve','settlementNote','supportClose','block'],true);
+        $auth->browserOnly(true,$sensitive?300:900);
+        $user=Market::student($auth,true);
+        return MarketAdmin::command($user,$request->body);
     }
 }

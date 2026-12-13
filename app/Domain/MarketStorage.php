@@ -44,7 +44,7 @@ final class MarketStorage
     public static function listingFiles(string $id): array
     {
         return DB::all(
-            'SELECT ' . self::META . ' FROM market_files WHERE listing_id=? ORDER BY created_at,id',
+            'SELECT ' . self::META . ' FROM market_files WHERE listing_id=? AND current_file=1 ORDER BY created_at,id',
             [$id]
         );
     }
@@ -58,21 +58,6 @@ final class MarketStorage
             'SELECT ' . self::META . " FROM market_files WHERE id IN ($list) ORDER BY created_at,id",
             $ids
         );
-    }
-    public static function orderFiles(array $order, string $user): array
-    {
-        $showSources = $order['accepted_at'] !== null || $order['customer_user_id'] === $user;
-        if (!$showSources) {
-            return [];
-        }
-        $snapshot = json_decode($order['source_files'], true, 8, JSON_THROW_ON_ERROR);
-        return [
-            ...self::snapshotFiles($snapshot),
-            ...DB::all(
-                'SELECT ' . self::META . ' FROM market_files WHERE order_id=? ORDER BY created_at,id',
-                [$order['id']]
-            ),
-        ];
     }
     /**
      * Проверяет принадлежность и содержимое временных загрузок перед привязкой вложений к объявлению или
@@ -94,6 +79,7 @@ final class MarketStorage
             Market::invalid('Выберите один способ загрузки вложений.');
         }
         $uploads = Request::uploadedFiles();
+        if (count($uploads)>12 || (isset($body['uploadCount']) && (int)$body['uploadCount']>12)) Market::invalid('До 12 файлов за раз.');
         if (array_key_exists('uploadBatch', $body)) {
             if ($uploads) {
                 Market::invalid('Выберите один способ загрузки вложений.');
@@ -152,7 +138,7 @@ final class MarketStorage
                 Market::invalid('Один из файлов не удалось загрузить.');
             }
             $size = filesize($tmp);
-            if ($size === false || $size < 1) {
+            if ($size === false || $size > 52428800 || $size < 1) {
                 Market::invalid('Вложение пустое.');
             }
             $total += $size;
@@ -209,6 +195,21 @@ final class MarketStorage
     }
     private static function record(array $rows): array
     {
+        if ($rows) {
+            $owner=$rows[0][1];
+            $next=array_sum(array_column($rows,8));
+            DB::run('INSERT IGNORE INTO market_members(user_id) VALUES(?)',[$owner]);
+            DB::one('SELECT user_id FROM market_members WHERE user_id=? FOR UPDATE',[$owner]);
+            $used=DB::one('SELECT COALESCE(SUM(size_bytes),0) bytes FROM market_files WHERE owner_user_id=? FOR UPDATE',[$owner]);
+            if ((int)$used['bytes']+$next>536870912) {
+                throw new ApiError(413,'MARKET_FILE_QUOTA','Лимит хранилища СтудМаркета составляет 512 МБ.');
+            }
+        }
+        foreach ($rows as &$row) {
+            if ($row[5]==='source' && str_starts_with($row[7],'image/')) $row[5]='sample';
+        }
+        unset($row);
+        if ($rows && $rows[0][2] && count(self::listingFiles($rows[0][2]))+count($rows)>12) Market::invalid('До 12 файлов в объявлении.');
         DB::insertRows(
             'INSERT INTO market_files(id,owner_user_id,listing_id,order_id,event_id,kind,original_name,mime_type,size_bytes,checksum_sha256)',
             $rows
@@ -228,9 +229,11 @@ final class MarketStorage
      */
     private static function mime(string $path, string $ext, bool $sample): string
     {
+        self::scan($path);
         if (isset(self::IMAGE_TYPES[$ext])) {
             $image = @getimagesize($path);
-            if ($image && $image[2] === self::IMAGE_TYPES[$ext] && $image[0] * $image[1] <= 32000000) {
+            if ($image && $image[2] === self::IMAGE_TYPES[$ext] && $image[0] * $image[1] <= 12000000
+                && filesize($path)<=12582912 && self::imageValid($path,$ext)) {
                 return $image['mime'];
             }
         } elseif (!$sample) {
@@ -239,7 +242,7 @@ final class MarketStorage
                 throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось прочитать вложение.');
             }
             $type = (new \finfo(FILEINFO_MIME_TYPE))->file($path);
-            if ($ext === 'pdf' && $type === 'application/pdf' && preg_match('/^%PDF-\d\.\d/', $head)) {
+            if ($ext === 'pdf' && $type === 'application/pdf' && preg_match('/^%PDF-\d\.\d/', $head) && self::pdfValid($path)) {
                 return $type;
             }
             if ($ext === 'dwg' && preg_match('/^AC10(?:09|12|14|15|18|21|24|27|32)/D', $head)) {
@@ -269,20 +272,14 @@ final class MarketStorage
                 ],
             ];
             if (
-                ($ext === 'zip' || isset($office[$ext]))
+                isset($office[$ext])
                 && in_array(substr($head, 0, 4), ["PK\x03\x04", "PK\x05\x06"], true)
             ) {
                 $zip = new \ZipArchive();
                 if ($zip->open($path, \ZipArchive::RDONLY | \ZipArchive::CHECKCONS) === true) {
                     try {
-                        if ($ext === 'zip') {
-                            return 'application/zip';
-                        }
-                        if (
-                            $zip->locateName('[Content_Types].xml') !== false
-                            && $zip->locateName($office[$ext][0]) !== false
-                            && $zip->locateName('vbaProject.bin', \ZipArchive::FL_NODIR | \ZipArchive::FL_NOCASE) === false
-                        ) {
+
+                        if (self::officeValid($zip,$office[$ext][0])) {
                             return $office[$ext][1];
                         }
                     } finally {
@@ -293,37 +290,136 @@ final class MarketStorage
         }
         Market::invalid($sample ? 'Примеры работ принимаются в JPG, PNG или WebP.' : 'Расширение или содержимое файла не поддерживается.');
     }
+
+    private static function imageValid(string $path,string $ext): bool
+    {
+        $decoder=match($ext){'jpg','jpeg'=>'imagecreatefromjpeg','png'=>'imagecreatefrompng','webp'=>'imagecreatefromwebp'};
+        if (!function_exists($decoder)) throw new ApiError(503,'MARKET_STORAGE','Проверка изображений недоступна.');
+        return @$decoder($path) instanceof \GdImage;
+    }
+
+    private static function pdfValid(string $path): bool
+    {
+        $stream=fopen($path,'rb');
+        if (!$stream) return false;
+        $tail='';
+        try {
+            while (!feof($stream)) {
+                $chunk=fread($stream,65536);
+                if ($chunk===false) return false;
+                $raw=$tail.$chunk;
+                $decoded=preg_replace_callback('/#([a-f0-9]{2})/i',static fn(array $m):string=>chr(hexdec($m[1])),$raw);
+                if (preg_match('~/(?:JS|JavaScript|Launch|EmbeddedFile|EmbeddedFiles|OpenAction|AA|RichMedia|XFA|SubmitForm|ImportData|Encrypt)\b~i',$decoded)) {
+                    return false;
+                }
+                $tail=substr($raw,-256);
+            }
+            return preg_match('/%%EOF[\x00\x09\x0a\x0c\x0d\x20]*$/D',$tail)===1;
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    private static function officeValid(\ZipArchive $zip,string $main): bool
+    {
+        if ($zip->numFiles>2048 || $zip->locateName($main)===false || $zip->locateName('[Content_Types].xml')===false) return false;
+        $total=0;
+        $seen=[];
+        for ($i=0;$i<$zip->numFiles;++$i) {
+            $entry=$zip->statIndex($i);
+            if (!$entry) return false;
+            $name=strtolower($entry['name']);
+            if (isset($seen[$name]) || preg_match('~^/|[\\\\:\x00-\x1f]|(?:^|/)\.\.(?:/|$)|(?:^|/)(?:embeddings|activex|externallinks)/|\.(?:bin|exe|dll|zip|vbs|js|ps1|html|svg)$~i',$name)
+                || ($entry['encryption_method']??0)!==0 || $entry['size']>max(1048576,$entry['comp_size']*200)) return false;
+            $seen[$name]=true;
+            $total+=$entry['size'];
+            if ($total>134217728) return false;
+            if (str_ends_with($name,'.rels') || $name==='[content_types].xml') {
+                if ($entry['size']>1048576) return false;
+                $xml=$zip->getFromIndex($i);
+                if (!is_string($xml) || str_contains($xml,"\0") || preg_match('/<!DOCTYPE|<!ENTITY|macroEnabled|oleObject/i',$xml)) return false;
+                $document=new \DOMDocument();
+                if (!@$document->loadXML($xml,LIBXML_NONET)) return false;
+                foreach ($document->getElementsByTagNameNS('*','Relationship') as $relationship) {
+                    if (strcasecmp($relationship->getAttribute('TargetMode'),'External')!==0) continue;
+                    if (!str_ends_with($relationship->getAttribute('Type'),'/hyperlink')
+                        || !preg_match('~^https?://~i',$relationship->getAttribute('Target'))) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static function scan(string $path): void
+    {
+        $raw=Config::get('MARKET_CLAMD_PORT');
+        if ($raw==='') return;
+        if (!ctype_digit($raw) || (int)$raw<1 || (int)$raw>65535) throw new \RuntimeException('Invalid clamd port');
+        $socket=@stream_socket_client('tcp://127.0.0.1:'.$raw,$errno,$error,1);
+        $file=fopen($path,'rb');
+        try {
+            if (!$file || !$socket) throw new ApiError(503,'MARKET_SCAN','Антивирусная проверка недоступна.');
+            stream_set_timeout($socket,2);
+            $write=static function (string $data) use ($socket): void {
+                if (fwrite($socket,$data)!==strlen($data)) throw new ApiError(503,'MARKET_SCAN','Антивирусная проверка недоступна.');
+            };
+            $write("zINSTREAM\0");
+            $stop=microtime(true)+8;
+            while (!feof($file)) {
+                $chunk=fread($file,65536);
+                if ($chunk===false || microtime(true)>$stop) throw new ApiError(503,'MARKET_SCAN','Антивирусная проверка недоступна.');
+                if ($chunk!=='') $write(pack('N',strlen($chunk)).$chunk);
+            }
+            $write(pack('N',0));
+            $reply=stream_get_line($socket,512,"\0");
+            if ($reply!=='stream: OK') {
+                if (is_string($reply) && str_ends_with($reply,' FOUND')) Market::invalid('Антивирус отклонил вложение.');
+                throw new ApiError(503,'MARKET_SCAN','Антивирусная проверка недоступна.');
+            }
+        } finally {
+            if ($file) fclose($file);
+            if ($socket) fclose($socket);
+        }
+    }
     /**
      * Владелец объявления и участники заказа получают разные права на исходные материалы. Открытый
      * просмотр в браузере разрешён только для поддерживаемых изображений.
      */
     public static function download(string $user, string $id, bool $preview): never
     {
-        $file = DB::one(
-            "SELECT f.* FROM market_files f WHERE f.id=? AND (
-            (f.order_id IS NOT NULL AND EXISTS (SELECT 1 FROM market_orders o WHERE o.id=f.order_id
-              AND (o.customer_user_id=? OR (o.performer_user_id=? AND o.accepted_at IS NOT NULL)))) OR
-            (f.listing_id IS NOT NULL AND EXISTS (SELECT 1 FROM market_listings l JOIN users u ON u.id=l.owner_user_id
-              WHERE l.id=f.listing_id AND (l.owner_user_id=? OR (f.kind='sample' AND l.state='open' AND u.status='active') OR
-              (f.kind='source' AND EXISTS (SELECT 1 FROM market_orders o WHERE o.listing_id=l.id AND o.accepted_at IS NOT NULL
-                 AND o.performer_user_id=? AND JSON_CONTAINS(o.source_files,JSON_QUOTE(f.id))))))))",
-            [
-                $id,
-                $user,
-                $user,
-                $user,
-                $user,
-            ]
-        );
-        if (!$file) {
-            Market::unavailable();
+        $file = DB::one('SELECT * FROM market_files WHERE id=?',[$id]) ?? Market::unavailable();
+        if ($file['order_id']) {
+            $order=MarketOrders::record($user,$file['order_id']);
+            MarketOrders::requireChat($order);
+            if (!DB::one('SELECT id FROM market_order_events WHERE order_id=? AND id=? AND (recipient IS NULL OR recipient=? OR ?=1)',
+                [$order['id'],$file['event_id'],$user,(int)!MarketOrders::participant($order,$user)])) Market::unavailable();
+        } elseif ($file['owner_user_id']!==$user) {
+            $allowed=false;
+            if ($file['current_file']) {
+                if (MarketAdmin::level($user)>0) $allowed=true;
+                elseif ($file['kind']==='sample') {
+                    try { Market::available(Market::listing($file['listing_id'])); $allowed=true; }
+                    catch (ApiError) {}
+                }
+            }
+            if (!$allowed) {
+                $admin=MarketAdmin::level($user)>=2;
+                $allowed=DB::one("SELECT o.id FROM market_order_source_files f JOIN market_orders o ON o.id=f.order_id WHERE f.file_id=?
+                    AND ((customer_user_id=? AND (mode='direct' OR NOT(kind='service' AND payment IN ('unpaid','pending')))) OR (performer_user_id=? AND accepted_at IS NOT NULL)
+                    OR (?=1 AND (status='disputed' OR support=1))) LIMIT 1",[$id,$user,$user,(int)$admin]);
+            }
+            if (!$allowed) Market::unavailable();
         }
         $directory = self::directory();
-        if ($directory === null || !MaterialStorage::matches($path = $directory . '/' . $file['id'], $file)) {
+        if ($directory === null || is_link($path=$directory.'/'.$file['id'])) {
             Market::unavailable();
         }
-        $stream = @fopen($path, 'rb');
+        $stream = is_file($path)?@fopen($path,'rb'):false;
         if (!$stream) {
+            Market::unavailable();
+        }
+        if (!self::verifiedStream($stream,$path,$file)) {
+            fclose($stream);
             Market::unavailable();
         }
         $inline = $preview && in_array($file['mime_type'], ['image/jpeg', 'image/png', 'image/webp'], true);
@@ -339,10 +435,32 @@ final class MarketStorage
         fclose($stream);
         exit;
     }
+    private static function verifiedStream(mixed $stream,string $path,array $file): bool
+    {
+        $before=fstat($stream);
+        if (!$before || $before['size']!==(int)$file['size_bytes']) return false;
+        $cached=function_exists('apcu_enabled') && apcu_enabled() && (int)$before['ino']!==0;
+        $key='sp:market:file:'.hash('sha256',implode('|',[$path,$file['checksum_sha256'],
+            $before['dev'],$before['ino'],$before['mtime'],$before['ctime'],$before['size']]));
+        if ($cached && apcu_fetch($key)===true) return true;
+        $hash=hash_init('sha256');
+        $bytes=hash_update_stream($hash,$stream);
+        $after=fstat($stream);
+        if ($bytes!==$before['size'] || !hash_equals($file['checksum_sha256'],hash_final($hash))
+            || !$after || $after['size']!==$before['size'] || $after['mtime']!==$before['mtime']
+            || $after['ctime']!==$before['ctime'] || !rewind($stream)) return false;
+        if ($cached) apcu_store($key,true,45);
+        return true;
+    }
     private static function storedIds(array $ids): array
     {
+        if (!$ids) return [];
         $marks = implode(',', array_fill(0, count($ids), '?'));
-        return array_column(DB::all("SELECT id FROM market_files WHERE id IN ($marks)", $ids), 'id', 'id');
+        static $archive=null;
+        $archive??=(bool)DB::one("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='legacy_market_files'");
+        $sql="SELECT id FROM market_files WHERE id IN ($marks)";
+        if ($archive) $sql.=" UNION ALL SELECT id FROM legacy_market_files WHERE id IN ($marks)";
+        return array_column(DB::all($sql,$archive?[...$ids,...$ids]:$ids),'id','id');
     }
     private static function cleanUncommitted(): void
     {

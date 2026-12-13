@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Http;
 use StudPulse\Database\DB;
-use StudPulse\Domain\{GroupRating, Market, MaterialStorage, UserAvatar, Widgets};
+use StudPulse\Domain\{GroupRating, MarketOrders, MarketProfiles, MaterialStorage, UserAvatar, Widgets};
 use StudPulse\Integrations\{GoogleDrive, MpeiMailCache, MpeiMailDrafts};
 use StudPulse\Security\Auth;
 /**
@@ -12,7 +12,7 @@ final class PrivacyController
 {
     public function export(Auth $a): array
     {
-        $a->browserOnly();
+        $a->browserOnly(true);
         $user = $a->user['id'];
         $records = [];
         $owned = [
@@ -70,11 +70,22 @@ final class PrivacyController
                 JSON_THROW_ON_ERROR
             ),
             ...$records,
-            'marketContact' => Market::contact($user),
+            'marketReviews' => DB::all('SELECT rating,comment,created_at FROM market_reviews WHERE author_user_id=?',[$user]),
             'marketOrders' => DB::all(
                 'SELECT id,listing_id,title,description,price,due_at,status,accepted_at,created_at,updated_at
-            FROM market_orders WHERE customer_user_id=? OR performer_user_id=?',
+            FROM market_orders WHERE customer_user_id=? OR (performer_user_id=? AND (mode=\'direct\' OR NOT(kind=\'service\' AND payment IN (\'unpaid\',\'pending\'))))',
                 [$user, $user]
+            ),
+            'marketContacts' => MarketProfiles::export($user),
+            'marketPaymentTerms' => DB::all(
+                "SELECT t.order_id,t.pattern,t.method,t.advance,t.note,t.agreed_at,t.disputed,t.refund_amount,t.refund_agreed
+                 FROM market_direct_terms t JOIN market_orders o ON o.id=t.order_id
+                 WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
+            ),
+            'marketTransferMarks' => DB::all(
+                "SELECT t.order_id,t.phase,t.amount,t.state,t.sent_at,t.confirmed_at
+                 FROM market_direct_transfers t JOIN market_orders o ON o.id=t.order_id
+                 WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
             ),
             'marketEvents' => DB::all(
                 'SELECT order_id,event,comment,created_at FROM market_order_events WHERE actor_user_id=?',
@@ -103,6 +114,14 @@ final class PrivacyController
             ],
         ];
     }
+    private static function requireSettled(string $user): void
+    {
+        if (DB::one("SELECT id FROM market_orders WHERE (customer_user_id=? OR performer_user_id=?)
+            AND mode='live' AND payment IN ('pending','held','payable','refunding') LIMIT 1 FOR UPDATE",[$user,$user])) {
+            throw new ApiError(409,'MARKET_UNSETTLED','Сначала завершите расчёты в СтудМаркете или обратитесь в поддержку.');
+        }
+    }
+
     public function erase(Auth $a, Request $r): array
     {
         $a->browserOnly(true);
@@ -119,6 +138,7 @@ final class PrivacyController
             foreach (DB::all('SELECT id FROM drive_sync_roots WHERE user_id=? ORDER BY id', [$user]) as $root) {
                 self::lock('drive-sync:' . $root['id'], $locks);
             }
+            self::requireSettled($user);
             $drive = (new GoogleDrive())->disconnect($a, eraseAccount: true);
             DB::transaction(
                 static function () use ($user): void {
@@ -127,6 +147,7 @@ final class PrivacyController
                     status='deleted',university_verified_at=NULL WHERE id=?",
                         [$user]
                     );
+                    self::requireSettled($user);
                     GroupRating::erase($user);
                     UserAvatar::erase($user);
                     MpeiMailCache::erase($user);
@@ -139,7 +160,7 @@ final class PrivacyController
                             'provider_connections',
                             'oauth_states',
                             'push_subscriptions',
-                            'market_contacts',
+                            'market_favorites',
                             'user_preferences',
                             'bars_academic_watch',
                             'bars_rating_points',
@@ -164,16 +185,11 @@ final class PrivacyController
                         "UPDATE market_responses SET state='withdrawn' WHERE applicant_user_id=? AND state='active'",
                         [$user]
                     );
-                    DB::run(
-                        "UPDATE market_orders SET status='cancelled' WHERE status='pending' AND (customer_user_id=? OR performer_user_id=?)",
-                        [$user, $user]
-                    );
-                    DB::run(
-                        "DELETE f FROM market_files f JOIN market_listings l ON l.id=f.listing_id
-            WHERE l.owner_user_id=? AND l.state='deleted' AND (f.kind='sample' OR NOT EXISTS
-                (SELECT 1 FROM market_orders o WHERE o.listing_id=l.id AND o.accepted_at IS NOT NULL))",
-                        [$user]
-                    );
+                    MarketOrders::eraseMember($user);
+                    MarketProfiles::erase($user);
+                    DB::run("UPDATE market_members SET role='student',seen_at=NULL WHERE user_id=?",[$user]);
+                    DB::run("DELETE f FROM market_files f JOIN market_listings l ON l.id=f.listing_id WHERE l.owner_user_id=? AND l.state='deleted'
+                        AND NOT EXISTS (SELECT 1 FROM market_order_source_files o WHERE o.file_id=f.id)",[$user]);
                     DB::run('DELETE FROM notifications WHERE recipient_user_id=?', [$user]);
                     DB::run('DELETE FROM google_drive_copies WHERE recipient_user_id=?', [$user]);
                     DB::run(

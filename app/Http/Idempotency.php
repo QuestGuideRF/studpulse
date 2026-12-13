@@ -47,7 +47,8 @@ final class Idempotency
         ];
         $payload = $r->method . $r->path . json_encode($r->body, JSON_THROW_ON_ERROR) . json_encode($fileFingerprints, JSON_THROW_ON_ERROR)
             . json_encode($permissionContext, JSON_THROW_ON_ERROR);
-        $privateBrowserRequest = str_starts_with($r->path, '/api/v1/mail/') || $r->path === '/api/v1/attendance/qr' || $r->path === '/api/v1/push/config';
+        $privateBrowserRequest = str_starts_with($r->path, '/api/v1/mail/') || $r->path === '/api/v1/attendance/qr' || $r->path === '/api/v1/push/config'
+            || $r->path === '/api/v1/market/settings' || ($market && str_ends_with($r->path, '/contacts'));
         if ($privateBrowserRequest) {
             $a->browserOnly();
         }
@@ -126,7 +127,19 @@ final class Idempotency
             throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Запрос ещё выполняется');
         }
         try {
-            return $external ? $executeOnce() : DB::transaction($executeOnce);
+            if ($external) return $executeOnce();
+            $attempts=$market && !$fileFingerprints && empty($r->body['uploadBatch'])?3:1;
+            for ($attempt=1;;++$attempt) {
+                try {
+                    return DB::transaction($executeOnce);
+                } catch (\PDOException $error) {
+                    if (!$market || !in_array((int)($error->errorInfo[1]??0),[1205,1213],true)) throw $error;
+                    if ($attempt>=$attempts) {
+                        throw new ApiError(409,'IDEMPOTENCY_IN_PROGRESS','Запрос пересёкся с другой операцией. Повторите с тем же ключом.');
+                    }
+                    usleep(random_int(20000,90000)*$attempt);
+                }
+            }
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lockName]);
         }

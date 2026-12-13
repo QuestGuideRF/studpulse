@@ -314,7 +314,7 @@ final class WebPush
             $route['target'] = $entry['related_id'];
         }
         if ($type === 'market') {
-            $route['section'] = $entry['related_type'] === 'marketOrder' ? 'marketOrder' : 'marketListing';
+            $route['section'] = in_array($entry['related_type'],['marketOrder','marketChat','marketFinance','marketAdmin','marketReports','marketSettings'],true) ? $entry['related_type'] : 'marketListing';
             if (!(bool) $entry['details_allowed']) {
                 return ['type' => $type, 'id' => $entry['id'], 'title' => 'СтудМаркет'] + $route;
             }
@@ -360,7 +360,8 @@ final class WebPush
             AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY)
             AND (n.type<>'push_test' OR (n.related_type='pushSubscription' AND n.related_id=p.id))
             AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.subscription_id=p.id AND d.notification_id=n.id)
-            AND (n.type<>'market' OR n.dedupe_key NOT LIKE 'market-new:%' OR pref.preferences->>'$.notifications.marketNewTasks'='true')
+            AND (n.type<>'market' OR (u.provider='bars' AND u.university_verified_at IS NOT NULL
+                AND (n.dedupe_key NOT LIKE 'market-new:%' OR pref.preferences->>'$.notifications.marketNewTasks'='true')))
             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,$preference)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true'
             AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
             AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
