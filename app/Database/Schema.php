@@ -1,31 +1,34 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Database;
-
 /**
  * Сверяет доступную серверную схему MySQL с требованиями приложения при диагностике установки.
  */
 final class Schema
 {
+    // Миграция сохраняет старые необязательные поля, если в них есть уникальные данные.
+    private const RETAINED_COLUMNS = [
+        'idempotency_keys.response_status' => ['smallint', true, null],
+        'push_subscriptions.last_success_at' => ['datetime(6)', true, null],
+        'push_subscriptions.last_mail_success_at' => ['datetime(6)', true, null],
+    ];
     public static function differences(): array
     {
-        [$columns, $indexes, $foreign] = self::expected();
-        $actualColumns = [];
+        [$columns, $indexes, $foreign, $checks] = self::expected();
+        $actualColumns = $actualTables = [];
         foreach (
             DB::all(
                 'SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()'
             ) as $column
         ) {
+            $actualTables[$column['TABLE_NAME']] = true;
             $actualColumns[$column['TABLE_NAME'] . '.' . $column['COLUMN_NAME']] = [
                 self::columnType($column['COLUMN_TYPE']),
                 $column['IS_NULLABLE'] === 'YES',
                 self::defaultValue($column['COLUMN_DEFAULT']),
             ];
         }
-
         $differences = [];
         foreach ($columns as $field => $definition) {
             if (!isset($actualColumns[$field])) {
@@ -36,10 +39,11 @@ final class Schema
                 $differences[] = "$field (ожидается $type $null, DEFAULT " . var_export($default, true) . ')';
             }
         }
-        foreach (array_diff_key($actualColumns, $columns) as $field => $_) {
-            $differences[] = "$field (лишнее поле)";
+        foreach (array_diff_key($actualColumns, $columns) as $field => $definition) {
+            if ((self::RETAINED_COLUMNS[$field] ?? null) !== $definition) {
+                $differences[] = "$field (лишнее поле)";
+            }
         }
-
         $actualIndexes = [];
         foreach (
             DB::all(
@@ -61,7 +65,6 @@ final class Schema
                 $differences[] = "$key (состав или уникальность индекса)";
             }
         }
-
         $actualForeign = [];
         foreach (
             DB::all(
@@ -86,10 +89,26 @@ final class Schema
                 $differences[] = "$name (внешний ключ, состав или правило)";
             }
         }
-
+        foreach ($checks as $table => $definitions) {
+            if (!isset($actualTables[$table])) {
+                continue; // Отсутствующие столбцы этой таблицы уже перечислены.
+            }
+            $ddl = DB::one('SHOW CREATE TABLE `' . str_replace('`', '``', $table) . '`')['Create Table'] ?? '';
+            $actual = [];
+            foreach (preg_split('/\R/', $ddl) as $line) {
+                if ($check = self::checkDefinition(rtrim(trim($line), ','))) {
+                    [$name, $clause, $enforced] = $check;
+                    $actual[$name] = [$clause, $enforced];
+                }
+            }
+            foreach ($definitions as $name => $definition) {
+                if (($actual[$name] ?? null) !== $definition) {
+                    $differences[] = "$table.$name (нет CHECK, другая формула или режим проверки)";
+                }
+            }
+        }
         return $differences;
     }
-
     private static function expected(): array
     {
         $sql = file_get_contents(ROOT . '/database/schema.sql');
@@ -99,9 +118,8 @@ final class Schema
         ) {
             throw new \RuntimeException('database/schema.sql is unreadable');
         }
-
         preg_match_all('/^ALTER TABLE `([^`]+)`\R(.*?);/ms', $sql, $alterations, PREG_SET_ORDER);
-        $columns = $indexes = $foreign = [];
+        $columns = $indexes = $foreign = $checks = [];
         foreach ([...$tables, ...$alterations] as [, $table, $lines]) {
             foreach (preg_split('/,\R/', trim($lines)) as $line) {
                 $definition = preg_replace('/^(?:ADD|MODIFY)\s+/i', '', trim($line));
@@ -162,36 +180,51 @@ final class Schema
                         self::rule($delete[1] ?? 'RESTRICT'),
                         self::rule($update[1] ?? 'RESTRICT'),
                     ];
+                } elseif ($check = self::checkDefinition($definition)) {
+                    [$name, $clause, $enforced] = $check;
+                    $checks[$table][$name] = [$clause, $enforced];
                 } else {
                     throw new \RuntimeException("Unsupported schema definition in $table");
                 }
             }
         }
-
-        return [$columns, $indexes, $foreign];
+        return [$columns, $indexes, $foreign, $checks];
     }
-
+    private static function checkDefinition(string $definition): ?array
+    {
+        if (!preg_match('/^CONSTRAINT\s+`?(\w+)`?\s+CHECK\s*\((.+)\)(?:\s+(?:\/\*!\d+\s+)?(NOT\s+)?ENFORCED(?:\s*\*\/)?)?$/iD', $definition, $parts)) {
+            return null;
+        }
+        // MySQL добавляет скобки к отдельным сравнениям. Убираем их только в простом AND.
+        $clause = trim($parts[2]);
+        $comparison = '`?[a-z_]\w*`?\s*(?:>=|<=|<>|[<>=])\s*-?\d+(?:\.\d+)?';
+        $term = "(?:\(\s*$comparison\s*\)|$comparison)";
+        $conjunction = "$term(?:\s+AND\s+$term)*";
+        if (preg_match("/^(?:$conjunction|\(\s*$conjunction\s*\))$/iD", $clause)) {
+            preg_match_all("/$comparison/i", $clause, $comparisons);
+            $clause = implode(' AND ', array_map(
+                static fn(string $part): string => strtolower(str_replace('`', '', preg_replace('/\s+/', '', $part))),
+                $comparisons[0]
+            ));
+        }
+        return [$parts[1], $clause, empty($parts[3])];
+    }
     private static function identifiers(string $list): array
     {
         preg_match_all('/`([^`]+)`/', $list, $names);
-
         return $names[1];
     }
-
     private static function defaultValue(?string $value): ?string
     {
         return $value !== null && preg_match('/^CURRENT_TIMESTAMP(?:\(\d+\))?$/i', $value) ? strtoupper($value) : $value;
     }
-
     private static function columnType(string $value): string
     {
         return strncasecmp($value, 'enum(', 5) === 0 ? 'enum' . substr($value, 4) : strtolower($value);
     }
-
     private static function rule(string $value): string
     {
         $rule = strtoupper($value);
-
         return $rule === 'NO ACTION' ? 'RESTRICT' : $rule;
     }
 }
