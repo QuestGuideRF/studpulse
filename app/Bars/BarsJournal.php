@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DOMElement;
 use DOMXPath;
 use StudPulse\Config;
-
 /**
  * Связывает доступ к журналу БАРС, состав группы и занятия с операциями чтения и записи посещаемости.
  */
@@ -18,20 +14,19 @@ final class BarsJournal
     public const JOURNALS = '/bars_web/SG/TrainingJournal/ListStudyGroup__TrainingJournals';
     public const STUDENTS = '/bars_web/SG/Student/ListStudyGroup__Students';
     public const JOURNAL = '/bars_web/SG/TrainingJournal/EditTrainingJournal';
-
     public static function group(DOMXPath $page, string $code): ?string
     {
         $matches = [];
+        $groupKey = BarsGroupCode::key($code);
         foreach ($page->query('//tr[td]') as $row) {
             $cells = $page->query('./td', $row);
             $sameGroup = false;
             foreach ($cells as $cell) {
-                if (self::groupKey(BarsHtml::text($cell)) === self::groupKey($code)) {
+                if (BarsGroupCode::key(BarsHtml::text($cell)) === $groupKey) {
                     $sameGroup = true;
                     break;
                 }
             }
-
             if (!$sameGroup) {
                 continue;
             }
@@ -43,10 +38,8 @@ final class BarsJournal
                 }
             }
         }
-
         return count($matches) === 1 ? reset($matches) : null;
     }
-
     public static function responsibleRole(DOMXPath $page, string $login, string $code): ?string
     {
         $login = strtolower($login);
@@ -78,14 +71,11 @@ final class BarsJournal
                     implode(' ', [$cells[$last] ?? '', $cells[$first] ?? '', $cells[$middle] ?? '']),
                     $code
                 );
-
                 return $headman !== '' && $name === $headman ? 'headman' : 'deputy';
             }
         }
-
         return null;
     }
-
     private static function responsibleTable(DOMXPath $page, DOMElement $table): bool
     {
         for ($node = $table, $level = 0; $node instanceof DOMElement && $level < 4; $node = $node->parentNode, ++$level) {
@@ -103,10 +93,8 @@ final class BarsJournal
                 return true;
             }
         }
-
         return false;
     }
-
     private static function field(DOMXPath $page, string $name): string
     {
         foreach ($page->query('//label | //dt | //th | //span | //div') as $label) {
@@ -126,24 +114,18 @@ final class BarsJournal
                 }
             }
         }
-
         return '';
     }
-
     public static function personKey(string $name, string $code): string
     {
         $name = preg_replace('/\s*\(' . preg_quote($code, '/') . '\)\s*$/uiD', '', $name);
-
         return str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/\s+/u', ' ', $name))));
     }
-
     public static function headmanName(DOMXPath $page, string $code): string
     {
         $name = self::field($page, 'Староста');
-
         return trim(preg_replace('/\s*\(' . preg_quote($code, '/') . '\)\s*$/uiD', '', $name));
     }
-
     public static function rememberHeadman(string $code, array $period, string $name): void
     {
         $path = self::headmanPath($code, $period);
@@ -152,7 +134,6 @@ final class BarsJournal
         }
         @file_put_contents($path, $name, LOCK_EX);
     }
-
     public static function cachedHeadman(string $code): ?string
     {
         $path = self::headmanPath($code, self::currentPeriod());
@@ -160,32 +141,26 @@ final class BarsJournal
         if (!$updated || $updated < time() - 7 * 86400) {
             return null;
         }
-
         return trim((string) @file_get_contents($path)) ?: null;
     }
-
     private static function headmanPath(string $code, array $period): string
     {
         return Config::storage() . '/journal-headmen/'
             . hash(
                 'sha256',
-                self::groupKey($code) . ':' . $period['academic_year'] . ':' . $period['season']
+                BarsGroupCode::key($code) . ':' . $period['academic_year'] . ':' . $period['season']
             );
     }
-
     public static function currentPeriod(): array
     {
         $now = new \DateTimeImmutable('now', new \DateTimeZone('Europe/Moscow'));
         $month = (int) $now->format('n');
         $year = (int) $now->format('Y') - (int) ($month < 9);
-
         return self::periods($year . '-' . ($year + 1))[$month >= 9 || $month === 1 ? 'autumn' : 'spring'];
     }
-
     public static function periods(string $academicYear): array
     {
         [$year, $next] = explode('-', $academicYear);
-
         return [
             'autumn' => [
                 'academic_year' => $academicYear,
@@ -201,7 +176,6 @@ final class BarsJournal
             ],
         ];
     }
-
     public static function term(DOMXPath $page, string $year, string $season): ?string
     {
         $matches = [];
@@ -213,7 +187,6 @@ final class BarsJournal
         if ($pattern === null || !preg_match('~^\d{4}[/\-]\d{4}$~D', $year)) {
             return null;
         }
-
         $year = str_replace('-', '/', $year);
         foreach ($page->query('//tr[td]') as $row) {
             $text = str_replace('-', '/', BarsHtml::text($row));
@@ -227,10 +200,8 @@ final class BarsJournal
                 }
             }
         }
-
         return count($matches) === 1 ? reset($matches) : null;
     }
-
     public static function roster(DOMXPath $page, string $groupId, bool $includeExternalId = false): array
     {
         $items = [];
@@ -250,10 +221,8 @@ final class BarsJournal
             $id = hash('sha256', $groupId . ':' . $external);
             $items[$id] = ['id' => $id, 'display_name' => $title] + ($includeExternalId ? ['external_id' => $external] : []);
         }
-
         return array_values($items);
     }
-
     private static function id(string $href, string $path, string $parameter, string $pattern): ?string
     {
         $url = parse_url($href);
@@ -268,15 +237,8 @@ final class BarsJournal
         ) {
             return null;
         }
-
         parse_str($url['query'] ?? '', $params);
         $value = array_change_key_case($params, CASE_LOWER)[$parameter] ?? null;
-
         return is_string($value) && preg_match($pattern, $value) ? $value : null;
-    }
-
-    public static function groupKey(string $code): string
-    {
-        return mb_strtoupper(preg_replace('/[\s\-‐‑–—]+/u', '', $code));
     }
 }
