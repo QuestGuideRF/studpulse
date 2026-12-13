@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Security\{Auth, Crypto, RateLimit};
 use StudPulse\Bars\{BarsOfficialAdapter, ProviderFactory};
 use StudPulse\Integrations\{Calendar, MpeiSchedule, ScheduleSubgroups};
-
 /**
  * Выдаёт представления расписания и управляет доступом к календарным подпискам.
  */
@@ -18,7 +14,6 @@ final class CalendarController
     public function list(Auth $a): array
     {
         $a->browserOnly();
-
         return [
             'items' => DB::all(
                 'SELECT id,include_homework,created_at,expires_at,revoked_at FROM calendar_subscriptions WHERE user_id=? ORDER BY created_at DESC',
@@ -26,7 +21,6 @@ final class CalendarController
             ),
         ];
     }
-
     public function create(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -40,17 +34,14 @@ final class CalendarController
                 'Подписка появится после разрешённого подключения расписания'
             );
         }
-
         $group = $p instanceof BarsOfficialAdapter ? trim($p->scheduleGroup()) : null;
         if (!$m && !$group) {
             throw new ApiError(403, 'GROUP_UNVERIFIED', 'Для подписки нужна группа из профиля БАРС.');
         }
-
         $includeHomework = ($r->body['includeHomework'] ?? false) === true;
         if ($includeHomework && !$m) {
             throw new ApiError(403, 'GROUP_UNVERIFIED', 'Для групповых заданий нужно подтверждённое членство.');
         }
-
         $token = Crypto::token();
         $id = DB::id();
         DB::run(
@@ -64,14 +55,12 @@ final class CalendarController
                 (int) $includeHomework,
             ]
         );
-
         return [
             'id' => $id,
             'url' => rtrim(Config::get('APP_BASE_URL'), '/') . '/calendar/feed/' . $id . '/' . $token . '.ics',
             'message' => 'Ссылка действует до 90 дней. Её можно отозвать в настройках.',
         ];
     }
-
     public function revoke(Auth $a, string $id): array
     {
         $a->browserOnly();
@@ -79,10 +68,8 @@ final class CalendarController
             'UPDATE calendar_subscriptions SET revoked_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=?',
             [$id, $a->user['id']]
         );
-
         return ['revoked' => true];
     }
-
     public function feed(string $id, string $token): never
     {
         RateLimit::check('calendar:' . $id, 30);
@@ -93,7 +80,6 @@ final class CalendarController
         if (!$row) {
             throw new ApiError(410, 'FEED_EXPIRED', 'Подписка отозвана или истекла');
         }
-
         $a = Auth::forCalendarFeed($row['user_id'], $row['membership_id']);
         $tz = new \DateTimeZone('Europe/Moscow');
         $from = (new \DateTimeImmutable('today', $tz))->modify('-7 days')->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
@@ -104,7 +90,6 @@ final class CalendarController
             if (!$p instanceof BarsOfficialAdapter || $current !== '' && $current !== $row['ruz_group']) {
                 throw new ApiError(410, 'FEED_EXPIRED', 'Учебная группа изменилась. Создайте новую подписку.');
             }
-
             $schedule = MpeiSchedule::forGroup($row['ruz_group'], $from, $to);
             $items = ScheduleSubgroups::forUser($schedule, $row['user_id'])->items;
         } elseif ($a->membership) {
