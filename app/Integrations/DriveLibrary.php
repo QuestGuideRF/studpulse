@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Access, LibraryGroup, LibraryTracks};
 use StudPulse\Http\ApiError;
 use StudPulse\Security\{Auth, Crypto};
-
 /**
  * Поддерживает пользовательские копии материалов библиотеки в Google Drive и проверяет их принадлежность
  * перед изменением.
@@ -19,16 +15,13 @@ final class DriveLibrary
     private const FOLDER_MIME = 'application/vnd.google-apps.folder';
     private const FIELDS = 'id,name,mimeType,parents,appProperties,trashed,ownedByMe,sha256Checksum,size';
     private const CHUNK = 1024 * 1024;
-
     public function __construct(private readonly \Closure $guard)
     {
     }
-
     public static function connection(Auth $a): ?array
     {
         return self::connectedAccount($a->user['id']);
     }
-
     public static function requireConnection(Auth $a): array
     {
         return self::connection($a) ?? throw new ApiError(
@@ -37,7 +30,6 @@ final class DriveLibrary
             'Подключите Google Drive, чтобы открыть групповую библиотеку'
         );
     }
-
     private static function connectedAccount(string $userId): ?array
     {
         return DB::one(
@@ -45,7 +37,6 @@ final class DriveLibrary
             [$userId]
         );
     }
-
     private static function connectedSql(string $alias): string
     {
         return "$alias.revoked_at IS NULL AND $alias.google_subject IS NOT NULL AND (
@@ -56,16 +47,8 @@ final class DriveLibrary
             . GoogleDrive::SYNC_SCOPE
             . "')))";
     }
-
-    public static function status(Auth $a): array
+    public static function status(string $uid, string $account): array
     {
-        $connection = self::connection($a);
-        if (!$connection) {
-            return ['available' => false];
-        }
-
-        $uid = $a->user['id'];
-        $account = $connection['google_subject'];
         $root = DB::one(
             "SELECT drive_id,status FROM google_drive_folders WHERE user_id=? AND account_key=? AND folder_key='root'",
             [$uid, $account]
@@ -94,7 +77,6 @@ final class DriveLibrary
             "SELECT COUNT(*) AS total FROM google_drive_copies WHERE recipient_user_id=? AND account_key=? AND status='delete_failed'",
             [$uid, $account]
         );
-
         return [
             'available' => true,
             'folderStatus' => ($root['status'] ?? null) === 'ready' ? 'ready' : 'pending',
@@ -105,12 +87,10 @@ final class DriveLibrary
             'lastError' => $error,
         ];
     }
-
     public static function link(string $id, bool $folder = false): string
     {
         return 'https://drive.google.com/' . ($folder ? 'drive/folders/' : 'file/d/') . rawurlencode($id) . ($folder ? '' : '/view');
     }
-
     public static function personalRoot(string $user, string $account, string $bearer): string
     {
         $request = static fn(string $method, string $url, array $headers = [], ?string $body = null): array => DriveHttp::request($method, $url, [$bearer, ...$headers], $body);
@@ -118,7 +98,6 @@ final class DriveLibrary
             static function (): void {
             }
         );
-
         $id = $library->folder($request, ['id' => $user, 'account' => $account], 'root', 'StudPulse', null, 'root');
         $root = $library->metadata($request, $id);
         if (
@@ -131,22 +110,19 @@ final class DriveLibrary
         }
         return $id;
     }
-
     private function prepareCatalog(callable $request, array $user, string $root): void
     {
         $scope = LibraryGroup::scope($user['group_id']);
         if (!$scope['term_id']) {
             return;
         }
-
-        foreach (LibraryTracks::subjectTitles($user['group_id'], $scope['term_id'], $scope['code']) as $title) {
+        foreach (LibraryTracks::subjectTitles($user['group_id'], $scope['term_id']) as $title) {
             if (DriveLibraryTree::reservedName($title)) {
                 continue;
             }
             $this->folder($request, $user, self::courseKey($user['group_id'], $title), $title, 'root', $root);
         }
     }
-
     private static function deletedTargets(?string $material, ?string $user, string $after): array
     {
         return DB::all(
@@ -168,7 +144,6 @@ final class DriveLibrary
             ]
         );
     }
-
     private static function copyTargets(?string $material, ?string $user, string $after, array $files, ?string $importRoot): array
     {
         $connected = self::connectedSql('c');
@@ -177,7 +152,6 @@ final class DriveLibrary
         $filter = $files ? ' AND f.id IN (' . implode(',', array_fill(0, count($files), '?')) . ')' : '';
         $imports = $importRoot === null ? '' : " AND EXISTS(SELECT 1 FROM drive_sync_entries i
             WHERE i.root_id=? AND i.local_file_id=f.id AND i.last_direction='pull' AND i.state='synced')";
-
         return DB::all(
             "SELECT u.id AS userId,f.id AS fileId,CONCAT(f.id,':',u.id) AS batch_position
             FROM google_connections c JOIN users u ON u.id=c.user_id AND u.status='active' LEFT JOIN user_preferences p ON p.user_id=u.id
@@ -203,7 +177,6 @@ final class DriveLibrary
             ]
         );
     }
-
     public static function execute(
         ?string $material = null,
         ?string $user = null,
@@ -217,7 +190,6 @@ final class DriveLibrary
         if (!(int) DB::one("SELECT GET_LOCK('studpulse:drive',2) AS acquired")['acquired']) {
             return [...$result, 'failed' => 1, 'errorCode' => 'DRIVE_BUSY'];
         }
-
         $deadline = microtime(true) + 15;
         $guard = static function () use ($deadline, $check): void {
             if ($check) {
@@ -228,7 +200,6 @@ final class DriveLibrary
             }
         };
         $drive = new self($guard);
-
         try {
             if ($phase === 'folders') {
                 try {
@@ -236,17 +207,14 @@ final class DriveLibrary
                     if (!$recipient) {
                         throw new ApiError(403, 'DRIVE_ACCESS_CHANGED', 'Доступ к библиотеке изменился');
                     }
-
                     $drive->run('drive_folder', ['userId' => $user, 'groupId' => $recipient['group_id']]);
                 } catch (ApiError $error) {
                     if ($error->errorCode === 'DRIVE_YIELD') {
                         return [...$result, 'next' => ['phase' => $phase, 'after' => '']];
                     }
-
                     $result['failed']++;
                     $result['errorCode'] = $error->errorCode;
                 }
-
                 $phase = 'delete';
             }
             $targets = $phase === 'delete' ? self::deletedTargets($material, $user, $after) : self::copyTargets($material, $user, $after, $files, $importRoot);
@@ -256,7 +224,6 @@ final class DriveLibrary
                     if ($i === 50) {
                         return [...$result, 'next' => ['phase' => $phase, 'after' => $after]];
                     }
-
                     $drive->run($phase === 'delete' ? 'drive_delete' : 'drive_copy', $target);
                     $result['completed']++;
                 } catch (ApiError $error) {
@@ -274,10 +241,8 @@ final class DriveLibrary
                     $result['failed']++;
                     $result['errorCode'] = $error->errorCode;
                 }
-
                 $after = $target['batch_position'];
             }
-
             if ($phase === 'delete' && $user !== null) {
                 $result['next'] = ['phase' => 'copy', 'after' => ''];
             }
@@ -286,21 +251,17 @@ final class DriveLibrary
             DB::run("SELECT RELEASE_LOCK('studpulse:drive')");
         }
     }
-
     public static function cursor(mixed $after): string
     {
         if (!is_string($after) || $after !== '' && !preg_match('/^[a-f0-9-]{36}:[a-f0-9-]{36}$/iD', $after)) {
             throw new ApiError(422, 'DRIVE_CURSOR', 'Некорректная позиция синхронизации');
         }
-
         return $after;
     }
-
     private static function recipient(string $user): ?array
     {
         $connected = self::connectedSql('c');
         $group = LibraryGroup::preference('p');
-
         return DB::one(
             "SELECT u.id,$group AS group_id,c.google_subject AS account FROM users u
             JOIN google_connections c ON c.user_id=u.id AND $connected
@@ -308,11 +269,9 @@ final class DriveLibrary
             [$user]
         );
     }
-
     private static function eligibleFile(array $user, string $id): ?array
     {
         $audience = Access::materialAudience('m', '?');
-
         return DB::one(
             "SELECT f.*,m.group_id,m.subject_id,m.category,m.title,m.library_subject,m.library_variant,m.library_teacher,COALESCE(s.title,m.course_title) AS subject_title
             FROM material_files f JOIN materials m ON m.id=f.material_id LEFT JOIN subjects s ON s.id=m.subject_id
@@ -321,25 +280,21 @@ final class DriveLibrary
             [$id, $user['group_id'], $user['id'], $user['id']]
         );
     }
-
     private function run(string $type, array $payload): void
     {
         if ($type === 'drive_delete') {
             $this->trashCopy($payload);
             self::saveDeletion($payload, 'deleted', null);
-
             return;
         }
         $user = self::recipient($payload['userId']);
         if (!$user || $type === 'drive_folder' && $user['group_id'] !== $payload['groupId']) {
             throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Доступ к библиотеке изменился');
         }
-
         $file = $type === 'drive_copy' ? self::eligibleFile($user, $payload['fileId']) : null;
         if ($type === 'drive_copy' && !$file) {
             throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Доступ к материалу изменился');
         }
-
         ($this->guard)();
         $authorization = (new GoogleDrive())->bearerFor($user['id'], $user['account']);
         $request = function (string $method, string $url, array $headers = [], ?string $body = null) use ($user, $file, $authorization): array {
@@ -347,7 +302,6 @@ final class DriveLibrary
             if (self::recipient($user['id']) !== $user || $file && !self::eligibleFile($user, $file['id'])) {
                 throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Доступ к материалу изменился');
             }
-
             return DriveHttp::request($method, $url, [$authorization, ...$headers], $body);
         };
         if ($type === 'drive_folder') {
@@ -357,14 +311,12 @@ final class DriveLibrary
             }
             return;
         }
-
         try {
             $this->copy($request, $user, $file);
         } catch (ApiError $error) {
             if ($error->errorCode !== 'DRIVE_FOLDER_MISSING') {
                 throw $error;
             }
-
             DB::run(
                 "UPDATE google_drive_folders SET status='verify' WHERE user_id=? AND account_key=? AND status='ready'",
                 [$user['id'], $user['account']]
@@ -372,7 +324,6 @@ final class DriveLibrary
             $this->copy($request, $user, $file);
         }
     }
-
     public static function eraseAccountCopies(string $user, string $account): bool
     {
         $library = new self(
@@ -407,14 +358,11 @@ final class DriveLibrary
                 ) {
                     throw $error;
                 }
-
                 $confirmed = false;
             }
         }
-
         return $confirmed;
     }
-
     /**
      * Проверяет владельца, служебную метку и цепочку родителей. Удаление адресовано только подтверждённой
      * копии обычной библиотеки.
@@ -430,7 +378,6 @@ final class DriveLibrary
         ) {
             return;
         }
-
         ($this->guard)();
         $authorization = (new GoogleDrive())->bearerFor($payload['userId'], $payload['account']);
         $id = $payload['driveId'];
@@ -440,7 +387,6 @@ final class DriveLibrary
         if (in_array($response['status'], [404, 410], true)) {
             return;
         }
-
         $meta = $response['json'];
         $mark = hash('sha256', 'copy:' . $payload['userId'] . ':' . $payload['fileId']);
         if (
@@ -453,7 +399,6 @@ final class DriveLibrary
         if (!empty($meta['trashed'])) {
             return;
         }
-
         $guard = ['user_id' => $payload['userId'], 'account_key' => $payload['account']];
         $this->assertRegular(
             static fn(string $method, string $url): array => DriveHttp::request($method, $url, [$authorization]),
@@ -478,10 +423,8 @@ final class DriveLibrary
         ) {
             return;
         }
-
         throw new ApiError(502, 'DRIVE_DELETE_UNCONFIRMED', 'Google Drive не подтвердил удаление копии');
     }
-
     private static function saveDeletion(array $target, string $status, ?string $code): void
     {
         DB::run(
@@ -497,14 +440,12 @@ final class DriveLibrary
             ]
         );
     }
-
     private static function recordFailure(array $payload, string $code): void
     {
         $user = self::recipient($payload['userId']);
         if (!$user || !$file = self::eligibleFile($user, $payload['fileId'])) {
             return;
         }
-
         DB::run(
             "INSERT INTO google_drive_copies(material_file_id,recipient_user_id,account_key,sha256,status,last_error_code,attempts)
             VALUES(?,?,?,?,?,?,1) AS incoming ON DUPLICATE KEY UPDATE
@@ -521,12 +462,10 @@ final class DriveLibrary
             ]
         );
     }
-
     private static function courseKey(string $group, string $title): string
     {
         return 'course:' . hash('sha256', $group . ':' . mb_strtolower($title));
     }
-
     private function subjectFolder(callable $request, array $user, string $root, string $title, ?array $track): string
     {
         $key = self::courseKey($user['group_id'], $title);
@@ -534,12 +473,9 @@ final class DriveLibrary
         if (!$track) {
             return $folder;
         }
-
         $teacher = 'teacher:' . $track['subject'] . ':' . $track['variant'];
-
         return $this->folder($request, $user, $teacher . ':' . $key, $track['teacher'] ?: 'Подгруппа', $key, $folder);
     }
-
     /**
      * Находит подтверждённую папку пользовательских копий или создаёт её под проверенным родителем.
      * Служебная ветвь Draw недоступна для этой операции.
@@ -555,7 +491,6 @@ final class DriveLibrary
         if (DriveLibraryTree::reservedName($name)) {
             throw new ApiError(422, 'DRIVE_DRAW_RESERVED', 'Название Draw зарезервировано для блокнотов.');
         }
-
         $params = [$user['id'], $user['account'], $key];
         $row = DB::one(
             'SELECT drive_id,status FROM google_drive_folders WHERE user_id=? AND account_key=? AND folder_key=?',
@@ -565,7 +500,6 @@ final class DriveLibrary
             $ready = $this->metadata($request, $row['drive_id']);
             if ($ready && !empty($ready['id']) && empty($ready['trashed'])) {
                 $this->assertRegular($request, ['user_id' => $user['id'], 'account_key' => $user['account']], $ready);
-
                 return $row['drive_id'];
             }
         }
@@ -615,7 +549,6 @@ final class DriveLibrary
             if ($reply['status'] === 404) {
                 throw new ApiError(503, 'DRIVE_FOLDER_MISSING', 'Папка Google Drive недоступна');
             }
-
             $metadata = $reply['status'] === 409 ? $this->metadata($request, $id) : $reply['json'];
             $this->assertRemote($metadata, $id, $mark, self::FOLDER_MIME);
         }
@@ -624,10 +557,8 @@ final class DriveLibrary
             AS incoming ON DUPLICATE KEY UPDATE drive_id=incoming.drive_id,status='ready'",
             [...$params, $parentKey, $id]
         );
-
         return $id;
     }
-
     /**
      * Сверяет локальный оригинал и удалённую копию. При обрыве может продолжить загрузку по сохранённой
      * сессии.
@@ -655,14 +586,12 @@ final class DriveLibrary
         if ($row['status'] === 'synced') {
             return;
         }
-
         $keys = [...$ids, $account];
         $mark = hash('sha256', 'copy:' . $user['id'] . ':' . $file['id']);
         $path = Config::storage() . '/files/' . $file['storage_key'];
         if (!is_file($path) || !hash_equals($file['checksum_sha256'], @hash_file('sha256', $path) ?: '')) {
             throw new ApiError(409, 'DRIVE_SOURCE_INTEGRITY', 'Контрольная сумма оригинала не совпадает');
         }
-
         $id = $row['drive_id'];
         $session = $row['upload_session_encrypted'] ? Crypto::decrypt($row['upload_session_encrypted']) : null;
         if (!$session) {
@@ -670,7 +599,6 @@ final class DriveLibrary
             if ($metadata && empty($metadata['trashed'])) {
                 $this->assertRegular($request, ['user_id' => $user['id'], 'account_key' => $account], $metadata);
                 $this->complete($metadata, $metadata['id'], $mark, $file, $keys);
-
                 return;
             }
             $root = $this->folder($request, $user, 'root', 'StudPulse', null, 'root');
@@ -708,7 +636,6 @@ final class DriveLibrary
                     $file,
                     $keys
                 );
-
                 return;
             }
             $reply = $request(
@@ -726,14 +653,12 @@ final class DriveLibrary
             }
             if ($reply['status'] === 409) {
                 $this->complete($this->metadata($request, $id), $id, $mark, $file, $keys);
-
                 return;
             }
             $session = $reply['headers']['location'] ?? '';
             if ($reply['status'] !== 200 || !str_starts_with($session, DriveHttp::UPLOAD . '?')) {
                 throw new ApiError(502, 'DRIVE_SESSION', 'Google не подтвердил сессию загрузки');
             }
-
             DB::run(
                 "UPDATE google_drive_copies SET status='uploading',upload_session_encrypted=?,upload_offset=0 WHERE material_file_id=? AND recipient_user_id=? AND account_key=?",
                 [Crypto::encrypt($session), ...$keys]
@@ -760,7 +685,6 @@ final class DriveLibrary
             }
             if ($reply['status'] !== 308) {
                 $this->complete($reply['json'], $id, $mark, $file, $keys);
-
                 return;
             }
             $offset = $this->offset($reply, (int) $file['size_bytes']);
@@ -772,7 +696,6 @@ final class DriveLibrary
             if ($bytes === false || strlen($bytes) !== $length) {
                 throw new ApiError(503, 'DRIVE_SOURCE_READ', 'Оригинал не прочитан');
             }
-
             $last = $offset + $length - 1;
             $reply = $request(
                 'PUT',
@@ -786,14 +709,12 @@ final class DriveLibrary
             );
             if ($reply['status'] !== 308) {
                 $this->complete($reply['json'], $id, $mark, $file, $keys);
-
                 return;
             }
             $next = $this->offset($reply, $size);
             if ($next <= $offset || $next > $last + 1) {
                 throw new ApiError(502, 'DRIVE_RANGE', 'Google не подтвердил запись части файла');
             }
-
             $offset = $next;
             DB::run(
                 'UPDATE google_drive_copies SET upload_offset=? WHERE material_file_id=? AND recipient_user_id=? AND account_key=?',
@@ -802,14 +723,12 @@ final class DriveLibrary
         }
         throw new ApiError(502, 'DRIVE_RANGE', 'Google не подтвердил завершение загрузки');
     }
-
     private function assertRegular(callable $request, array $guard, array $file): void
     {
         if (!DriveLibraryTree::remoteAllowed($guard, $file, fn(string $id) => $this->metadata($request, $id))) {
             throw new ApiError(409, 'DRIVE_DRAW_RESERVED', 'Папка Draw предназначена только для блокнотов.');
         }
     }
-
     private function reserve(callable $request): string
     {
         $reply = $request('GET', DriveHttp::API . 'files/generateIds?count=1&space=drive&type=files');
@@ -817,10 +736,8 @@ final class DriveLibrary
         if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{1,160}$/D', $id)) {
             throw new ApiError(502, 'DRIVE_ID', 'Google не выдал идентификатор файла');
         }
-
         return $id;
     }
-
     private function metadata(callable $request, string $id): ?array
     {
         $reply = $request(
@@ -833,10 +750,8 @@ final class DriveLibrary
         if ($reply['status'] !== 200 || !is_array($reply['json'])) {
             throw new ApiError(502, 'DRIVE_METADATA', 'Google не подтвердил данные файла');
         }
-
         return $reply['json'];
     }
-
     private function findOwned(callable $request, string $mark): ?array
     {
         $query = http_build_query(
@@ -860,10 +775,8 @@ final class DriveLibrary
         ) {
             throw new ApiError(502, 'DRIVE_LOOKUP', 'Google не подтвердил однозначную копию StudPulse');
         }
-
         return $files[0] ?? null;
     }
-
     private function assertRemote(?array $meta, string $id, string $mark, ?string $mime = null): void
     {
         if (
@@ -876,7 +789,6 @@ final class DriveLibrary
             throw new ApiError(502, 'DRIVE_UNCONFIRMED', 'Google не подтвердил созданный файл StudPulse');
         }
     }
-
     private function complete(?array $meta, string $id, string $mark, array $file, array $keys): void
     {
         $this->assertRemote($meta, $id, $mark);
@@ -889,7 +801,6 @@ final class DriveLibrary
         ) {
             throw new ApiError(502, 'DRIVE_CHECKSUM', 'Контрольная сумма копии Google Drive не совпадает');
         }
-
         DB::run(
             "UPDATE google_drive_copies SET drive_id=?,web_view_link=?,folder_drive_id=?,status='synced',last_error_code=NULL,
             upload_session_encrypted=NULL,upload_offset=?,synced_at=UTC_TIMESTAMP(6)
@@ -903,7 +814,6 @@ final class DriveLibrary
             ]
         );
     }
-
     private function offset(array $reply, int $size): int
     {
         $range = $reply['headers']['range'] ?? '';
@@ -913,7 +823,6 @@ final class DriveLibrary
         if (!preg_match('/^bytes=0-(\\d+)$/D', $range, $matches) || (int) $matches[1] >= $size - 1) {
             throw new ApiError(502, 'DRIVE_RANGE', 'Некорректная позиция загрузки Google Drive');
         }
-
         return (int) $matches[1] + 1;
     }
 }
