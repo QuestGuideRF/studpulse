@@ -1,11 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Http\ApiError;
-
+use StudPulse\Storage\{CurlUpload, UploadPart};
 /**
  * Публикует и восстанавливает версии Draw в Google Drive, используя записи о принадлежности и версии
  * удалённых файлов.
@@ -17,7 +14,6 @@ final class Drive
     private const FIELDS = 'id,name,mimeType,version,parents,appProperties,trashed,explicitlyTrashed,sha256Checksum,md5Checksum,size';
     private const FOLDER = 'application/vnd.google-apps.folder';
     private array $folders = [];
-
     public function __construct(
         private readonly string $access,
         private readonly Registry $database,
@@ -25,7 +21,6 @@ final class Drive
         private readonly string $parent,
     ) {
     }
-
     private function request(
         string $method,
         string $path,
@@ -37,15 +32,12 @@ final class Drive
         bool $responseHeaders = false,
     ): mixed {
         $url = ($upload ? self::UPLOAD : self::API) . $path . ($query ? '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '');
-
         return GoogleHttp::call($method, $url, [...$headers, $this->access], $body, $download, $responseHeaders);
     }
-
     private static function property(string $key, string $value): string
     {
         return "appProperties has { key='" . $key . "' and value='" . str_replace(["\\", "'"], ["\\\\", "\\'"], $value) . "' }";
     }
-
     private function files(string $query, bool $withTrash = false): \Generator
     {
         $params = [
@@ -61,14 +53,11 @@ final class Drive
             $params['pageToken'] = $page['nextPageToken'] ?? null;
         } while ($params['pageToken']);
     }
-
     private function owned(array $file, string $key): bool
     {
         $properties = $file['appProperties'] ?? [];
-
         return ($properties['drawKey'] ?? null) === $key && ($properties['spDrawOwner'] ?? null) === $this->account;
     }
-
     private function find(string $key, ?string $parent = null): ?array
     {
         $known = $this->database->driveId($this->account, $key);
@@ -107,28 +96,21 @@ final class Drive
             }
             return $file;
         }
-
         return null;
     }
-
     private function reserve(string $key): string
     {
         $known = $this->database->driveId($this->account, $key);
         if ($known && !$known['confirmed']) {
             return $known['file_id'];
         }
-
         $id = $this->request('GET', 'files/generateIds', ['count' => 1, 'space' => 'drive'])['ids'][0] ?? null;
         if (!$id) {
             throw new ApiError(502, 'DRAW_DRIVE_ID', 'Google Drive не выделил идентификатор файла.');
         }
-
         $this->database->saveDriveId($this->account, $key, $id, false);
-
         return $id;
     }
-
-
     public function index(): array
     {
         $files = $folders = [];
@@ -146,7 +128,6 @@ final class Drive
                 $files[] = $file;
             }
         }
-
         $copies = [];
         foreach ($files as $file) {
             $properties = $file['appProperties'] ?? [];
@@ -168,7 +149,6 @@ final class Drive
                 $copies[$book][$bucket][$kind] = $file;
             }
         }
-
         $items = [];
         foreach ($copies as $book => $paths) {
             $receipt = $registered[$book] ?? [];
@@ -213,10 +193,8 @@ final class Drive
                 'pending' => str_ends_with($archive['name'], '.pending'),
             ];
         }
-
         return ['items' => $items];
     }
-
     private function inNotebookFolder(string $parent, string $book, array $folders): bool
     {
         $notebook = $folders[$parent] ?? [];
@@ -224,14 +202,12 @@ final class Drive
         $subject = $folders[$subjectId] ?? [];
         $drawId = $subject['parents'][0] ?? '';
         $draw = $folders[$drawId] ?? [];
-
         return $this->owned($notebook, 'book:' . $book) && self::inParent($notebook, $subjectId)
             && str_starts_with($subject['appProperties']['drawKey'] ?? '', 'subject:')
             && self::inParent($subject, $drawId) && $this->owned($draw, 'folder:root')
             && self::inParent($draw, $this->parent) && ($draw['name'] ?? null) === 'Draw'
             && empty($notebook['trashed']) && empty($subject['trashed']) && empty($draw['trashed']);
     }
-
     public function content(string $book, string $expected, string $fileId = '')
     {
         $key = 'archive:' . $book;
@@ -239,11 +215,9 @@ final class Drive
         if (!$file || !$this->owned($file, $key)) {
             throw new ApiError(404, 'DRAW_DRIVE_MISSING', 'Тетрадь на Google Drive недоступна.');
         }
-
         $this->checkVersion($file, $expected);
         $path = 'files/' . rawurlencode($file['id']);
         $body = $this->request('GET', $path, ['alt' => 'media'], download: true);
-
         try {
             if (
                 !self::verified($file, $body)
@@ -251,15 +225,12 @@ final class Drive
             ) {
                 throw $this->conflict();
             }
-
             return $body;
         } catch (\Throwable $error) {
             fclose($body);
             throw $error;
         }
     }
-
-
     public function publishArchive(array $book, array $job, $archive): array
     {
         $parent = $this->parent($book);
@@ -271,10 +242,8 @@ final class Drive
         }
         $meta = $this->metadata($book, 'archive', 'Конспект.draw', 'application/zip');
         $job['upload_scope'] = 'archive:' . $parent;
-
         return $this->publish($meta, $parent, $existing, $archive, $same, $job, $book['sha256']);
     }
-
     public function publishPdf(array $book, array $archive, $pdf, array $job, string $digest): array
     {
         $parent = $this->parent($book);
@@ -284,12 +253,10 @@ final class Drive
         $meta = $this->metadata($book, 'pdf', 'Конспект.pdf', 'application/pdf');
         $meta['appProperties']['drawArchiveSha'] = $book['sha256'];
         $meta['appProperties']['drawPdfSha'] = $digest;
-
         $result = $this->publish($meta, $parent, $existing, $pdf, $existing && self::verified($existing, $pdf, $digest), $job, $digest);
         $this->checkArchive($book, $archive, $parent);
         return $result;
     }
-
     public function publishHistory(array $book, array $archive, string $pdfVersion, string $markdown): array
     {
         $parent = $this->parent($book);
@@ -312,7 +279,6 @@ final class Drive
         $this->checkPair($book, $archive, $parent, $pdfVersion);
         return $result;
     }
-
     /** Повторно проверяет родителей и обе копии перед фиксацией истории. */
     private function checkPair(array $book, array $archive, string $parent, string $pdfVersion): void
     {
@@ -322,7 +288,6 @@ final class Drive
         }
         $this->checkArchive($book, $archive, $parent);
     }
-
     private function checkArchive(array $book, array $expected, string $parent): void
     {
         $current = $this->getById($expected['id']);
@@ -339,17 +304,14 @@ final class Drive
             throw $this->conflict();
         }
     }
-
     public function pdfMatches(array $book, ?string $version, string $parent): bool
     {
         if ($version === null) {
             return false;
         }
-
         $file = $this->find('pdf:' . $book['id'], $parent);
         return $file && self::matchesPdf($file, $book['stamp'], $version, $book['sha256']);
     }
-
     private static function matchesPdf(array $file, ?string $stamp, string $version, ?string $archiveSha): bool
     {
         $properties = $file['appProperties'] ?? [];
@@ -361,7 +323,6 @@ final class Drive
             && (!isset($properties['drawArchiveSha'], $archiveSha) || $properties['drawArchiveSha'] === $archiveSha)
             && (!isset($properties['drawPdfSha'], $file['sha256Checksum']) || $properties['drawPdfSha'] === $file['sha256Checksum']);
     }
-
     public function trashCopies(string $book, string $expected): void
     {
         $archive = $this->find('archive:' . $book);
@@ -373,14 +334,12 @@ final class Drive
         if ($pdf && !($pdf['trashed'] ?? false)) {
             $this->patch($pdf, ['trashed' => true]);
         }
-
         // Только явное окончательное удаление тетради затрагивает её актуальные копии.
         $history = $this->find('history:' . $book);
         if ($history && empty($history['trashed'])) {
             $this->patch($history, ['trashed' => true]);
         }
     }
-
     private function metadata(array $book, string $kind, string $name, string $mime): array
     {
         return [
@@ -396,10 +355,8 @@ final class Drive
             ],
         ];
     }
-
     private function parent(array $book): string
     {
-
         try {
             $root = $this->folder('folder:root', 'Draw', $this->parent);
             $subject = $this->folder('subject:' . ($book['subject_id'] ?? 'none'), $book['subject'] ?? 'Без предмета', $root);
@@ -411,20 +368,16 @@ final class Drive
             throw new ApiError(502, 'DRAW_DRIVE_PATH', 'Не удалось подтвердить папку тетради на Google Drive.');
         }
     }
-
     private function folder(string $key, string $name, string $parent): string
     {
         if (isset($this->folders[$key])) {
             return $this->folders[$key];
         }
-
         $found = $this->find($key, $parent);
         if ($found) {
             if ($found['mimeType'] !== self::FOLDER) {
                 throw $this->conflict();
             }
-
-
             if ($found['name'] !== $name || ($found['explicitlyTrashed'] ?? false)) {
                 $found = $this->patch($found, ['name' => $name, 'trashed' => false]);
             }
@@ -448,17 +401,13 @@ final class Drive
                 JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE
             )
         );
-
         if (($made['id'] ?? null) !== $id) {
             throw new ApiError(502, 'DRAW_DRIVE_ID', 'Google Drive не подтвердил папку Draw.');
         }
         $this->confirmFolder($made, $key, $name, $parent);
-
         $this->database->saveDriveId($this->account, $key, $id, true);
-
         return $this->folders[$key] = $id;
     }
-
     private function confirmFolder(array $folder, string $key, string $name, string $parent): void
     {
         if (!$this->owned($folder, $key) || !self::inParent($folder, $parent) || !empty($folder['trashed'])
@@ -466,7 +415,6 @@ final class Drive
             throw new ApiError(502, 'DRAW_DRIVE_PATH', 'Не удалось подтвердить папку тетради на Google Drive.');
         }
     }
-
     private function publish(array $meta, string $parent, ?array $existing, $body, bool $same, ?array $job = null, ?string $digest = null): array
     {
         $key = $meta['appProperties']['drawKey'];
@@ -504,12 +452,9 @@ final class Drive
                 'Google Drive не подтвердил размер и контрольную сумму файла.'
             );
         }
-
         $this->database->saveDriveId($this->account, $key, $result['id'], true);
-
         return $result;
     }
-
     private function upload(array $meta, ?array $existing, $file, ?array $job): array
     {
         $query = ['fields' => self::FIELDS];
@@ -521,39 +466,22 @@ final class Drive
         if ($size > 5 * 1024 * 1024) {
             return $this->resumable($method, $path, $meta, $query, $etag, $file, $size, $job, $existing);
         }
-
         $boundary = 'draw_' . bin2hex(random_bytes(20));
-        $body = tmpfile();
-        if (!$body) {
-            throw new ApiError(507, 'DRAW_DRIVE_STORAGE', 'Не удалось подготовить временную отправку Draw.');
+        $head = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+            . json_encode($meta, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)
+            . "\r\n--$boundary\r\nContent-Type: $mime\r\n\r\n";
+        if ($existing) {
+            $this->checkVersion($this->getById($existing['id']), (string) $existing['version']);
         }
-
-        try {
-            fwrite($body, "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n");
-            fwrite($body, json_encode($meta, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
-            fwrite($body, "\r\n--$boundary\r\nContent-Type: $mime\r\n\r\n");
-            rewind($file);
-            if (stream_copy_to_stream($file, $body) !== $size) {
-                throw new ApiError(503, 'DRAW_DRIVE_READ', 'Не удалось прочитать файл Draw.');
-            }
-
-            fwrite($body, "\r\n--$boundary--\r\n");
-            if ($existing) {
-                $this->checkVersion($this->getById($existing['id']), (string) $existing['version']);
-            }
-            return $this->request(
-                $method,
-                $path,
-                $query + ['uploadType' => 'multipart'],
-                ['Content-Type: multipart/related; boundary=' . $boundary, 'Expect:', ...$etag],
-                $body,
-                upload: true
-            );
-        } finally {
-            fclose($body);
-        }
+        return $this->request(
+            $method,
+            $path,
+            $query + ['uploadType' => 'multipart'],
+            ['Content-Type: multipart/related; boundary=' . $boundary, 'Expect:', ...$etag],
+            new CurlUpload($file, 0, $size, $head, "\r\n--$boundary--\r\n"),
+            upload: true
+        );
     }
-
     private function resumable(
         string $method,
         string $path,
@@ -585,13 +513,11 @@ final class Drive
                 if ($reply['status'] !== 308) {
                     return $reply['data'];
                 }
-
-                $offset = self::offset($reply);
+                $offset = UploadPart::confirmedOffset($reply['headers']['range'] ?? '');
             } catch (ApiError $error) {
                 if (!in_array($error->status, [404, 410], true)) {
                     throw $error;
                 }
-
                 $url = '';
             }
         }
@@ -620,9 +546,6 @@ final class Drive
         }
         while ($offset < $size) {
             $length = min(4 * 1024 * 1024, $size - $offset);
-            if (fseek($file, $offset) !== 0 || strlen($chunk = fread($file, $length) ?: '') !== $length) {
-                throw new ApiError(503, 'DRAW_DRIVE_READ', 'Не удалось прочитать часть файла Draw.');
-            }
             if ($existing && $offset + $length === $size) {
                 $this->checkVersion($this->getById($existing['id']), (string) $existing['version']);
             }
@@ -633,27 +556,20 @@ final class Drive
                     ...$headers,
                     'Content-Range: bytes ' . $offset . '-' . ($offset + $length - 1) . '/' . $size,
                 ],
-                $chunk,
+                new CurlUpload($file, $offset, $length),
                 responseHeaders: true
             );
             if ($reply['status'] !== 308) {
                 return $reply['data'];
             }
-
-            $next = self::offset($reply);
-            if ($next <= $offset || $next >= $size) {
+            $next = UploadPart::confirmedOffset($reply['headers']['range'] ?? '');
+            if ($next <= $offset || $next > $offset + $length || $next >= $size) {
                 break;
             }
             $offset = $next;
         }
         throw new ApiError(502, 'DRAW_DRIVE_CONFIRM', 'Google Drive не подтвердил завершение загрузки.');
     }
-
-    private static function offset(array $reply): int
-    {
-        return preg_match('/^bytes=0-(\d+)$/D', $reply['headers']['range'] ?? '', $match) ? (int) $match[1] + 1 : 0;
-    }
-
     private function getById(string $id): array
     {
         try {
@@ -662,18 +578,15 @@ final class Drive
             if ($error->status !== 404) {
                 throw $error;
             }
-
             throw $this->conflict();
         }
     }
-
     private function checkVersion(?array $file, string $expected): void
     {
         if ((string) ($file['version'] ?? '') !== $expected) {
             throw $this->conflict();
         }
     }
-
     private function conflict(): ApiError
     {
         return new ApiError(
@@ -682,13 +595,10 @@ final class Drive
             'Тетрадь на Google Drive изменилась. Синхронизируйте версии ещё раз.'
         );
     }
-
-
     private static function inParent(array $file, ?string $parent): bool
     {
         return $parent === null || ($file['parents'] ?? []) === [$parent];
     }
-
     private function patch(array $file, array $body, array $query = []): array
     {
         return $this->request(
@@ -699,14 +609,11 @@ final class Drive
             json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)
         );
     }
-
     private function etag(?array $file): array
     {
         $etag = $file['_etag'] ?? '';
-
         return preg_match('/^"[^"\x00-\x20\x7f]+"$/D', $etag) ? ['If-Match: ' . $etag] : [];
     }
-
     private static function verified(array $file, $body, ?string $sha256 = null): bool
     {
         $algorithm = isset($file['sha256Checksum']) ? 'sha256' : 'md5';
@@ -717,12 +624,10 @@ final class Drive
         if ($algorithm === 'sha256' && $sha256 !== null) {
             return hash_equals($expected, $sha256);
         }
-
         rewind($body);
         $context = hash_init($algorithm);
         $read = hash_update_stream($context, $body);
         rewind($body);
-
         return $read === fstat($body)['size'] && hash_equals($expected, hash_final($context));
     }
 }
