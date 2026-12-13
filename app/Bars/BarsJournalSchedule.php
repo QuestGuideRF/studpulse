@@ -1,14 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DateTimeImmutable;
 use DateTimeZone;
 use StudPulse\Http\ApiError;
 use StudPulse\Integrations\{MpeiSchedule, ScheduleSubgroups};
-
 /**
  * Сопоставляет занятия журнала БАРС с расписанием РУЗ в пределах учебного периода.
  */
@@ -32,7 +28,6 @@ final class BarsJournalSchedule
                     'РУЗ сейчас недоступен. Повторите проверку, когда расписание обновится.'
                 );
             }
-
             foreach (ScheduleSubgroups::combineParallel($result)->items as $row) {
                 if ($row['status'] === 'cancelled') {
                     continue;
@@ -48,13 +43,12 @@ final class BarsJournalSchedule
                     'type' => $row['class_type'],
                     'teacher' => $row['teacher_name'],
                     'teacherFullName' => $row['teacher_name'] === '' ? '' : $row['teacher_full_name'] ?? '',
+                    'room' => $row['official_room_code'] ?? '',
                 ];
             }
         }
-
         return array_values($items);
     }
-
     public static function compare(array $planned, array $recorded): array
     {
         $saved = [];
@@ -71,7 +65,6 @@ final class BarsJournalSchedule
             }
             $expected[self::key($row)][] = $row;
         }
-
         $days = [];
         foreach ($expected as $key => $rows) {
             $available = $saved[$key] ?? [];
@@ -108,7 +101,6 @@ final class BarsJournalSchedule
                 $days[$date]['missing'][] = $row;
             }
         }
-
         ksort($days);
         $summary = ['complete' => 0, 'empty' => 0, 'partial' => 0, 'missing' => 0];
         $gaps = [];
@@ -122,10 +114,8 @@ final class BarsJournalSchedule
             $summary['missing'] += count($day['missing']);
             $gaps[] = $day;
         }
-
         return ['days' => $gaps, 'summary' => $summary];
     }
-
     public static function choices(array $choices, array $lesson): array
     {
         $sheets = self::sheets($choices['AttendanceSheetID'], $lesson['title']);
@@ -137,14 +127,12 @@ final class BarsJournalSchedule
             $choices['LessonTypeID'],
             static fn(string $type): bool => self::typeKey($type) === self::typeKey($lesson['type'])
         );
-
         return [
             'sheet' => count($sheets) === 1 ? (string) array_key_first($sheets) : '',
             'time' => count($times) === 1 ? (string) array_key_first($times) : '',
             'type' => count($types) === 1 ? (string) array_key_first($types) : '',
         ];
     }
-
     public static function sheets(array $options, string $title): array
     {
         $key = BarsLesson::subjectKey($title);
@@ -158,14 +146,11 @@ final class BarsJournalSchedule
             $options,
             static fn(string $option): bool => BarsLesson::titleKey($option) === BarsLesson::titleKey($title)
         );
-
         return $exact ?: array_filter($options, static fn(string $option): bool => BarsLesson::subjectKey($option) === $key);
     }
-
     public static function typeKey(string $value): string
     {
         $type = mb_strtolower(trim($value));
-
         return match (true) {
             preg_match('/лекц|^лек(?:[.\s]|$)/u', $type) === 1 => 'lecture',
             preg_match('/практ|семинар|^пр(?:[.\s]|$)/u', $type) === 1 => 'practice',
@@ -174,18 +159,15 @@ final class BarsJournalSchedule
             default => $type,
         };
     }
-
     public static function canWriteType(string $value): bool
     {
         return in_array(self::typeKey($value), ['lecture', 'practice', 'lab', 'consultation'], true);
     }
-
     public static function scheduledTeachers(array $teachers, string $name): array
     {
         if (trim($name) === '') {
             return $teachers;
         }
-
         $matches = $full = [];
         $normalize = static fn(string $value): string => str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/\s+/u', ' ', $value))));
         foreach ($teachers as $id => $label) {
@@ -209,10 +191,8 @@ final class BarsJournalSchedule
                 $full[strtolower($id)] = $teachers[$id];
             }
         }
-
         return $full ?: $matches;
     }
-
     public static function matchRecorded(array $recorded, array $planned): ?array
     {
         $matches = array_filter(
@@ -222,31 +202,25 @@ final class BarsJournalSchedule
         if (count($matches) === 1) {
             return reset($matches);
         }
-
         $teacher = $recorded['teacher'];
         $match = array_filter(
             $matches,
             static fn(array $lesson): bool => MpeiSchedule::sameTeacher($lesson['teacher'], $teacher)
         );
-
         return count($match) === 1 ? reset($match) : null;
     }
-
     public static function teacherMismatch(array $row, array $planned): ?array
     {
         if (!$row['editable'] || self::hasUnassignedTeacher($row)) {
             return null;
         }
-
         $sameType = array_filter(
             $planned,
             static fn(array $lesson): bool => self::typeKey($lesson['type']) === self::typeKey($row['type']) && $row['end'] === $lesson['end']
         );
         $match = self::matchRecorded($row, $sameType);
-
         return !empty($match['teacher']) && !self::hasUnassignedTeacher($match) && !MpeiSchedule::sameTeacher($row['teacher'], $match['teacher']) ? $match : null;
     }
-
     public static function hasUnassignedTeacher(array $lesson): bool
     {
         if (
@@ -258,7 +232,6 @@ final class BarsJournalSchedule
         ) {
             return false;
         }
-
         foreach ([$lesson['teacher'], $lesson['teacherFullName'] ?? ''] as $teacher) {
             $label = BarsLesson::titleKey(html_entity_decode($teacher, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
             if (
@@ -270,27 +243,21 @@ final class BarsJournalSchedule
                 return true;
             }
         }
-
         return false;
     }
-
     public static function slotKey(array $lesson): string
     {
         return implode('|', [$lesson['date'], $lesson['start'], BarsLesson::subjectKey($lesson['title'])]);
     }
-
     private static function key(array $lesson): string
     {
         $subject = BarsLesson::subjectKey($lesson['title']);
         $type = BarsLesson::isSharedJournalSubject($subject) ? '' : self::typeKey($lesson['type']);
-
         return self::slotKey($lesson) . '|' . $type;
     }
-
     private static function teacherKey(string $name): string
     {
         $name = preg_replace('/\b(?:доц|ассист|проф|ст|преп)\./ui', '', $name);
-
         return preg_replace('/[^\p{L}]/u', '', mb_strtolower($name));
     }
 }
