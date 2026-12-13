@@ -1,14 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
+use StudPulse\Domain\Notices;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Crypto;
-
 /**
  * Хранит зашифрованные реквизиты подключения почты и привязывает их к активной сессии.
  */
@@ -25,7 +22,6 @@ final class MpeiMailConnections
             [$session]
         );
     }
-
     public static function store(
         array $session,
         string $login,
@@ -61,24 +57,19 @@ final class MpeiMailConnections
             ]
         );
     }
-
     private static function data(array $connection): array
     {
         $data = json_decode(Crypto::decrypt($connection['ciphertext']), true, 12, JSON_THROW_ON_ERROR);
         if (($data['purpose'] ?? '') !== 'mpei-mail' || ($data['session'] ?? '') !== $connection['session_id']) {
             throw new \RuntimeException('Invalid mailbox connection');
         }
-
         return $data;
     }
-
     public static function credentials(#[\SensitiveParameter] array $connection): array
     {
         $data = self::data($connection);
-
         return [$data['login'], $data['password']];
     }
-
     public static function remove(string $session, ?string $generation = null): void
     {
         DB::run(
@@ -86,7 +77,6 @@ final class MpeiMailConnections
             [$session, $generation, $generation]
         );
     }
-
     public static function removeAccount(string $user): void
     {
         DB::run(
@@ -94,12 +84,10 @@ final class MpeiMailConnections
             [$user]
         );
     }
-
     public static function mailboxKey(string $login): string
     {
         return Crypto::hash('mpei-mail:' . strtolower($login));
     }
-
     /**
      * Отбирает подключения для фонового опроса. Истёкшая запись или отключённый опрос исключают обращение
      * к ящику.
@@ -109,7 +97,6 @@ final class MpeiMailConnections
         if (!Config::bool('MPEI_MAIL_ENABLED')) {
             return 0;
         }
-
         $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
         $active = "s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
         AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY) AND u.status='active'";
@@ -120,7 +107,6 @@ final class MpeiMailConnections
         if (!MpeiMailbox::available()) {
             return 0;
         }
-
         $rows = DB::all(
             "SELECT c.*,s.user_id FROM mpei_mail_connections c JOIN user_sessions s ON s.id=c.session_id
         JOIN users u ON u.id=s.user_id WHERE $active AND c.poll_enabled=1 AND c.expires_at>UTC_TIMESTAMP(6)
@@ -140,7 +126,6 @@ final class MpeiMailConnections
             if (!$reserved->rowCount()) {
                 continue;
             }
-
             try {
                 [$login, $password] = self::credentials($row);
                 $mailbox = self::mailboxKey($login);
@@ -157,7 +142,6 @@ final class MpeiMailConnections
                                 'nextUid' => (int) $row['uid_next'],
                             ]
                         );
-
                         return DB::transaction(
                             static function () use ($row, $result, $active, $mailbox, $inbox): int {
                                 $interval = $result['more'] ? 1 : 5;
@@ -166,11 +150,12 @@ final class MpeiMailConnections
                         JOIN users u ON u.id=s.user_id
                         SET c.uid_validity=?,c.uid_next=?,c.last_synced_at=UTC_TIMESTAMP(6),
                             c.next_check_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL $interval MINUTE)
-                        WHERE $active AND c.expires_at>UTC_TIMESTAMP(6) AND c.session_id=? AND c.generation=?
+                        WHERE $active AND c.expires_at>UTC_TIMESTAMP(6) AND s.user_id=? AND c.session_id=? AND c.generation=?
                         AND c.uid_validity=? AND c.uid_next=?",
                                     [
                                         $result['uidValidity'],
                                         $result['uidNext'],
+                                        $row['user_id'],
                                         $row['session_id'],
                                         $row['generation'],
                                         $row['uid_validity'],
@@ -180,46 +165,23 @@ final class MpeiMailConnections
                                 if (!$updated->rowCount()) {
                                     return 0;
                                 }
-                                if (isset($result['unread'])) {
-                                    MpeiMailCache::observeUnread(
-                                        $row,
-                                        $inbox,
-                                        (int) $result['uidValidity'],
-                                        (int) $result['unread']
-                                    );
-                                }
-                                foreach (['inbox', 'sent'] as $folder) {
-                                    $scope = [$row['user_id'], $mailbox, $folder];
-                                    if (
-                                        $folder === 'inbox'
-                                        && ($result['items'] || (int) $row['uid_validity'] !== (int) $result['uidValidity'])
-                                    ) {
-                                        MpeiMailCache::enqueue($scope, true);
-                                    } elseif (!MpeiMailCache::state($scope)) {
-                                        MpeiMailCache::enqueue($scope);
-                                    }
-                                }
-
-                                $inserted = 0;
+                                MpeiMailCache::recordPoll(
+                                    $inbox,
+                                    (int) $result['uidValidity'],
+                                    (int) $result['unread'],
+                                    !empty($result['items']) || (int) $row['uid_validity'] !== (int) $result['uidValidity']
+                                );
+                                $notices = [];
                                 foreach ($result['items'] as $mail) {
                                     $received = isset($mail['date']) ? strtotime($mail['date']) : false;
                                     $key = "mpei-mail:$mailbox:{$result['uidValidity']}:{$mail['uid']}";
-                                    $inserted += DB::run(
-                                        "INSERT IGNORE INTO notifications
-                            (id,recipient_user_id,type,title,body,related_type,dedupe_key,received_at)
-                            VALUES(?,?,'mpei_mail',?,?,'mpei_mail',?,?)",
-                                        [
-                                            DB::id(),
-                                            $row['user_id'],
-                                            $mail['subject'],
-                                            $mail['from'] ?: 'Отправитель не указан',
-                                            $key,
-                                            $received === false ? null : gmdate('Y-m-d H:i:s', $received),
-                                        ]
-                                    )->rowCount();
+                                    $notices[] = [
+                                        'type' => 'mpei_mail', 'title' => $mail['subject'],
+                                        'body' => $mail['from'] ?: 'Отправитель не указан', 'target' => 'mpei_mail',
+                                        'key' => $key, 'receivedAt' => $received === false ? null : gmdate('Y-m-d H:i:s', $received),
+                                    ];
                                 }
-
-                                return $inserted;
+                                return Notices::enqueueMany($row['user_id'], $notices);
                             }
                         );
                     }
@@ -234,7 +196,6 @@ final class MpeiMailConnections
                 error_log('StudPulse MPEI mail: ' . get_class($error));
             }
         }
-
         return $count;
     }
 }
