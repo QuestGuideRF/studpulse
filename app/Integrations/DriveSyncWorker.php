@@ -1,16 +1,13 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
-use StudPulse\Domain\{LibraryTracks, MaterialStorage};
+use StudPulse\Domain\{LibraryTracks, MaterialStorage, Notices};
 use StudPulse\Http\ApiError;
 use StudPulse\Security\{Auth, Crypto};
 use StudPulse\Http\Request;
-
+use StudPulse\Storage\{CurlUpload, UploadPart};
 /**
  * Выполняет импорт, экспорт и сверку файлов общей библиотеки Google Drive с продолжением по сохранённому
  * шагу.
@@ -29,18 +26,17 @@ final class DriveSyncWorker
     private string $bearer;
     private string $actor;
     private array $folderMetadata = [];
+    private const LINK_BATCH = 24;
+    private int $linkLimit = self::LINK_BATCH;
     private bool $drawPath = false;
     private string $step = 'prepare';
-
     public function __construct(private readonly \Closure $guard, private readonly ?\Closure $transport = null)
     {
     }
-
     public function diagnosticStep(): string
     {
         return $this->step;
     }
-
     public static function requireRuntime(): void
     {
         foreach (['curl', 'sodium', 'mbstring'] as $extension) {
@@ -53,17 +49,23 @@ final class DriveSyncWorker
             }
         }
     }
-
     /**
      * Продолжает задание с сохранённого шага. После операций фиксирует прогресс и проверяет, действуют ли
      * полномочия и разрешено ли продолжение прохода.
      */
     public function run(string $id, string $actor): void
     {
-        $this->run = DB::one('SELECT * FROM drive_sync_runs WHERE id=?', [$id]) ?? throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Запуск удалён');
-        $this->root = DB::one('SELECT * FROM drive_sync_roots WHERE id=?', [$this->run['root_id']]) ?? throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Папка удалена');
-        $progress = json_decode($this->run['progress'], true, 16, JSON_THROW_ON_ERROR);
-        $state = json_decode($this->run['checkpoint'], true, 32, JSON_THROW_ON_ERROR);
+        $root = DB::one(
+            'SELECT r.*,j.direction,j.initiator,j.stage,j.progress,j.checkpoint
+             FROM drive_sync_runs j JOIN drive_sync_roots r ON r.id=j.root_id WHERE j.id=?',
+            [$id]
+        ) ?? throw new ApiError(409, 'DRIVE_ACCESS_CHANGED', 'Запуск или папка удалены');
+        $this->run = ['id' => $id, 'direction' => $root['direction'], 'initiator' => $root['initiator']];
+        $stage = $root['stage'];
+        $progress = json_decode($root['progress'], true, 16, JSON_THROW_ON_ERROR);
+        $state = json_decode($root['checkpoint'], true, 32, JSON_THROW_ON_ERROR);
+        unset($root['direction'], $root['initiator'], $root['stage'], $root['progress'], $root['checkpoint']);
+        $this->root = $root;
         if (!is_array($progress) || !is_array($state)) {
             throw new ApiError(
                 409,
@@ -71,7 +73,6 @@ final class DriveSyncWorker
                 'Состояние запуска повреждено. Запустите синхронизацию заново.'
             );
         }
-
         $this->progress = $progress;
         ($this->guard)();
         $this->actor = $actor;
@@ -83,7 +84,6 @@ final class DriveSyncWorker
                 'У инициатора больше нет подтверждённых прав на библиотеку этой группы.'
             );
         }
-
         $this->step = 'owner';
         if ($this->actor !== $this->root['user_id'] && !DriveSync::manages($this->root['user_id'], $this->root)) {
             throw new ApiError(
@@ -92,14 +92,11 @@ final class DriveSyncWorker
                 'У владельца папки больше нет подтверждённых прав на библиотеку этой группы.'
             );
         }
-
         $this->step = 'connection';
         $this->verifyAccess();
         ($this->guard)();
         $this->step = 'oauth';
         $this->bearer = $this->transport ? '' : (new GoogleDrive())->bearerFor($this->root['user_id'], $this->root['account_key']);
-        $stage = $this->run['stage'];
-        $this->save($stage, $state);
         while ($stage !== 'done') {
             $this->step = $stage === 'start' ? 'folder' : $stage;
             ($this->guard)();
@@ -145,19 +142,18 @@ final class DriveSyncWorker
             }
         );
     }
-
     private function verifyAccess(): void
     {
-        $valid = DB::one(
-            "SELECT r.id FROM drive_sync_roots r JOIN users u ON u.id=r.user_id AND u.status='active'
+        $account = DB::one(
+            "SELECT r.id,c.google_subject,c.scopes FROM drive_sync_roots r JOIN users u ON u.id=r.user_id AND u.status='active'
+            LEFT JOIN google_connections c ON c.user_id=r.user_id AND c.revoked_at IS NULL
             JOIN academic_groups g ON g.id=r.group_id AND g.archived_at IS NULL
             JOIN terms t ON t.id=r.term_id AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
             WHERE r.id=? AND r.active=1 AND r.id=(SELECT MIN(peer.id) FROM drive_sync_roots peer
                 WHERE peer.group_id=r.group_id AND peer.term_id=r.term_id AND peer.active=1)",
             [$this->root['id']]
         );
-        $account = DriveSync::account($this->root['user_id']);
-        if (!$valid) {
+        if (!$account) {
             throw new ApiError(403, 'DRIVE_ACCESS_CHANGED', 'Общая папка или учебный семестр больше не активны.');
         }
         if (($account['google_subject'] ?? '') !== $this->root['account_key']) {
@@ -171,7 +167,6 @@ final class DriveSyncWorker
             throw new ApiError(403, 'DRIVE_PERMISSION', 'Нужно разрешение для двусторонней синхронизации');
         }
     }
-
     private function save(string $stage, array $state): void
     {
         DB::run(
@@ -184,30 +179,24 @@ final class DriveSyncWorker
             ]
         );
     }
-
     private function checking(): bool
     {
         return $this->run['direction'] === 'check';
     }
-
     private function pushes(): bool
     {
         return in_array($this->run['direction'], ['both', 'push', 'check'], true);
     }
-
     private function request(string $path, array $query = [], string $method = 'GET', ?array $body = null): array
     {
         ($this->guard)();
         $this->verifyAccess();
-
         return $this->transport ? ($this->transport)($method, DriveHttp::API . $path . '?' . http_build_query($query), $body, null) : DriveSync::request($this->bearer, $method, $path, $query, $body);
     }
-
     private function download(string $url, mixed $sink): array
     {
         return $this->transport ? ($this->transport)('GET', $url, null, $sink) : DriveHttp::request('GET', $url, [$this->bearer], null, $sink);
     }
-
     private function begin(): array
     {
         $reply = $this->metadata($this->root['folder_id']);
@@ -228,7 +217,6 @@ final class DriveSyncWorker
                 ['upstreamStatus' => $reply['status']]
             );
         }
-
         $reserved = false;
         if (
             !DriveLibraryTree::remoteAllowed(
@@ -254,8 +242,6 @@ final class DriveSyncWorker
         }
         if (!$this->checking()) {
             DriveLibraryTree::detachDraw($this->root);
-        }
-        if (!$this->checking()) {
             DB::run(
                 'UPDATE drive_sync_roots SET folder_name=? WHERE id=?',
                 [mb_substr($folder['name'], 0, 255), $this->root['id']]
@@ -263,7 +249,6 @@ final class DriveSyncWorker
         }
         return [$this->checking() || $this->run['initiator'] === 'upload' ? 'plan' : 'repair', []];
     }
-
     private function plan(bool $seed = true): array
     {
         if (
@@ -273,8 +258,7 @@ final class DriveSyncWorker
             && !$this->checking()
             && empty($this->root['subjects_seeded'])
         ) {
-            $code = DB::one('SELECT canonical_code FROM academic_groups WHERE id=?', [$this->root['group_id']])['canonical_code'];
-            $titles = LibraryTracks::subjectTitles($this->root['group_id'], $this->root['term_id'], $code, $scheduleLoaded);
+            $titles = LibraryTracks::subjectTitles($this->root['group_id'], $this->root['term_id'], $scheduleLoaded);
             if ($titles) {
                 return [
                     'seed_subjects',
@@ -288,19 +272,15 @@ final class DriveSyncWorker
         if ($this->root['tree_ready'] && $this->root['page_token']) {
             return ['changes', ['page' => $this->root['page_token']]];
         }
-
         $this->step = 'cursor';
-
         return $this->fullScan();
     }
-
     private function fullScan(): array
     {
         $token = $this->request('changes/startPageToken')['json']['startPageToken'] ?? null;
         if (!$token) {
             throw new ApiError(502, 'DRIVE_RESPONSE', 'Google Drive не выдал курсор изменений');
         }
-
         return [
             'scan',
             [
@@ -313,7 +293,6 @@ final class DriveSyncWorker
             ],
         ];
     }
-
     /**
      * Обходит дерево общей папки страницами. Состояние содержит очередь папок, токен страницы и текущую
      * позицию для безопасного продолжения.
@@ -368,7 +347,6 @@ final class DriveSyncWorker
                 array_shift($state['queue']);
                 $state['page'] = null;
                 $state['index'] = 0;
-
                 return ['scan', $state];
             }
             $reply = $this->request(
@@ -384,7 +362,6 @@ final class DriveSyncWorker
             if ($reply['status'] !== 200) {
                 throw new ApiError(502, 'DRIVE_RESPONSE', 'Не удалось прочитать папку');
             }
-
             return [
                 'scan',
                 [
@@ -416,14 +393,12 @@ final class DriveSyncWorker
                     DriveLibraryTree::detachDraw($this->root, $live['id']);
                 }
             } else {
-                $this->observe($live);
+                $this->observe($live, notifyImport: isset($state['resumeIndex']));
             }
         }
         $state['index']++;
-
         return ['scan', $state];
     }
-
     /**
      * Сверяет изменения, полученные после последнего курсора Google Drive. При недействительном курсоре
      * возвращается к полному сканированию.
@@ -447,9 +422,7 @@ final class DriveSyncWorker
             if ($reply['status'] !== 200) {
                 throw new ApiError(502, 'DRIVE_RESPONSE', 'Не удалось прочитать список изменений Drive.');
             }
-
             $page = $reply['json'] ?? [];
-
             return [
                 'changes',
                 [
@@ -469,7 +442,6 @@ final class DriveSyncWorker
             if (!$state['token']) {
                 throw new ApiError(502, 'DRIVE_RESPONSE', 'Google Drive не вернул новый курсор');
             }
-
             return ['linked', ['token' => $state['token'], 'reindex' => $state['reindex'] ?? false]];
         }
         $id = DriveSync::id($change['fileId']);
@@ -533,7 +505,7 @@ final class DriveSyncWorker
                 $this->forgetFolder($id);
             }
         } elseif ($live) {
-            $this->observe($live);
+            $this->observe($live, notifyImport: true);
         } elseif (
             $entry
             && !in_array(
@@ -555,7 +527,6 @@ final class DriveSyncWorker
         }
         return ['changes', $state];
     }
-
     private function forgetFolder(string $id): void
     {
         unset($this->folderMetadata[$id]);
@@ -564,7 +535,6 @@ final class DriveSyncWorker
             [$this->root['id'], $id]
         );
     }
-
     private function metadata(string $id): array
     {
         return $this->request(
@@ -572,7 +542,6 @@ final class DriveSyncWorker
             ['fields' => DriveSync::FIELDS, 'supportsAllDrives' => 'true']
         );
     }
-
     private function repair(array $state): array
     {
         $queued = $this->run['direction'] === 'repair';
@@ -588,7 +557,6 @@ final class DriveSyncWorker
         if (!$row) {
             return [$queued ? 'done' : 'plan', []];
         }
-
         $state['cursor'] = $row['id'];
         $local = $this->local($row['id']);
         if (
@@ -601,7 +569,6 @@ final class DriveSyncWorker
             || $local['visibility'] !== 'group'
         ) {
             $this->clearRepair($row['id']);
-
             return ['repair', $state];
         }
         $this->event('checked', 'pull', null);
@@ -610,10 +577,8 @@ final class DriveSyncWorker
             && MaterialStorage::matches(MaterialStorage::path($local), $local)
         ) {
             $this->clearRepair($local['id']);
-
             return ['repair', $state];
         }
-
         try {
             $this->restoreBytes($local);
             $this->clearRepair($local['id']);
@@ -628,7 +593,6 @@ final class DriveSyncWorker
             ) {
                 throw $error;
             }
-
             DB::run(
                 'INSERT INTO drive_sync_repairs(root_id,file_id,next_at) VALUES(?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 6 HOUR))
                 AS pending ON DUPLICATE KEY UPDATE next_at=pending.next_at',
@@ -655,10 +619,8 @@ final class DriveSyncWorker
                 }
             }
         }
-
         return ['repair', $state];
     }
-
     private function clearRepair(string $id): void
     {
         DB::run(
@@ -666,7 +628,6 @@ final class DriveSyncWorker
             [$this->root['id'], $id]
         );
     }
-
     private function restoreBytes(array $local): void
     {
         $link = DB::one(
@@ -685,7 +646,6 @@ final class DriveSyncWorker
                 'Копия этой версии не связана с общей папкой Google Drive.'
             );
         }
-
         $remote = $this->metadata($id)['json'];
         $path = $remote ? $this->path($remote) : null;
         if (!$path || !empty($remote['trashed']) || $this->restrictedPath($path)) {
@@ -695,7 +655,6 @@ final class DriveSyncWorker
                 'Связанный файл отсутствует или находится вне подключённой папки.'
             );
         }
-
         $revision = $link['revision_id'] ?? null;
         $native = self::NATIVE[$remote['mimeType']] ?? null;
         if (($remote['capabilities']['canDownload'] ?? true) === false) {
@@ -713,19 +672,16 @@ final class DriveSyncWorker
             if (isset($remote['sha256Checksum']) && !$this->sameBytes($remote, $local)) {
                 throw new ApiError(409, 'DRIVE_REPAIR_VERSION', 'В Drive другая версия файла.');
             }
-
             $url .= '?alt=media';
         }
         $dir = Config::storage() . '/files';
         if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw new ApiError(503, 'STORAGE', 'Хранилище недоступно');
         }
-
         $tmp = tempnam($dir, 'repair-');
         if ($tmp === false) {
             throw new ApiError(503, 'STORAGE', 'Не удалось создать временный файл');
         }
-
         try {
             ($this->guard)();
             $this->verifyAccess();
@@ -733,13 +689,11 @@ final class DriveSyncWorker
             if (!$sink) {
                 throw new ApiError(503, 'STORAGE', 'Не удалось открыть временный файл');
             }
-
             try {
                 $reply = $this->download($url, $sink);
             } finally {
                 fclose($sink);
             }
-
             if ($reply['status'] !== 200) {
                 throw new ApiError(404, 'DRIVE_REPAIR_UNAVAILABLE', 'Google не выдал содержимое версии.');
             }
@@ -750,7 +704,6 @@ final class DriveSyncWorker
                     'Скачанная копия отличается от сохранённой версии.'
                 );
             }
-
             $latest = $this->metadata($id)['json'];
             $this->folderMetadata = [];
             $latestPath = $latest ? $this->path($latest) : null;
@@ -761,7 +714,6 @@ final class DriveSyncWorker
                     'Связанный файл больше не доступен в общей папке.'
                 );
             }
-
             $this->verifyAccess();
             DB::transaction(
                 function () use ($local, $tmp): void {
@@ -773,7 +725,6 @@ final class DriveSyncWorker
                     ) {
                         throw new ApiError(503, 'DRIVE_CANCELLED', 'Синхронизация остановлена');
                     }
-
                     $material = DB::one(
                         'SELECT deleted_at FROM materials WHERE id=? FOR UPDATE',
                         [$local['material_id']]
@@ -790,7 +741,6 @@ final class DriveSyncWorker
                     ) {
                         throw new ApiError(409, 'DRIVE_CHANGED', 'Файл изменился на сайте.');
                     }
-
                     chmod($tmp, 0600);
                     if (!@rename($tmp, MaterialStorage::path($file))) {
                         throw new ApiError(503, 'STORAGE', 'Не удалось восстановить файл в хранилище');
@@ -803,7 +753,6 @@ final class DriveSyncWorker
             }
         }
     }
-
     /**
      * Восстанавливает путь от удалённого элемента к подключённому корню. Служебная ветвь Draw, цикл и
      * повреждённая цепочка родителей прерывают сопоставление.
@@ -817,24 +766,20 @@ final class DriveSyncWorker
             if (in_array($parent, $ids, true)) {
                 return null;
             }
-
             $node = $this->folderMetadata[$parent] ??= $this->metadata($parent)['json'];
             if (DriveLibraryTree::isDraw($this->root, $node)) {
                 $this->drawPath = true;
-
                 return null;
             }
             if (($node['mimeType'] ?? '') !== DriveSync::FOLDER || !$allowTrashed && !empty($node['trashed'])) {
                 return null;
             }
-
             $ids[] = $parent;
             $names[] = $node['name'];
             $parent = $node['parents'][0] ?? null;
         }
         return $parent ? ['names' => array_reverse($names), 'ids' => $ids] : null;
     }
-
     private function entry(string $remote): ?array
     {
         return DB::one(
@@ -842,7 +787,6 @@ final class DriveSyncWorker
             [$this->root['id'], $remote]
         );
     }
-
     private function event(
         string $event,
         string $direction,
@@ -864,7 +808,6 @@ final class DriveSyncWorker
         );
         $this->progress[$event] = ($this->progress[$event] ?? 0) + 1;
     }
-
     private function issue(array $entry, string $state, string $direction, ?string $error = null): void
     {
         if (!$this->checking()) {
@@ -875,21 +818,18 @@ final class DriveSyncWorker
         }
         $this->event($state, $direction, $entry['name'], $entry['id'], $error);
     }
-
     private function fileName(array $file): string
     {
         $name = trim(preg_replace('~[\x00-\x1F\x7F/\\\\]~u', '_', (string) ($file['name'] ?? '')) ?? '');
         $name = mb_substr($name === '' ? 'Файл' : $name, 0, 230);
         $native = self::NATIVE[$file['mimeType'] ?? ''] ?? null;
-
         return $native ? $name . '.' . $native[0] : $name;
     }
-
     /**
      * Сопоставляет увиденный удалённый файл с локальной записью и базовой версией. Выбирает импорт, сверку
      * или состояние конфликта по фактическому состоянию обеих копий.
      */
-    private function observe(array $file): void
+    private function observe(array $file, bool $notifyImport = false): void
     {
         $entry = $this->entry($file['id']);
         if (DriveLibraryTree::isDraw($this->root, $file)) {
@@ -913,7 +853,6 @@ final class DriveSyncWorker
         ) {
             return;
         }
-
         $path = $this->path($file);
         if ($this->drawPath) {
             if ($entry && !$this->checking()) {
@@ -976,13 +915,11 @@ final class DriveSyncWorker
         if ($entry && $entry['upload_file_id']) {
             return;
         }
-
         $name = $this->fileName($file);
         if ($entry && $entry['material_id'] && $entry['remote_version'] !== ($file['version'] ?? null)) {
             $current = $this->local($entry['local_file_id']);
             if ($current && !$this->publishable($current)) {
                 $this->issue($entry, 'blocked', 'pull', 'DRIVE_SUBGROUP_FOLDER');
-
                 return;
             }
         }
@@ -991,7 +928,6 @@ final class DriveSyncWorker
             $entry = $this->adoptCopy($file, $name);
             if (!$entry) {
                 $this->event('duplicate', 'pull', $name);
-
                 return;
             }
         }
@@ -1012,14 +948,12 @@ final class DriveSyncWorker
                 );
             }
             $this->event('duplicate', 'pull', $name, $entry['id']);
-
             return;
         }
         if ($entry && $entry['material_id']) {
             $local = $this->local($entry['local_file_id']);
             if (!$local || $local['deleted_at'] || $local['file_status'] === 'deleted') {
                 $this->issue($entry, 'local_missing', 'pull');
-
                 return;
             }
             if ($this->reconcileIdentical($entry, $file, $local)) {
@@ -1041,7 +975,6 @@ final class DriveSyncWorker
         }
         if ($this->checking()) {
             $this->event($entry ? 'updated_remote' : 'new_remote', 'pull', $name, $entry['id'] ?? null);
-
             return;
         }
         $this->event(
@@ -1050,9 +983,8 @@ final class DriveSyncWorker
             $name,
             $entry['id'] ?? null
         );
-        $this->pull($file, $path, $entry);
+        $this->pull($file, $path, $entry, notifyImport: $notifyImport);
     }
-
     private function adoptCopy(array $file, string $name): ?array
     {
         $copy = DB::one(
@@ -1066,13 +998,10 @@ final class DriveSyncWorker
         if ($this->checking()) {
             return null;
         }
-
         $entry = $this->register($file, $name, $local);
         $this->synced($entry['id'], $file, $local, 'push');
-
         return $this->entry($file['id']);
     }
-
     private function register(array $file, string $name, ?array $local = null): array
     {
         DB::run(
@@ -1088,10 +1017,8 @@ final class DriveSyncWorker
                 $file['mimeType'] ?? null,
             ]
         );
-
         return $this->entry($file['id']) ?? throw new ApiError(409, 'DRIVE_SYNC_LINK', 'Связь файла уже используется');
     }
-
     private function matchesBaseline(array $remote, array $entry): bool
     {
         if ($this->sameBytes($remote, ['checksum_sha256' => $entry['sha256'], 'size_bytes' => $entry['size_bytes']])) {
@@ -1104,15 +1031,12 @@ final class DriveSyncWorker
         ) {
             return false;
         }
-
         $version = DB::one(
             'SELECT revision_id FROM drive_sync_versions WHERE root_id=? AND file_id=? AND remote_id=?',
             [$this->root['id'], $entry['base_file_id'], $remote['id']]
         );
-
         return ($version['revision_id'] ?? null) === $remote['headRevisionId'];
     }
-
     private function reconcileIdentical(array $entry, array $remote, array $local): bool
     {
         if (
@@ -1150,44 +1074,37 @@ final class DriveSyncWorker
                     ) {
                         throw new ApiError(503, 'DRIVE_CHANGED', 'Файл изменился на сайте');
                     }
-
                     $this->synced($entry['id'], $remote, $current, $entry['last_direction'] ?? 'pull');
                 }
             );
         }
         $this->event('duplicate', 'pull', $entry['name'], $entry['id']);
-
         return true;
     }
-
     private function sameBytes(array $remote, array $local): bool
     {
         $sha = $remote['sha256Checksum'] ?? null;
         $localSha = $local['checksum_sha256'] ?? null;
-
         return is_string($sha) && is_string($localSha) && preg_match('/^[a-f0-9]{64}$/iD', $sha) && (!isset($remote['size'], $local['size_bytes']) || (string) $local['size_bytes'] === (string) $remote['size']) && hash_equals($localSha, strtolower($sha));
     }
-
+    private const LOCAL_FIELDS = "f.*,m.owner_user_id,m.group_id,m.term_id,m.visibility,m.title,m.description,
+        m.category,m.deleted_at,m.drive_root_id,m.drive_parent_id,m.library_variant,
+        COALESCE(s.title,m.course_title) AS subject_title,
+        EXISTS(SELECT 1 FROM drive_sync_entries x WHERE x.material_id=m.id AND x.error_code='DRIVE_DRAW_RESERVED') AS draw_excluded,
+        EXISTS(SELECT 1 FROM material_lessons ml JOIN class_meetings cm ON cm.id=ml.meeting_id
+            WHERE ml.material_id=m.id AND cm.subgroup_id IS NOT NULL) AS limited";
+    private const LOCAL_TABLES = 'material_files f JOIN materials m ON m.id=f.material_id LEFT JOIN subjects s ON s.id=m.subject_id';
     private function local(?string $id): ?array
     {
-        if (!$id) {
-            return null;
-        }
-
-        return DB::one(
-            "SELECT f.*,EXISTS(SELECT 1 FROM drive_sync_entries x WHERE x.material_id=m.id AND x.error_code='DRIVE_DRAW_RESERVED') AS draw_excluded,m.owner_user_id,m.group_id,m.term_id,m.visibility,m.title,m.description,m.category,m.deleted_at,m.drive_root_id,m.drive_parent_id,
-            m.library_variant,COALESCE(s.title,m.course_title) AS subject_title,
-            EXISTS(SELECT 1 FROM material_lessons ml JOIN class_meetings cm ON cm.id=ml.meeting_id WHERE ml.material_id=m.id AND cm.subgroup_id IS NOT NULL) AS limited
-            FROM material_files f JOIN materials m ON m.id=f.material_id LEFT JOIN subjects s ON s.id=m.subject_id WHERE f.id=?",
+        return $id ? DB::one(
+            'SELECT ' . self::LOCAL_FIELDS . ' FROM ' . self::LOCAL_TABLES . ' WHERE f.id=?',
             [$id]
-        );
+        ) : null;
     }
-
     private function publishable(array $local): bool
     {
         return !$local['draw_excluded'] && ($local['owner_user_id'] === $this->root['user_id'] || $local['drive_root_id'] === $this->root['id']) && $local['group_id'] === $this->root['group_id'] && $local['term_id'] === $this->root['term_id'] && $local['visibility'] === 'group' && $local['library_variant'] === null && !$local['limited'];
     }
-
     private function localMetadata(array $local): string
     {
         return hash(
@@ -1204,12 +1121,10 @@ final class DriveSyncWorker
             )
         );
     }
-
     private function dirty(array $entry, array $local): bool
     {
         return $entry['sha256'] !== $local['checksum_sha256'] || $entry['local_metadata'] !== $this->localMetadata($local);
     }
-
     private function synced(string $id, array $file, array $local, string $direction): void
     {
         DB::run(
@@ -1241,7 +1156,6 @@ final class DriveSyncWorker
             ]
         );
     }
-
     private function placement(array $path): array
     {
         $category = 'materials';
@@ -1251,7 +1165,6 @@ final class DriveSyncWorker
                 $category = $key;
             }
         }
-
         $subject = $path['names'][0] ?? null;
         if (
             $subject !== null
@@ -1261,53 +1174,44 @@ final class DriveSyncWorker
         }
         return [$category, $subject === null ? null : mb_substr($subject, 0, 240)];
     }
-
     private function restrictedPath(array $path): bool
     {
         if (!$path['ids']) {
             return false;
         }
-
         $places = implode(',', array_fill(0, count($path['ids']), '?'));
-
         return (bool) DB::one(
             "SELECT 1 FROM google_drive_folders WHERE user_id=? AND account_key=? AND folder_key LIKE 'teacher:%'
             AND drive_id IN ($places) LIMIT 1",
             [$this->root['user_id'], $this->root['account_key'], ...$path['ids']]
         );
     }
-
     /**
      * Принимает удалённые байты, сверяет принадлежность и контрольные данные, затем создаёт или обновляет
      * локальную версию материала.
      */
-    private function pull(array $file, array $path, ?array $entry, bool $recover = false): void
+    private function pull(array $file, array $path, ?array $entry, bool $recover = false, bool $notifyImport = false): void
     {
         $name = $this->fileName($file);
         $entry ??= $this->register($file, $name);
         $local = null;
         if ($entry['material_id'] && !$local = $this->local($entry['local_file_id'])) {
             $this->issue($entry, 'local_missing', 'pull');
-
             return;
         }
         if (isset($local) && !$this->publishable($local)) {
             throw new ApiError(403, 'DRIVE_ACCESS_CHANGED', 'Публикация больше недоступна');
         }
-
         $dir = Config::storage() . '/files';
         if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw new ApiError(503, 'STORAGE', 'Хранилище недоступно');
         }
-
         $tmp = tempnam($dir, 'drive-');
         if ($tmp === false) {
             throw new ApiError(503, 'STORAGE', 'Хранилище недоступно');
         }
-
         $stored = null;
         $bytes = $sha = $mime = null;
-
         try {
             if ($this->restrictedPath($path)) {
                 throw new ApiError(
@@ -1316,12 +1220,10 @@ final class DriveSyncWorker
                     'Материалы подгруппы требуют отдельной публикации'
                 );
             }
-
             $native = self::NATIVE[$file['mimeType']] ?? null;
             if (($file['capabilities']['canDownload'] ?? true) === false) {
                 throw new ApiError(422, 'DRIVE_DOWNLOAD_BLOCKED', 'Google Drive запретил скачивание');
             }
-
             $useExisting = isset($local) && $this->sameBytes($file, $local) && $local['original_name'] === $name && MaterialStorage::available($local);
             if (!$useExisting) {
                 ($this->guard)();
@@ -1330,7 +1232,6 @@ final class DriveSyncWorker
                 if ($sink === false) {
                     throw new ApiError(503, 'STORAGE', 'Не удалось открыть файл для записи');
                 }
-
                 try {
                     $url = DriveHttp::API . 'files/' . DriveSync::id($file['id'])
                         . ($native ? '/export?mimeType=' . rawurlencode($native[1]) : '?alt=media');
@@ -1338,13 +1239,11 @@ final class DriveSyncWorker
                 } finally {
                     fclose($sink);
                 }
-
                 clearstatcache(true, $tmp);
                 $bytes = filesize($tmp);
                 if ($reply['status'] !== 200 || $bytes === false) {
                     throw new ApiError(503, 'DRIVE_NETWORK', 'Не удалось скачать файл');
                 }
-
                 $sha = hash_file('sha256', $tmp);
                 if ($sha === false) {
                     throw new ApiError(503, 'STORAGE', 'Не удалось прочитать скачанный файл');
@@ -1352,7 +1251,6 @@ final class DriveSyncWorker
                 if (isset($file['sha256Checksum']) && !hash_equals(strtolower($file['sha256Checksum']), $sha)) {
                     throw new ApiError(503, 'DRIVE_CHANGED', 'Файл изменился во время чтения');
                 }
-
                 $mime = 'application/octet-stream';
                 $latest = $this->metadata($file['id'])['json'];
                 $this->folderMetadata = [];
@@ -1377,7 +1275,7 @@ final class DriveSyncWorker
             $description = mb_substr((string) ($file['description'] ?? ''), 0, 12000);
             $this->verifyAccess();
             DB::transaction(
-                function () use ($entry, $file, $name, $material, $title, $description, $category, $subject, $user, $tmp, $useExisting, &$stored, $bytes, $sha, $mime, $local, $recover): void {
+                function () use ($entry, $file, $name, $material, $title, $description, $category, $subject, $user, $tmp, $useExisting, &$stored, $bytes, $sha, $mime, $local, $recover, $notifyImport): void {
                     if (
                         (DB::one(
                             'SELECT status FROM drive_sync_runs WHERE id=? FOR UPDATE',
@@ -1386,7 +1284,6 @@ final class DriveSyncWorker
                     ) {
                         throw new ApiError(503, 'DRIVE_CANCELLED', 'Синхронизация остановлена');
                     }
-
                     DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
                     if ($entry['material_id']) {
                         DB::one('SELECT id FROM materials WHERE id=? FOR UPDATE', [$material]);
@@ -1403,7 +1300,6 @@ final class DriveSyncWorker
                         ) {
                             throw new ApiError(503, 'DRIVE_CHANGED', 'Файл изменился на сайте');
                         }
-
                         DB::run(
                             'UPDATE materials SET title=?,description=?,category=?,course_title=IF(subject_id IS NULL,?,course_title),updated_at=UTC_TIMESTAMP(6) WHERE id=?',
                             [
@@ -1440,7 +1336,6 @@ final class DriveSyncWorker
                         ) {
                             throw new ApiError(503, 'STORAGE', 'Не удалось сохранить файл');
                         }
-
                         $stored = $reuse ? null : $target;
                         chmod($target, 0600);
                         if (!$reuse) {
@@ -1472,11 +1367,14 @@ final class DriveSyncWorker
                         ) {
                             throw new ApiError(409, 'DRIVE_SOURCE_GONE', 'Владелец материала удалён.');
                         }
-
                         DB::run('UPDATE materials SET deleted_at=NULL WHERE id=?', [$material]);
                         DB::run("UPDATE material_files SET file_status='available' WHERE id=?", [$id]);
                     }
                     $this->synced($entry['id'], $file, $this->local($id), 'pull');
+                    if ($notifyImport && !$recover && !$entry['material_id'] && empty($entry['last_direction'])) {
+                        $batch = ($this->progress['imported_new'] ?? 0) >= 5 ? $this->run['id'] : null;
+                        Notices::material($material, $user, [$name], $entry['id'], driveBatch: $batch);
+                    }
                     $this->event(
                         $entry['material_id'] ? 'imported_update' : 'imported_new',
                         'pull',
@@ -1490,7 +1388,6 @@ final class DriveSyncWorker
             if ($recover || $error->status >= 500) {
                 throw $error;
             }
-
             $this->issue($entry, 'blocked', 'pull', $error->errorCode);
         } finally {
             if ($stored && is_file($stored)) {
@@ -1501,61 +1398,74 @@ final class DriveSyncWorker
             }
         }
     }
-
     private function linked(array $state): array
     {
-        $entry = DB::one(
-            "SELECT * FROM drive_sync_entries WHERE root_id=? AND id>? AND state<>'archived' AND upload_file_id IS NULL ORDER BY id LIMIT 1",
+        // При инкрементальной синхронизации обычно совпадает весь пакет. После первого
+        // действия с побочным эффектом фиксируем курсор и перечитываем оставшиеся файлы.
+        $incremental = empty($state['reindex']) && !$this->checking();
+        $limit = $incremental ? $this->linkLimit : 1;
+        $entries = DB::all(
+            "SELECT * FROM drive_sync_entries WHERE root_id=? AND id>? AND state<>'archived'
+             AND upload_file_id IS NULL ORDER BY id LIMIT $limit",
             [$this->root['id'], $state['cursor'] ?? '']
         );
-        if (!$entry) {
-            unset($state['cursor']);
-            return [$this->pushes() ? 'export' : 'copies', $state];
+        $ids = array_values(array_filter(array_column($entries, 'local_file_id')));
+        $locals = [];
+        if ($ids) {
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $locals = array_change_key_case(array_column(DB::all(
+                'SELECT ' . self::LOCAL_FIELDS . ' FROM ' . self::LOCAL_TABLES . " WHERE f.id IN ($marks)",
+                $ids
+            ), null, 'id'));
         }
-        $state['cursor'] = $entry['id'];
-        $local = $this->local($entry['local_file_id']);
-        if ($local && !$this->publishable($local)) {
+        // При серии изменений не запрашиваем одну и ту же очередь перед каждым действием.
+        $this->linkLimit = 1;
+        foreach ($entries as $entry) {
+            $state['cursor'] = $entry['id'];
+            $local = $locals[strtolower($entry['local_file_id'] ?? '')] ?? null;
+            if ($local && !$this->publishable($local)) {
+                continue;
+            }
+            if (!$this->checking() && $entry['resolution'] === 'delete_both') {
+                $this->deleteQueued($entry, $local);
+                return ['linked', $state];
+            }
+            if (!$entry['resolution'] && in_array($entry['error_code'], DriveSync::DELETE_REVIEW, true)) {
+                $this->event('delete_failed', 'push', $entry['name'], $entry['id'], $entry['error_code']);
+                return ['linked', $state];
+            }
+            if (!$entry['material_id'] && !$entry['resolution']) {
+                continue;
+            }
+            $missing = !$local || $local['deleted_at'] || $local['file_status'] === 'deleted';
+            if ($incremental && !$entry['resolution'] && $entry['state'] === 'synced' && !$missing
+                && MaterialStorage::available($local) && (!$this->pushes() || !$this->dirty($entry, $local))) {
+                continue;
+            }
+            $this->reconcileLinked($entry, $local, $missing);
             return ['linked', $state];
         }
-        if (!$this->checking() && $entry['resolution'] === 'delete_both') {
-            $this->deleteQueued($entry, $local);
-
+        $this->linkLimit = self::LINK_BATCH;
+        if (count($entries) === $limit) {
             return ['linked', $state];
         }
-        if (!$entry['resolution'] && in_array($entry['error_code'], DriveSync::DELETE_REVIEW, true)) {
-            $this->event('delete_failed', 'push', $entry['name'], $entry['id'], $entry['error_code']);
-
-            return ['linked', $state];
-        }
-        $missing = !$local || $local['deleted_at'] || $local['file_status'] === 'deleted';
-        if (
-            !$entry['resolution']
-            && empty($state['reindex'])
-            && !$this->checking()
-            && $entry['state'] === 'synced'
-            && !$missing
-            && MaterialStorage::available($local)
-            && (!$this->pushes() || !$this->dirty($entry, $local))
-        ) {
-            return ['linked', $state];
-        }
-        if (!$entry['material_id'] && !$entry['resolution']) {
-            return ['linked', $state];
-        }
-
+        unset($state['cursor']);
+        return [$this->pushes() ? 'export' : 'copies', $state];
+    }
+    private function reconcileLinked(array $entry, ?array $local, bool $missing): void
+    {
         $remote = $this->metadata($entry['remote_id'])['json'];
         $choice = $entry['resolution'];
         if (!$choice && $entry['error_code'] === 'DRIVE_ARCHIVED_EDIT') {
             if ($remote && !empty($remote['id'])) {
                 $this->observe($remote);
             }
-            return ['linked', $state];
+            return;
         }
         if (!$this->checking() && $choice) {
             if ($this->resolveEntry($entry, $local, $remote)) {
-                return ['linked', $state];
+                return;
             }
-
             $entry = $this->entry($entry['remote_id']);
         }
         $path = $remote ? $this->path($remote) : null;
@@ -1605,9 +1515,7 @@ final class DriveSyncWorker
                 [$entry['id']]
             );
         }
-        return ['linked', $state];
     }
-
     private function resolveEntry(array $entry, ?array $local, ?array $remote): bool
     {
         $choice = $entry['resolution'];
@@ -1639,17 +1547,14 @@ final class DriveSyncWorker
         DB::run('UPDATE drive_sync_entries SET resolution=NULL WHERE id=?', [$entry['id']]);
         if ($choice === 'retry' && $remote && ($path = $this->path($remote)) && empty($remote['trashed'])) {
             $this->observe($remote);
-
             return true;
         }
         if ($choice !== 'retry') {
             $this->event('resolution_unavailable', 'push', $entry['name'], $entry['id']);
-
             return true;
         }
         return false;
     }
-
     private function deleteQueued(array $entry, ?array $local): void
     {
         try {
@@ -1658,7 +1563,6 @@ final class DriveSyncWorker
             $reason = $reply['json']['error']['errors'][0]['reason'] ?? null;
             if ($status === 410 && in_array($reason, ['fileDeleted', 'permanentlyDeleted'], true)) {
                 $this->completeRemoteDeletion($entry, $local, null, false);
-
                 return;
             }
             if ($status === 404 || $status === 410) {
@@ -1671,7 +1575,6 @@ final class DriveSyncWorker
             if ($status !== 200 || ($reply['json']['id'] ?? null) !== $entry['remote_id']) {
                 throw new ApiError(503, 'DRIVE_RESPONSE', 'Google Drive вернул неполные метаданные файла.');
             }
-
             $this->deleteBoth($entry, $local, $reply['json']);
         } catch (ApiError $error) {
             $codes = [
@@ -1686,7 +1589,6 @@ final class DriveSyncWorker
             if (!in_array($error->errorCode, $codes, true)) {
                 throw $error;
             }
-
             $code = match ($error->errorCode) {
                 'DRIVE_PERMISSION' => 'DRIVE_DELETE_ACCESS',
                 'DRIVE_REJECTED', 'DRIVE_CHANGED' => 'DRIVE_DELETE_UNCONFIRMED',
@@ -1707,7 +1609,6 @@ final class DriveSyncWorker
             $this->event('delete_failed', 'push', $entry['name'], $entry['id'], $code);
         }
     }
-
     /**
      * Выполняет явно выбранное удаление обеих копий. Перед изменением сверяет удалённый файл с записью
      * конфликта и подтверждённой версией.
@@ -1720,7 +1621,6 @@ final class DriveSyncWorker
         if (empty($remote['ownedByMe'])) {
             throw new ApiError(403, 'DRIVE_DELETE_ACCESS', 'Подключённый аккаунт не владеет файлом.');
         }
-
         $path = DriveLibraryTree::isDraw($this->root, $remote) ? null : $this->path($remote, !empty($remote['trashed']));
         if (
             !$path
@@ -1747,14 +1647,11 @@ final class DriveSyncWorker
                     'Google Drive не подтвердил отправку в корзину.'
                 );
             }
-
             $remote = $reply['json'];
         }
         $this->completeRemoteDeletion($entry, $local, $remote['version'] ?? null, true);
-
         return true;
     }
-
     private function completeRemoteDeletion(array $entry, ?array $local, ?string $version, bool $trashed): void
     {
         DB::transaction(
@@ -1771,7 +1668,6 @@ final class DriveSyncWorker
             \StudPulse\Http\MaterialsController::releaseDeletedFiles($local['material_id']);
         }
     }
-
     public static function finishDeletion(array $entry, array $root, ?string $version, bool $detach): void
     {
         $current = DB::one(
@@ -1786,7 +1682,6 @@ final class DriveSyncWorker
         ) {
             throw new ApiError(409, 'DRIVE_CHANGED', 'Файл изменился во время удаления.');
         }
-
         $fileId = $current['local_file_id'];
         if ($fileId !== null) {
             $file = DB::one(
@@ -1821,7 +1716,6 @@ final class DriveSyncWorker
                     'Локальная копия используется в другой записи синхронизации.'
                 );
             }
-
             DB::run(
                 "UPDATE material_files SET file_status='deleted' WHERE id=? AND material_id=?",
                 [$fileId, $file['material_id']]
@@ -1842,7 +1736,6 @@ final class DriveSyncWorker
             ]
         );
     }
-
     private function restoreBoth(array $entry, ?array $local, ?array $remote, string $choice): bool
     {
         $path = $remote ? $this->path($remote, true) : null;
@@ -1868,7 +1761,6 @@ final class DriveSyncWorker
         if (!$path) {
             if ($choice === 'restore_both' && $localOk) {
                 $this->send($local, $entry);
-
                 return true;
             }
             throw new ApiError(
@@ -1881,7 +1773,6 @@ final class DriveSyncWorker
             if (empty($remote['ownedByMe'])) {
                 throw new ApiError(403, 'DRIVE_ACCESS_CHANGED', 'Drive не разрешил восстановить файл.');
             }
-
             $reply = $this->request(
                 'files/' . DriveSync::id($entry['remote_id']),
                 ['fields' => DriveSync::FIELDS],
@@ -1900,20 +1791,22 @@ final class DriveSyncWorker
         }
         $recoverEntry = $local ? $entry : [...$entry, 'material_id' => null, 'local_file_id' => null];
         $this->pull($remote, $path, $recoverEntry, recover: true);
-
         return true;
     }
-
     private function export(array $state): array
     {
-        $row = DB::one(
-            "SELECT f.id FROM material_files f JOIN materials m ON m.id=f.material_id
+        $local = DB::one(
+            'SELECT ' . self::LOCAL_FIELDS . ',c.drive_id AS copy_id FROM ' . self::LOCAL_TABLES . "
+            LEFT JOIN google_drive_copies c ON c.material_file_id=f.id AND c.recipient_user_id=?
+                AND c.account_key=? AND c.status='synced'
             WHERE f.id>? AND f.file_status='available' AND m.deleted_at IS NULL AND m.visibility='group'
             AND (m.owner_user_id=? OR m.drive_root_id=?) AND m.group_id=? AND m.term_id=? AND m.library_variant IS NULL
             AND NOT EXISTS(SELECT 1 FROM drive_sync_entries e WHERE e.root_id=? AND (e.local_file_id=f.id OR e.base_file_id=f.id))
             AND NOT EXISTS(SELECT 1 FROM drive_sync_versions v WHERE v.root_id=? AND v.file_id=f.id)
             ORDER BY f.id LIMIT 1",
             [
+                $this->root['user_id'],
+                $this->root['account_key'],
                 $state['cursor'] ?? '',
                 $this->root['user_id'],
                 $this->root['id'],
@@ -1923,27 +1816,21 @@ final class DriveSyncWorker
                 $this->root['id'],
             ]
         );
-        if (!$row) {
+        if (!$local) {
             unset($state['cursor']);
             return [
                 $this->checking() ? 'done' : ($this->run['initiator'] === 'upload' ? 'copies' : 'backup'),
                 $state,
             ];
         }
-        $state['cursor'] = $row['id'];
-        $local = $this->local($row['id']);
-        if (!$local || !$this->publishable($local) || !MaterialStorage::available($local)) {
+        $state['cursor'] = $local['id'];
+        if (!$this->publishable($local) || !MaterialStorage::available($local)) {
             return ['export', $state];
         }
-
         $this->event('checked', 'push', null);
-        $copy = DB::one(
-            "SELECT drive_id FROM google_drive_copies WHERE material_file_id=? AND recipient_user_id=? AND account_key=? AND status='synced'",
-            [$local['id'], $this->root['user_id'], $this->root['account_key']]
-        );
         if (
-            $copy
-            && ($remote = $this->metadata($copy['drive_id'])['json'])
+            $local['copy_id']
+            && ($remote = $this->metadata($local['copy_id'])['json'])
             && empty($remote['trashed'])
             && $this->path($remote)
             && $this->sameBytes($remote, $local)
@@ -1960,7 +1847,6 @@ final class DriveSyncWorker
         }
         return ['export', $state];
     }
-
     private function destination(array $local): string
     {
         $parent = $this->root['folder_id'];
@@ -1978,14 +1864,11 @@ final class DriveSyncWorker
             ) {
                 throw new ApiError(409, 'DRIVE_FOLDER_MISSING', 'Папка загрузки больше не доступна в библиотеке.');
             }
-
             return $parent;
         }
         $title = $local['subject_title'] ?? '';
-
         return $title === '' ? $parent : $this->findSubjectFolder($title)['id'] ?? $parent;
     }
-
     private function seedSubjects(array $state): array
     {
         $title = $state['titles'][$state['index']] ?? null;
@@ -2006,7 +1889,6 @@ final class DriveSyncWorker
             if (!isset($state['reserved'])) {
                 $reply = $this->request('files/generateIds', ['count' => 1, 'space' => 'drive', 'type' => 'files']);
                 $state['reserved'] = DriveSync::id($reply['json']['ids'][0] ?? null);
-
                 return ['seed_subjects', $state];
             }
             $id = $state['reserved'];
@@ -2046,10 +1928,8 @@ final class DriveSyncWorker
         }
         unset($state['reserved']);
         $state['index']++;
-
         return ['seed_subjects', $state];
     }
-
     private function findSubjectFolder(string $title): ?array
     {
         $parent = DriveSync::id($this->root['folder_id']);
@@ -2072,7 +1952,6 @@ final class DriveSyncWorker
         ) {
             throw new ApiError(502, 'DRIVE_RESPONSE', 'Не удалось прочитать папки предмета.');
         }
-
         $candidates = [];
         foreach ($reply['json']['files'] as $folder) {
             $path = $this->path($folder);
@@ -2090,17 +1969,13 @@ final class DriveSyncWorker
                 $candidates[$folder['id']] = $folder;
             }
         }
-
         ksort($candidates);
-
         return $candidates ? reset($candidates) : null;
     }
-
     private function subjectMark(string $title): string
     {
         return hash('sha256', $this->root['id'] . ':' . mb_strtolower(trim($title)));
     }
-
     private function send(array $local, ?array $previous): void
     {
         $entry = DB::one(
@@ -2131,7 +2006,6 @@ final class DriveSyncWorker
             if (!in_array($reply['status'], [404, 410], true)) {
                 throw new ApiError(503, 'DRIVE_RESPONSE', 'Google Drive не подтвердил состояние файла.');
             }
-
             $remote = $this->upload($entry, $local, $previous !== null);
         }
         if (($remote['id'] ?? null) === $entry['remote_id'] && !isset($remote['sha256Checksum'])) {
@@ -2151,14 +2025,12 @@ final class DriveSyncWorker
             || !$this->uploadedBytesMatch($remote, $local)
         ) {
             $this->issue($entry, 'conflict', 'push', 'DRIVE_UPLOAD_VERIFY');
-
             return;
         }
         if ($previous && isset($previous['archive_version'])) {
             $old = $this->metadata($previous['remote_id']);
             if ($old['status'] !== 200 || ($old['json']['version'] ?? null) !== $previous['archive_version']) {
                 $this->issue($entry, 'conflict', 'push', 'DRIVE_CHANGED');
-
                 return;
             }
         }
@@ -2198,7 +2070,6 @@ final class DriveSyncWorker
             }
         );
     }
-
     private function uploadedBytesMatch(array $remote, array $local): bool
     {
         if (isset($remote['sha256Checksum'])) {
@@ -2212,12 +2083,10 @@ final class DriveSyncWorker
         ) {
             return false;
         }
-
         $file = tmpfile();
         if (!$file) {
             throw new ApiError(503, 'STORAGE', 'Не удалось подготовить проверку файла Google Drive.');
         }
-
         try {
             ($this->guard)();
             $this->verifyAccess();
@@ -2225,7 +2094,6 @@ final class DriveSyncWorker
             if ($reply['status'] !== 200 || !rewind($file)) {
                 return false;
             }
-
             $hash = hash_init('sha256');
             $bytes = hash_update_stream($hash, $file);
             if (
@@ -2234,15 +2102,12 @@ final class DriveSyncWorker
             ) {
                 return false;
             }
-
             $confirmed = $this->metadata($remote['id']);
-
             return $confirmed['status'] === 200 && ($confirmed['json']['version'] ?? null) === $remote['version'] && empty($confirmed['json']['trashed']) && ($confirmed['json']['parents'] ?? null) === ($remote['parents'] ?? null);
         } finally {
             fclose($file);
         }
     }
-
     /**
      * Использует состояние возобновляемой загрузки. Позиция продвигается после подтверждения Google Drive,
      * чтобы повтор прохода мог продолжиться с сохранённого смещения.
@@ -2253,7 +2118,6 @@ final class DriveSyncWorker
         if (!MaterialStorage::matches($path, $local)) {
             throw new ApiError(422, 'DRIVE_SOURCE_INTEGRITY', 'Контрольная сумма файла StudPulse изменилась');
         }
-
         $size = (int) $local['size_bytes'];
         $offset = 0;
         $session = $entry['upload_session'] ? Crypto::decrypt($entry['upload_session']) : null;
@@ -2270,7 +2134,7 @@ final class DriveSyncWorker
                 return $reply['json'];
             }
             if ($reply['status'] === 308) {
-                $offset = self::offset($reply);
+                $offset = UploadPart::confirmedOffset($reply['headers']['range'] ?? '');
             } else {
                 $session = null;
             }
@@ -2299,7 +2163,6 @@ final class DriveSyncWorker
                 if (!in_array($reply['status'], [200, 201], true)) {
                     throw new ApiError(503, 'DRIVE_RESPONSE', 'Google Drive не подтвердил файл');
                 }
-
                 return $reply['json'];
             }
             $reply = DriveHttp::request(
@@ -2316,64 +2179,56 @@ final class DriveSyncWorker
             if ($reply['status'] === 409) {
                 throw new ApiError(503, 'DRIVE_CHANGED', 'Проверка повторной отправки');
             }
-
             $session = $reply['headers']['location'] ?? '';
             if (!str_starts_with($session, DriveHttp::UPLOAD . '?')) {
                 throw new ApiError(503, 'DRIVE_SESSION', 'Google Drive не подтвердил загрузку');
             }
-
             DB::run(
                 'UPDATE drive_sync_entries SET upload_session=? WHERE id=?',
                 [Crypto::encrypt($session), $entry['id']]
             );
         }
-        while ($offset < $size) {
-            ($this->guard)();
-            $this->verifyAccess();
-            $length = min(1024 * 1024, $size - $offset);
-            $bytes = file_get_contents($path, false, null, $offset, $length);
-            if ($bytes === false || strlen($bytes) !== $length) {
-                throw new ApiError(503, 'DRIVE_SOURCE_READ', 'Файл StudPulse недоступен');
+        $source = @fopen($path, 'rb');
+        if (!$source) {
+            throw new ApiError(503, 'DRIVE_SOURCE_READ', 'Файл StudPulse недоступен');
+        }
+        try {
+            while ($offset < $size) {
+                ($this->guard)();
+                $this->verifyAccess();
+                $length = min(1024 * 1024, $size - $offset);
+                $last = $offset + $length - 1;
+                $reply = DriveHttp::request(
+                    'PUT',
+                    $session,
+                    [
+                        $this->bearer,
+                        'Content-Type: ' . $local['mime_type'],
+                        "Content-Length: $length",
+                        "Content-Range: bytes $offset-$last/$size",
+                    ],
+                    new CurlUpload($source, $offset, $length)
+                );
+                if ($reply['status'] === 200 || $reply['status'] === 201) {
+                    return $reply['json'];
+                }
+                $next = UploadPart::confirmedOffset($reply['headers']['range'] ?? '');
+                if ($reply['status'] !== 308 || $next <= $offset || $next > $last + 1) {
+                    throw new ApiError(503, 'DRIVE_RANGE', 'Google Drive не подтвердил полученные байты');
+                }
+                $offset = $next;
             }
-
-            $last = $offset + $length - 1;
-            $reply = DriveHttp::request(
-                'PUT',
-                $session,
-                [
-                    $this->bearer,
-                    'Content-Type: ' . $local['mime_type'],
-                    "Content-Length: $length",
-                    "Content-Range: bytes $offset-$last/$size",
-                ],
-                $bytes
-            );
-            if ($reply['status'] === 200 || $reply['status'] === 201) {
-                return $reply['json'];
-            }
-
-            $next = self::offset($reply);
-            if ($reply['status'] !== 308 || $next <= $offset || $next > $last + 1) {
-                throw new ApiError(503, 'DRIVE_RANGE', 'Google Drive не подтвердил полученные байты');
-            }
-
-            $offset = $next;
+        } finally {
+            fclose($source);
         }
         throw new ApiError(503, 'DRIVE_RESPONSE', 'Google Drive не подтвердил файл');
     }
-
-    private static function offset(array $reply): int
-    {
-        return preg_match('/^bytes=0-(\d+)$/D', $reply['headers']['range'] ?? '', $match) ? (int) $match[1] + 1 : 0;
-    }
-
     private function backup(array $state): array
     {
         $next = $this->run['direction'] === 'push' ? 'done' : 'copies';
         if ($this->actor !== $this->root['user_id']) {
             return [$next, $state];
         }
-
         ($this->guard)();
         $this->verifyAccess();
         $auth = new Auth(new Request(), false);
@@ -2389,7 +2244,6 @@ final class DriveSyncWorker
         }
         return [$next, $state];
     }
-
     private function copies(array $state): array
     {
         $this->verifyAccess();
@@ -2399,9 +2253,7 @@ final class DriveSyncWorker
         if ($report['next'] === null) {
             return ['done', $state];
         }
-
         $state['copyAfter'] = $report['next']['after'];
-
         return ['copies', $state];
     }
 }
