@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
+use StudPulse\Config;
+use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 /**
  * Управляет виджетами StudPulse и выдачей разрешённых данных по ключам доступа.
@@ -8,6 +10,7 @@ use StudPulse\Http\ApiError;
 final class Widgets
 {
     public const RENDERER = 2;
+    private const UUID_PATTERN = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
     public static function design(): array
     {
         static $design;
@@ -208,7 +211,6 @@ final class Widgets
             || !in_array($image['mime'] ?? null, ['image/jpeg', 'image/png', 'image/webp'], true)
             || !is_int($image['bytes'] ?? null)
             || $image['bytes'] < 1
-            || $image['bytes'] > 2_000_000
             || !is_string($image['sha256'] ?? null)
             || !preg_match('/^[a-f0-9]{64}$/D', $image['sha256'])
             || !is_numeric($image['focusX'] ?? null)
@@ -232,7 +234,7 @@ final class Widgets
     public static function imagePath(string $user, string $widget, ?string $version = null): string
     {
         $suffix = $version !== null && preg_match('/^[a-f0-9-]{36}$/iD', $version) ? '-' . $version : '';
-        return \StudPulse\Config::storage() . '/widgets/' . $user . '/' . $widget . $suffix . '.img';
+        return Config::storage() . '/widgets/' . $user . '/' . $widget . $suffix . '.img';
     }
     public static function removeImage(string $user, string $widget, ?array $background = null): void
     {
@@ -241,12 +243,74 @@ final class Widgets
             @unlink($path);
         }
     }
+    public static function collectImages(float $deadline, bool &$complete): int
+    {
+        $complete = true;
+        $root = Config::storage() . '/widgets';
+        if (!is_dir($root) || is_link($root)) {
+            return 0;
+        }
+        $cursorPath = $root . '/.cleanup-cursor';
+        if (is_link($cursorPath)) {
+            throw new \RuntimeException('Widget cleanup cursor is invalid');
+        }
+        $cursor = is_file($cursorPath) ? file_get_contents($cursorPath, false, null, 36) : '';
+        $users = scandir($root);
+        if ($cursor === false || $users === false) {
+            throw new \RuntimeException('Widget storage unavailable for cleanup');
+        }
+        $last = $cursor;
+        $limit = 100;
+        $removed = 0;
+        $cutoff = time() - 86400;
+        foreach ($users as $user) {
+            if (strcmp($user, $cursor) <= 0 || !preg_match('/^' . self::UUID_PATTERN . '$/iD', $user)) {
+                continue;
+            }
+            $directory = $root . '/' . $user;
+            if (!is_dir($directory) || is_link($directory)) {
+                continue;
+            }
+            $active = null;
+            foreach (new \DirectoryIterator($directory) as $file) {
+                if (microtime(true) >= $deadline || $removed >= $limit) {
+                    $complete = false;
+                    break 2;
+                }
+                $name = $file->getFilename();
+                if (!preg_match('/^' . self::UUID_PATTERN . '(?:-' . self::UUID_PATTERN . ')?\.img(?:\.[a-f0-9]{12}\.tmp)?$/iD', $name)
+                    || $file->isLink() || !$file->isFile() || $file->getMTime() >= $cutoff) {
+                    continue;
+                }
+                if ($active === null) {
+                    $active = [];
+                    foreach (DB::all(
+                        "SELECT id,config->>'$.background.version' AS version FROM scriptable_widgets
+                        WHERE user_id=? AND disabled_at IS NULL AND JSON_TYPE(config->'$.background')='OBJECT'",
+                        [$user]
+                    ) as $widget) {
+                        $active[basename(self::imagePath($user, $widget['id'], $widget['version']))] = true;
+                    }
+                }
+                // Uploads and copies use unique paths. A day of grace protects in-flight writes.
+                if (!isset($active[$name]) && @unlink($file->getPathname())) {
+                    $removed++;
+                }
+            }
+            $last = $user;
+        }
+        $next = $complete ? '' : $last;
+        if ($next !== $cursor && file_put_contents($cursorPath, $next, LOCK_EX) === false) {
+            throw new \RuntimeException('Widget cleanup cursor unavailable');
+        }
+        return $removed;
+    }
     public static function purgeUserFiles(string $user): bool
     {
         if (!preg_match('/^[a-f0-9-]{36}$/iD', $user)) {
             return false;
         }
-        $directory = \StudPulse\Config::storage() . '/widgets/' . $user;
+        $directory = Config::storage() . '/widgets/' . $user;
         if (!is_dir($directory)) {
             return true;
         }
