@@ -1,24 +1,18 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Проверяет и хранит изображения профиля, используемые в интерфейсе и СтудМаркете.
  */
 final class UserAvatar
 {
     public const MAX_BYTES = 524288;
-
     public static function version(string $user): ?string
     {
         return DB::one('SELECT avatar_version FROM user_profiles WHERE user_id=?', [$user])['avatar_version'] ?? null;
     }
-
     public static function save(string $user, string $jpeg): string
     {
         $jpeg = self::withoutMetadata($jpeg);
@@ -28,10 +22,8 @@ final class UserAvatar
                 ON DUPLICATE KEY UPDATE avatar_jpeg=incoming.avatar_jpeg,avatar_version=incoming.avatar_version',
             [$user, $jpeg, $version]
         );
-
         return $version;
     }
-
     public static function erase(string $user): void
     {
         DB::run(
@@ -39,7 +31,6 @@ final class UserAvatar
             [$user]
         );
     }
-
     private static function withoutMetadata(string $jpeg): string
     {
         $size = strlen($jpeg);
@@ -55,21 +46,18 @@ final class UserAvatar
         ) {
             throw $invalid;
         }
-
         $clean = "\xff\xd8";
         $offset = 2;
         while ($offset < $size - 2) {
             if ($jpeg[$offset] !== "\xff") {
                 throw $invalid;
             }
-
             while ($offset < $size && $jpeg[$offset] === "\xff") {
                 $offset++;
             }
             if ($offset >= $size - 2) {
                 throw $invalid;
             }
-
             $marker = ord($jpeg[$offset++]);
             if ($marker === 0xd9) {
                 throw $invalid;
@@ -77,7 +65,6 @@ final class UserAvatar
             if ($offset + 2 > $size) {
                 throw $invalid;
             }
-
             $length = unpack('n', substr($jpeg, $offset, 2))[1];
             if ($length < 2 || $offset + $length >= $size) {
                 throw $invalid;
@@ -101,7 +88,6 @@ final class UserAvatar
                     if ($code === 0xd9 && $next === $size - 2) {
                         return $clean . "\xff\xd9";
                     }
-
                     $offset = $next;
                     break;
                 }
