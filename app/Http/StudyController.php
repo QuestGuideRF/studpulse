@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
-use StudPulse\Bars\{BarsOfficialAdapter, BarsSections, BarsStatistics, ProviderFactory, ProviderResult, RatingHistory};
+use StudPulse\Bars\{BarsGroupCode, BarsOfficialAdapter, BarsSections, BarsStatistics, ProviderFactory, ProviderResult, RatingHistory};
 use StudPulse\Database\DB;
-use StudPulse\Domain\{Access, Input, LessonLibrary, UserAvatar};
+use StudPulse\Domain\{Access, ControlAssessments, GroupRating, GroupRatingReport, Input, LessonLibrary, UserAvatar};
 use StudPulse\Security\{Auth, RateLimit};
 use StudPulse\Integrations\{Calendar, MpeiSchedule, ScheduleSubgroups};
-
 /**
  * Обслуживает учебные экраны StudPulse через настроенный провайдер БАРС и РУЗ.
  */
@@ -24,7 +20,6 @@ final class StudyController
             'mapProvider' => 'openfreemap',
         ];
     }
-
     public static function range(): array
     {
         $tz = new \DateTimeZone('Europe/Moscow');
@@ -41,19 +36,16 @@ final class StudyController
                 throw new ApiError(422, 'INVALID_RANGE', 'Некорректный диапазон дат');
             }
         }
-
         $start = new \DateTimeImmutable($from, $tz);
         $end = (new \DateTimeImmutable($to, $tz))->modify('+1 day');
         if ($end <= $start || $end->getTimestamp() - $start->getTimestamp() > 93 * 86400) {
             throw new ApiError(422, 'INVALID_RANGE', 'Диапазон не более 92 дней');
         }
-
         return [
             $start->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
             $end->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
         ];
     }
-
     public function schedule(Auth $a): mixed
     {
         [$from, $to] = self::range();
@@ -65,17 +57,28 @@ final class StudyController
                 return ScheduleSubgroups::combineParallel(MpeiSchedule::forGroup($group['canonical_code'], $from, $to));
             }
         }
-        if ($provider instanceof BarsOfficialAdapter) {
-            $schedule = LessonLibrary::mark($a, $provider->getMySchedule($from, $to, true));
-
-            return self::offlineSchedule(
-                $a,
-                ScheduleSubgroups::combineParallel(ScheduleSubgroups::forUser($schedule, $a->user['id']), preserveMaterials: true)
-            );
+        $user = $a->user['id'];
+        $scope = $a->apiToken ? null : GroupRating::scope($user);
+        if ($provider instanceof BarsOfficialAdapter || $scope !== null) {
+            [$events, $selection] = $scope === null ? [[], ScheduleSubgroups::selection($user)]
+                : ControlAssessments::forUser($scope, $user, $from, $to);
+            $data = $scope === null ? $provider->getMySchedule($from, $to, true)
+                : MpeiSchedule::forGroup($scope['canonical_code'], $from, $to);
+            $schedule = ScheduleSubgroups::filter(LessonLibrary::mark($a, $data), $selection);
+            if ($scope === null) {
+                return self::offlineSchedule($a, ScheduleSubgroups::combineParallel($schedule, preserveMaterials: true));
+            }
+            $aliases = [];
+            if ($events && BarsGroupCode::key($schedule->details['group'] ?? '') === BarsGroupCode::key($scope['canonical_code'])) {
+                $aliases = GroupRatingReport::subjectIds(GroupRatingReport::subjectCatalog($scope));
+            } else {
+                $events = [];
+            }
+            $schedule = ControlAssessments::schedule($events, $schedule, $aliases, $from, $to);
+            return self::offlineSchedule($a, ScheduleSubgroups::combineParallel($schedule, preserveMaterials: true));
         }
         return self::offlineSchedule($a, $provider->getMySchedule($from, $to));
     }
-
     public function lectureNumber(Auth $a): array
     {
         $reference = Input::text($_GET, 'lesson', 3000);
@@ -84,26 +87,22 @@ final class StudyController
         if (!$scope) {
             return ['number' => null];
         }
-
         $term = DB::one('SELECT begins_at FROM terms WHERE id=?', [$scope['term_id']]);
         $provider = ProviderFactory::make($a);
         if (!$term || !$provider instanceof BarsOfficialAdapter) {
             return ['number' => null];
         }
-
         $utc = new \DateTimeZone('UTC');
         $start = (new \DateTimeImmutable($term['begins_at'], new \DateTimeZone('Europe/Moscow')))->setTimezone($utc);
         $target = new \DateTimeImmutable($lesson['start_at'], $utc);
         if ($target < $start || $target > $start->modify('+8 months')) {
             return ['number' => null];
         }
-
         RateLimit::check('lecture-number:' . $a->user['id'], 12, 60);
         $schedule = $provider->getMySchedule($start->format('Y-m-d H:i:s'), $target->modify('+1 second')->format('Y-m-d H:i:s'));
         if (!empty($schedule->details['stale'])) {
             return ['number' => null];
         }
-
         $starts = [];
         $title = mb_strtolower(trim($lesson['subject_title']));
         foreach ($schedule->items as $item) {
@@ -119,10 +118,8 @@ final class StudyController
                 $starts[$key] = true;
             }
         }
-
         return ['number' => isset($starts[$target->getTimestamp()]) ? count($starts) : null];
     }
-
     private static function offlineSchedule(Auth $a, ProviderResult $schedule): ProviderResult
     {
         return new ProviderResult(
@@ -132,41 +129,33 @@ final class StudyController
             [...$schedule->details, 'offlineContext' => $a->offlineContext()]
         );
     }
-
     public function subgroups(Auth $a): array
     {
         $provider = ProviderFactory::make($a);
         if (!$provider instanceof BarsOfficialAdapter) {
             return ['items' => []];
         }
-
         $start = new \DateTimeImmutable('monday this week', new \DateTimeZone('Europe/Moscow'));
         $utc = new \DateTimeZone('UTC');
         $from = $start->modify('-14 days')->setTimezone($utc)->format('Y-m-d H:i:s');
         $to = $start->modify('+28 days')->setTimezone($utc)->format('Y-m-d H:i:s');
-
         return ScheduleSubgroups::options($provider->getMySchedule($from, $to, true));
     }
-
     public function ruzTeacher(Auth $a): ProviderResult
     {
         [$from, $to] = self::range();
         if (strtotime($to) - strtotime($from) > 7 * 86400) {
             throw new ApiError(422, 'INVALID_RANGE', 'Выберите одну учебную неделю.');
         }
-
         RateLimit::check('ruz-teacher:' . $a->user['id'], 20, 300);
-
         return MpeiSchedule::forTeacher(Input::text($_GET, 'name', 120), $from, $to);
     }
-
     public function subjects(Auth $a): array
     {
         $m = $a->membership;
         if ($m === null) {
             return ['items' => []];
         }
-
         $favorites = json_decode(
             DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$a->user['id']])['preferences'] ?? '{}',
             true
@@ -178,25 +167,20 @@ final class StudyController
         foreach ($items as &$item) {
             $item['favorite'] = in_array($item['id'], $favorites, true) || in_array($item['title'], $favorites, true);
         }
-
         unset($item);
         return ['items' => $items];
     }
-
     public function subject(Auth $a, string $id): array
     {
         $s = Access::subject($a, $id);
         $s['topics'] = json_decode($s['topics'] ?? '[]', true);
         $s['assessments'] = DB::all('SELECT * FROM assessments WHERE subject_id=?', [$id]);
-
         return $s;
     }
-
     public function grades(Auth $a): mixed
     {
         return ProviderFactory::make($a)->getGradesAndAssessments($a->membership['term_id'] ?? '');
     }
-
     public function rating(Auth $a): ProviderResult
     {
         $provider = ProviderFactory::make($a);
@@ -228,7 +212,6 @@ final class StudyController
         $user = $a->user['id'];
         RatingHistory::recordPoints($user, $result, $rating);
         $history = RatingHistory::history($user, $rating['semester']);
-
         return new ProviderResult(
             $result->items,
             $result->source,
@@ -236,7 +219,6 @@ final class StudyController
             [...$result->details, ...$rating, 'history' => $history]
         );
     }
-
     public function attendance(Auth $a): ProviderResult
     {
         $provider = ProviderFactory::make($a);
@@ -245,13 +227,10 @@ final class StudyController
         if (isset($result->details['attendance'])) {
             return $result;
         }
-
         $details = $result->details;
         $details['attendance'] = BarsStatistics::attendance($details['blocks'] ?? []);
-
         return new ProviderResult($result->items, $result->source, $result->observedAt, $details);
     }
-
     public function attendanceQr(Auth $a, #[\SensitiveParameter] Request $r): array
     {
         $a->browserOnly();
@@ -259,10 +238,8 @@ final class StudyController
         if (!is_string($raw)) {
             throw new ApiError(422, 'BARS_QR_INVALID', 'Отсканируйте QR-код БАРС МЭИ.');
         }
-
         RateLimit::check('bars-qr:' . $a->user['id'], 8);
         $result = $this->bars($a)->verifyAttendanceQr($raw);
-
         return [
             'confirmed' => ($result->details['confirmed'] ?? false) === true,
             'confirmedAt' => $result->observedAt,
@@ -281,36 +258,29 @@ final class StudyController
             ),
         ];
     }
-
     private function fresh(Auth $a, string $resource): bool
     {
         if (($_GET['fresh'] ?? '') !== '1') {
             return false;
         }
-
         RateLimit::check('refresh:' . $resource . ':' . $a->user['id'], 1, 30);
-
         return true;
     }
-
     public function barsSections(Auth $a): ProviderResult
     {
         return $this->bars($a)->sections();
     }
-
     public function barsSection(Auth $a): ProviderResult
     {
         $id = $_GET['section'] ?? '';
         if (!is_string($id)) {
             throw new ApiError(422, 'BARS_SECTION_UNKNOWN', 'Выберите вкладку БАРС.');
         }
-
         BarsSections::authorize($a, $id);
         $result = $this->bars($a)->section($id);
         if ($id !== 'profile') {
             return $result;
         }
-
         return new ProviderResult(
             $result->items,
             $result->source,
@@ -318,17 +288,14 @@ final class StudyController
             [...$result->details, 'avatarVersion' => UserAvatar::version($a->user['id'])]
         );
     }
-
     private function bars(Auth $a): BarsOfficialAdapter
     {
         $provider = ProviderFactory::make($a);
         if (!$provider instanceof BarsOfficialAdapter) {
             throw new ApiError(503, 'BLOCKED_EXTERNAL', 'Для кабинета нужен профиль БАРС.');
         }
-
         return $provider;
     }
-
     public function teacher(Auth $a, string $id): array
     {
         $m = $a->group();
@@ -339,15 +306,12 @@ final class StudyController
         if (!$teacher) {
             throw new ApiError(404, 'NOT_FOUND', 'Преподаватель не найден');
         }
-
         [$from, $to] = self::range();
-
         return [
             'teacher' => $teacher,
             'schedule' => ProviderFactory::make($a)->getTeacherSchedule($id, $from, $to),
         ];
     }
-
     public function room(Auth $a, string $id): array
     {
         $m = $a->group();
@@ -358,10 +322,8 @@ final class StudyController
         if (!$room) {
             throw new ApiError(404, 'NOT_FOUND', 'Аудитория не найдена');
         }
-
         return $room;
     }
-
     public function syncStatus(Auth $a): array
     {
         return [
@@ -373,12 +335,10 @@ final class StudyController
             ),
         ];
     }
-
     private function providerState(Auth $a): string
     {
         return $a->publicUser()['barsConnected'] ?? false ? 'connected' : 'disconnected';
     }
-
     public function refresh(Auth $a): array
     {
         RateLimit::check('sync:' . $a->user['id'], 1, 300);
@@ -398,7 +358,6 @@ final class StudyController
                     $message,
                 ]
             );
-
             return ['status' => $stale ? 'stale' : 'connected', 'message' => $message];
         }
         DB::run(
@@ -406,13 +365,11 @@ final class StudyController
             VALUES(?,?,'bars','all','manual',UTC_TIMESTAMP(6),'blocked','BLOCKED_EXTERNAL','Подключение не настроено')",
             [DB::id(), $a->user['id']]
         );
-
         return [
             'status' => 'BLOCKED_EXTERNAL',
             'message' => 'БАРС не подключён; запросов в университет не было.',
         ];
     }
-
     public function ics(Auth $a): never
     {
         [$from, $to] = self::range();
