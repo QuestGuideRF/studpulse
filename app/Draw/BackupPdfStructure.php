@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 /**
  * Проверяет профиль резервного PDF, который создаёт Draw. Содержимое графических потоков здесь не декодируется.
  */
@@ -12,15 +9,12 @@ final class BackupPdfStructure
     private const SPACE = '[\x00\x09\x0a\x0c\x0d\x20]';
     private const MAX_OBJECTS = 250000;
     private const MAX_DICTIONARY = 524288;
-
     private array $offsets = [];
     private array $generations = [];
     private int $xrefOffset;
-
     private function __construct(private $file, private int $size)
     {
     }
-
     /** @param list<array{0: float, 1: float}> $pages Размеры листов в порядке манифеста Draw. */
     public static function matches($file, array $pages, string $stamp, string $archiveSha): bool
     {
@@ -34,7 +28,6 @@ final class BackupPdfStructure
             ) {
                 return false;
             }
-
             return $reader->pagesMatch($catalog['/Pages'] ?? null, $pages);
         } catch (\UnexpectedValueException) {
             return false;
@@ -42,12 +35,10 @@ final class BackupPdfStructure
             rewind($file);
         }
     }
-
     private static function invalid(): never
     {
         throw new \UnexpectedValueException('Некорректная структура резервного PDF Draw.');
     }
-
     private function read(int $offset, int $length): string
     {
         if ($offset < 0 || $length < 0 || $offset > $this->size || fseek($this->file, $offset) !== 0) {
@@ -59,7 +50,6 @@ final class BackupPdfStructure
         }
         return $bytes;
     }
-
     private function catalog(): array
     {
         if ($this->size < 64 || !preg_match('/^%PDF-1\.[4-7](?:\r\n|\n|\r)/', $this->read(0, 16))) {
@@ -79,7 +69,6 @@ final class BackupPdfStructure
         if (!preg_match('/^xref[ \t]*\r?\n$/D', fgets($this->file, 64) ?: '')) {
             self::invalid();
         }
-
         $lastNumber = -1;
         $objects = 0;
         while (($line = fgets($this->file, 64)) !== false) {
@@ -128,7 +117,6 @@ final class BackupPdfStructure
         ) {
             self::invalid();
         }
-
         // Проверяем адреса всех объектов, включая ресурсы, отсутствующие в дереве страниц.
         asort($this->offsets, SORT_NUMERIC);
         foreach ($this->offsets as $number => $offset) {
@@ -140,7 +128,6 @@ final class BackupPdfStructure
         }
         return $catalog;
     }
-
     private function objectHeader(int $number, int $offset, int $limit): array
     {
         $source = $this->read($offset, min($limit, $this->xrefOffset - $offset));
@@ -151,7 +138,6 @@ final class BackupPdfStructure
         }
         return [$source, strlen($header[0])];
     }
-
     /** @return array{0:array,1:string,2:int,3:int} Словарь, буфер, позиция после словаря, адрес объекта. */
     private function dictionary(mixed $reference): array
     {
@@ -181,7 +167,6 @@ final class BackupPdfStructure
             }
         }
     }
-
     private static function value(string $source, int &$cursor, int $depth = 0): mixed
     {
         if ($depth > 20) {
@@ -237,7 +222,6 @@ final class BackupPdfStructure
         }
         return $token;
     }
-
     private function pagesMatch(mixed $root, array $expected): bool
     {
         $visited = [];
@@ -269,7 +253,6 @@ final class BackupPdfStructure
                 }
                 return $count;
             }
-
             $box = $page['/MediaBox'] ?? null;
             if (
                 ($page['/Type'] ?? null) !== '/Page' || $parent === null || !isset($expected[$index])
@@ -306,7 +289,6 @@ final class BackupPdfStructure
         };
         return $walk($root, null, 0) === count($expected);
     }
-
     private function checkStream(mixed $reference): array
     {
         [$dictionary, $source, $cursor, $offset] = $this->dictionary($reference);
