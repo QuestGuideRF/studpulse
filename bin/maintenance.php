@@ -1,27 +1,32 @@
 <?php
-
 declare(strict_types=1);
-
 // Обслуживание приватного хранилища и базы. Просроченные записи удаляются порциями в пределах времени прохода.
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Domain\MaterialStorage;
 use StudPulse\Draw\ArchiveCleanup;
 use StudPulse\Draw\ArchiveUploads;
-use StudPulse\Integrations\MpeiMailCache;
-
-if (PHP_SAPI !== 'cli' || ($argv[1] ?? '') !== '--purge-expired') {
+use StudPulse\Integrations\{MpeiMailCache, MpeiSchedule};
+$mode = $argv[1] ?? '';
+if (PHP_SAPI !== 'cli' || !in_array($mode, ['--purge-expired', '--audit-library-orphans'], true)) {
     if (PHP_SAPI === 'cli') {
-        fwrite(STDERR, "Использование: bin/maintenance.php --purge-expired\n");
+        fwrite(STDERR, "Использование: bin/maintenance.php --purge-expired | --audit-library-orphans\n");
     }
     exit(1);
 }
 require dirname(__DIR__) . '/app/bootstrap.php';
+if ($mode === '--audit-library-orphans') {
+    try {
+        echo json_encode(MaterialStorage::auditOrphans(), JSON_THROW_ON_ERROR), PHP_EOL;
+        exit(0);
+    } catch (Throwable $error) {
+        fwrite(STDERR, 'Library storage audit failed: ' . get_class($error) . PHP_EOL);
+        exit(1);
+    }
+}
 $lock = 'studpulse:maintenance';
 $locked = false;
 $result = 0;
-
 try {
     $acquired = DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired'] ?? null;
     if ($acquired === null) {
@@ -33,60 +38,76 @@ try {
     $locked = true;
     $deadline = microtime(true) + 35;
     $jobs = [
-        ['DELETE FROM rate_limits WHERE window_start<? LIMIT 200', [time() - 86400]],
-        ['DELETE FROM bars_auth_flows WHERE expires_at<=UTC_TIMESTAMP(6) LIMIT 200', []],
+        ['DELETE FROM rate_limits WHERE window_start<?', [time() - 86400]],
+        ['DELETE FROM bars_auth_flows WHERE expires_at<=UTC_TIMESTAMP(6)', []],
         [
             "DELETE FROM provider_credentials WHERE expires_at<=UTC_TIMESTAMP(6)
-            AND EXISTS (SELECT 1 FROM provider_connections p WHERE p.id=provider_credentials.connection_id AND p.provider='bars') LIMIT 200",
+            AND EXISTS (SELECT 1 FROM provider_connections p WHERE p.id=provider_credentials.connection_id AND p.provider='bars')",
             [],
         ],
         [
-            'DELETE FROM oauth_states WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY) LIMIT 200',
+            'DELETE FROM oauth_states WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',
             [],
         ],
-        ['DELETE FROM idempotency_keys WHERE expires_at<UTC_TIMESTAMP(6) LIMIT 200', []],
+        ['DELETE FROM idempotency_keys WHERE expires_at<UTC_TIMESTAMP(6)', []],
         [
-            'DELETE FROM user_sessions WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY) LIMIT 200',
+            'DELETE FROM user_sessions WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',
             [],
         ],
         [
-            'DELETE FROM user_sessions WHERE revoked_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY) LIMIT 200',
+            'DELETE FROM user_sessions WHERE revoked_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',
             [],
         ],
         [
             'DELETE FROM push_subscriptions WHERE session_id IS NOT NULL AND NOT EXISTS
-            (SELECT 1 FROM user_sessions s WHERE s.id=push_subscriptions.session_id) LIMIT 200',
+            (SELECT 1 FROM user_sessions s WHERE s.id=push_subscriptions.session_id)',
             [],
         ],
         [
-            'DELETE FROM notifications WHERE created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 90 DAY) LIMIT 200',
+            'DELETE FROM notifications WHERE created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 90 DAY)',
             [],
         ],
         [
-            'DELETE FROM audit_events WHERE occurred_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 180 DAY) LIMIT 200',
+            'DELETE FROM audit_events WHERE occurred_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 180 DAY)',
+            [],
+        ],
+        [
+            'DELETE FROM sync_runs WHERE id IN (
+                SELECT expired.id FROM (
+                    SELECT old.id FROM sync_runs old
+                    WHERE old.ended_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 180 DAY)
+                    AND EXISTS (
+                        SELECT 1 FROM sync_runs recent WHERE recent.user_id=old.user_id AND recent.started_at>old.started_at
+                        LIMIT 1 OFFSET 29
+                    )
+                    LIMIT 200
+                ) expired
+            )',
             [],
         ],
         [
             "DELETE FROM drive_sync_runs WHERE status IN ('done','failed','cancelled')
-            AND finished_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 30 DAY)
-            LIMIT 100",
+            AND finished_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 30 DAY)",
             [],
+            100,
         ],
         [
-            'UPDATE provider_credentials SET study_cache_ciphertext=NULL,study_cache_expires_at=NULL WHERE study_cache_expires_at<=UTC_TIMESTAMP(6) LIMIT 200',
+            'UPDATE provider_credentials SET study_cache_ciphertext=NULL,study_cache_expires_at=NULL WHERE study_cache_expires_at<=UTC_TIMESTAMP(6)',
             [],
         ],
     ];
     $removed = 0;
     $mail = $draw = $uploads = $files = $logs = $market = 0;
     while ($jobs && microtime(true) < $deadline) {
-        foreach ($jobs as $index => [$sql, $params]) {
+        foreach ($jobs as $index => $job) {
             if (microtime(true) >= $deadline) {
                 break;
             }
-            $count = DB::run($sql, $params)->rowCount();
+            [$sql, $params] = $job;
+            $limit = $job[2] ?? 200;
+            $count = DB::run($sql . ' LIMIT ' . $limit, $params)->rowCount();
             $removed += $count;
-            if ($count === 0) {
+            if ($count < $limit) {
                 unset($jobs[$index]);
             }
         }
@@ -149,20 +170,20 @@ try {
             if (!@unlink($path) && is_file($path)) {
                 throw new RuntimeException('Could not remove expired log or mail file');
             }
-
             $logs++;
         }
     }
-
+    $schedule = MpeiSchedule::collectExpired($deadline);
     printf(
-        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d\n",
+        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d · RUZ cache: %d\n",
         $removed,
         $mail,
         $draw,
         $uploads,
         $files,
         $logs,
-        $market
+        $market,
+        $schedule
     );
     if (!$complete || microtime(true) >= $deadline) {
         $result = 75;
@@ -175,5 +196,4 @@ try {
         DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
     }
 }
-
 exit($result);
