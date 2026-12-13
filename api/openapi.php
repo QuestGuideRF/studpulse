@@ -1127,9 +1127,9 @@ $schemas = [
 ];
 $widgetDescriptions = [
     '/widgets' => 'Личные виджеты аккаунта. Изменение требует браузерной сессии и revision.',
-    '/widgets/access' => 'Один общий ключ Scriptable для аккаунта. Первый виджет создаёт его автоматически. Секрет возвращается при создании или замене.',
+    '/widgets/access' => 'Один общий ключ Scriptable для аккаунта. Первый виджет создаёт его автоматически. В браузерной сессии POST с reveal=true выдаёт сохранённый ключ для установки. previousToken переносит действующий ключ со старого устройства.',
     '/widgets/preview' => 'Одноразовый пример данных для живого предпросмотра конструктора.',
-    '/widgets/data/{id}' => 'Компактный ответ Scriptable: изменённая конфигурация и необходимые данные. Проверяется владелец виджета; данные обновляются не чаще раза в сутки или при изменении выбранных полей. Поле dataCheckedAt фиксирует попытку и ограничивает повторы; статус 410 означает удалённую конфигурацию.',
+    '/widgets/data/{id}' => 'Конфигурация и данные Scriptable. Интервалы проверки: 5 минут для писем и уведомлений, 30 минут для расписания, 60 минут для рейтинга. X-Widget-Data-Checked включает выборочную загрузку. Без этого заголовка ответ содержит полный снимок при истечении кратчайшего интервала. refreshAt задаёт ближайшее время проверки в Unix time. Статус 410 означает удалённую конфигурацию.',
     '/widgets/config/{id}' => 'Текущая декларативная конфигурация, если её revision отличается от переданной в заголовке X-Widget-Revision.',
     '/widgets/{id}' => 'Чтение и управление собственной конфигурацией. Для PATCH требуется актуальная revision.',
     '/widgets/{id}/duplicate' => 'Создать независимую копию конфигурации с новым ID.',
@@ -1224,7 +1224,7 @@ $widgetConfigSchema = [
             'properties' => [
                 'version' => ['type' => 'string', 'format' => 'uuid'],
                 'mime' => ['enum' => ['image/jpeg', 'image/png', 'image/webp']],
-                'bytes' => ['type' => 'integer', 'maximum' => 2000000],
+                'bytes' => ['type' => 'integer', 'minimum' => 1],
                 'sha256' => ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'],
                 'focusX' => ['type' => 'number', 'minimum' => 0, 'maximum' => 1],
                 'focusY' => ['type' => 'number', 'minimum' => 0, 'maximum' => 1],
@@ -1261,7 +1261,11 @@ $widgetInputs = [
         ],
     ],
     '/api/v1/widgets/{id}/duplicate' => ['post' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string', 'maxLength' => 80]]]],
-    '/api/v1/widgets/access' => ['post' => ['type' => 'object', 'properties' => ['rotate' => ['type' => 'boolean']]]],
+    '/api/v1/widgets/access' => ['post' => ['type' => 'object', 'properties' => [
+        'rotate' => ['type' => 'boolean'],
+        'reveal' => ['type' => 'boolean'],
+        'previousToken' => ['type' => 'string', 'maxLength' => 46],
+    ]]],
 ];
 foreach ($widgetInputs as $widgetPath => $operations) {
     foreach ($operations as $verb => $schema) {
@@ -1278,6 +1282,7 @@ if (isset($paths[$widgetDataPath]['get'])) {
             'X-Widget-Renderer' => ['type' => 'integer', 'enum' => [2]],
             'X-Widget-Data-Revision' => ['type' => 'string'],
             'X-Widget-Data-Fetched-At' => ['type' => 'integer', 'description' => 'Unix time of the last data check.'],
+            'X-Widget-Data-Checked' => ['type' => 'string', 'description' => 'JSON containing the dataChecked Unix times by section. Send {} to request the first partial-mode snapshot.'],
         ] as $header => $schema
     ) {
         $paths[$widgetDataPath]['get']['parameters'][] = ['name' => $header, 'in' => 'header', 'schema' => $schema];
