@@ -16,14 +16,14 @@
   <link rel="modulepreload" href="/runtime-config.js">
   <link rel="modulepreload" href="/assets/js/offline.js?v=119">
   <?php if (($path ?? '') === '/login') : ?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=130">
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=133">
   <?php else : ?>
   <?php if (in_array($path ?? '', ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=137">
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=140">
   <?php endif; ?>
   <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=134">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=152"></script>
+  <script type="module" src="/assets/js/app.js?v=158"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
