@@ -1,35 +1,27 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Input, Access, FilePreview, LessonLibrary, LibraryGroup, LibraryTracks, MaterialStorage};
 use StudPulse\Security\Auth;
 use StudPulse\Integrations\{DriveLibrary, DriveLibraryTree, DriveSync};
 use StudPulse\Bars\{BarsOfficialAdapter, ProviderFactory};
-
 /**
  * Обслуживает библиотеку материалов, версии файлов и привязку к общей папке Google Drive.
  */
 final class MaterialsController
 {
     private const CATEGORIES = ['examples', 'materials', 'lectures'];
-
     private function treeRoot(Auth $a): ?array
     {
         $root = $a->membership ? DriveSync::groupRoot($a->membership) : null;
-
         return $root && DriveLibraryTree::path($root, $root['folder_id']) ? $root : null;
     }
-
     public function groups(Auth $a): array
     {
         return ['items' => LibraryGroup::catalog()];
     }
-
     public function subjects(Auth $a): array
     {
         $m = $a->membership;
@@ -50,10 +42,9 @@ final class MaterialsController
             'SELECT id,title FROM subjects WHERE group_id=? AND term_id=? AND archived_at IS NULL ORDER BY title',
             [$m['group_id'], $m['term_id']]
         ) : [];
-        $group = LibraryGroup::selected($a->user['id']);
         $groupFolders = $publishItems = $teacherFolders = [];
         if ($groupAvailable) {
-            [$scope, $params] = Access::materialReadScope($a);
+            [$scope, $params, $group] = Access::materialReadScope($a, $groupAvailable);
             $groupFolders = DB::all(
                 "SELECT DISTINCT s.id,COALESCE(s.title,m.course_title) AS title,IF(s.id IS NULL,NULL,g.canonical_code) AS group_code
                 FROM materials m LEFT JOIN subjects s ON s.id=m.subject_id LEFT JOIN academic_groups g ON g.id=m.group_id
@@ -79,12 +70,13 @@ final class MaterialsController
                         $groupFolders[] = $item;
                     }
                 }
-
                 usort(
                     $groupFolders,
                     static fn(array $a, array $b): int => strnatcasecmp($a['title'], $b['title'])
                 );
             }
+        } else {
+            $group = LibraryGroup::selected($a->user['id']);
         }
         $private = DB::all(
             "SELECT DISTINCT course_title AS title FROM materials m WHERE owner_user_id=? AND visibility='private' AND deleted_at IS NULL AND course_title IS NOT NULL AND "
@@ -93,7 +85,7 @@ final class MaterialsController
             [$a->user['id']]
         );
         $provider = ProviderFactory::make($a);
-        if ($provider instanceof BarsOfficialAdapter && !empty($a->publicUser()['barsConnected'])) {
+        if ($provider instanceof BarsOfficialAdapter) {
             try {
                 array_push($private, ...$provider->getSubjects($m['term_id'] ?? '')->items);
             } catch (ApiError) {
@@ -111,9 +103,7 @@ final class MaterialsController
                 $seen[$key] = true;
             }
         }
-
         usort($folders, static fn(array $a, array $b): int => strnatcasecmp($a['title'], $b['title']));
-
         return [
             'items' => $folders,
             'groupItems' => $groupFolders,
@@ -125,7 +115,6 @@ final class MaterialsController
             'tree' => $tree,
         ];
     }
-
     /**
      * Применяет область видимости, ветвь библиотеки и поисковые фильтры до подсчёта и выдачи страницы
      * результатов.
@@ -133,10 +122,12 @@ final class MaterialsController
     public function list(Auth $a): array
     {
         [$limit, $cursor] = Input::page();
+        $groupAvailable = null;
         if (($_GET['visibility'] ?? '') === 'group' && !$a->membership) {
             DriveLibrary::requireConnection($a);
+            $groupAvailable = true;
         }
-        [$scope, $p] = Access::materialReadScope($a);
+        [$scope, $p] = Access::materialReadScope($a, $groupAvailable);
         $w = '';
         $tree = null;
         if (isset($_GET['directory'])) {
@@ -184,7 +175,6 @@ final class MaterialsController
             if (!preg_match('/^[a-f0-9]{64}$/D', $variant)) {
                 throw new ApiError(422, 'VALIDATION', 'Некорректная подгруппа');
             }
-
             $w .= ' AND m.library_variant=?';
             $p[] = $variant;
         } elseif (($_GET['common'] ?? '') === '1') {
@@ -214,13 +204,9 @@ final class MaterialsController
         }
         return ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null, 'directory' => $tree];
     }
-
     public function detail(Auth $a, string $id): array
     {
-        $m = Access::material($a, $id);
-        $m['author_name'] = DB::one('SELECT display_name FROM users WHERE id=?', [$m['owner_user_id']])['display_name'];
-        $m['subject_title'] = $m['subject_id'] ? DB::one('SELECT title FROM subjects WHERE id=?', [$m['subject_id']])['title'] : $m['course_title'];
-        $m['group_code'] = $m['group_id'] ? DB::one('SELECT canonical_code FROM academic_groups WHERE id=?', [$m['group_id']])['canonical_code'] : null;
+        $m = Access::material($a, $id, details: true);
         $m['lessons'] = DB::all(
             'SELECT cm.id,cm.start_at,cm.end_at,cm.class_type FROM material_lessons ml JOIN class_meetings cm ON cm.id=ml.meeting_id WHERE ml.material_id=? ORDER BY cm.start_at',
             [$id]
@@ -245,35 +231,29 @@ final class MaterialsController
         }
         return $m;
     }
-
     public function lesson(Auth $a): array
     {
-        if (!$a->membership) {
-            DriveLibrary::requireConnection($a);
-        }
+        $connection = $a->membership ? DriveLibrary::connection($a) : DriveLibrary::requireConnection($a);
         $lesson = LessonLibrary::resolve($a, Input::text($_GET, 'ref', 3000));
-        [$scope, $params] = Access::materialReadScope($a);
+        [$scope, $params] = Access::materialReadScope($a, true);
         $items = $lesson['id'] ? DB::all(
             "SELECT m.id,m.title,m.category,m.created_at,u.display_name AS author_name FROM material_lessons ml
             JOIN materials m ON m.id=ml.material_id JOIN users u ON u.id=m.owner_user_id
             WHERE ml.meeting_id=? AND m.visibility='group' AND m.deleted_at IS NULL AND $scope ORDER BY m.created_at DESC LIMIT 100",
             [$lesson['id'], ...$params]
         ) : [];
-
         return [
             'lesson' => $lesson,
             'items' => $items,
-            'canPublish' => DriveLibrary::connection($a) !== null,
+            'canPublish' => $connection !== null,
         ];
     }
-
     public function create(Auth $a, Request $r): array
     {
         $visibility = Input::text($r->body, 'visibility', 16);
         if (!in_array($visibility, ['private', 'group'], true)) {
             throw new ApiError(422, 'VALIDATION', 'Некорректная видимость');
         }
-
         $m = null;
         $root = $folder = null;
         if (isset($r->body['directory'])) {
@@ -316,9 +296,30 @@ final class MaterialsController
         if ($course !== '' && $subject) {
             throw new ApiError(422, 'COURSE_SCOPE', 'Выберите предмет из списка или укажите название');
         }
-
         $category = $this->category($r->body['category'] ?? ($resolved ? 'lectures' : 'materials'));
+        $lessons = $r->body['meetingIds'] ?? [];
+        if (!is_array($lessons) || count($lessons) > 30) {
+            throw new ApiError(422, 'VALIDATION', 'Слишком много занятий');
+        }
+        if ($resolved) {
+            $lessons[] = $resolved['id'];
+        }
+        $meetingIds = array_map(
+            static fn(mixed $lesson): string => Input::id($lesson) ?? throw new ApiError(
+                422,
+                'SUBJECT_MISMATCH',
+                'Укажите занятия выбранного предмета.'
+            ),
+            $lessons
+        );
+        $links = [];
         $id = DB::id();
+        foreach (Access::meetings($a, $meetingIds, $m) as $meeting) {
+            if ($subject && $meeting['subject_id'] !== $subject['id']) {
+                throw new ApiError(422, 'SUBJECT_MISMATCH', 'Укажите занятия выбранного предмета.');
+            }
+            $links[$meeting['id']] = [$id, $meeting['id']];
+        }
         $track = $resolved ? $resolved['track'] ?? null : ($m && !$root ? LibraryTracks::forSubject(
             $a->user['id'],
             $m['code'],
@@ -345,43 +346,26 @@ final class MaterialsController
                 $folder,
             ]
         );
-        $lessons = $r->body['meetingIds'] ?? [];
-        if (!is_array($lessons) || count($lessons) > 30) {
-            throw new ApiError(422, 'VALIDATION', 'Слишком много занятий');
-        }
-        if ($resolved) {
-            $lessons[] = $resolved['id'];
-        }
-        foreach ($lessons as $lesson) {
-            $meeting = Access::meeting($a, Input::id($lesson), $m);
-            if (!$meeting || $subject && $meeting['subject_id'] !== $subject['id']) {
-                throw new ApiError(422, 'SUBJECT_MISMATCH', 'Укажите занятия выбранного предмета.');
-            }
-
+        if ($links) {
+            $values = implode(',', array_fill(0, count($links), '(?,?)'));
             DB::run(
-                'INSERT IGNORE INTO material_lessons(material_id,meeting_id) VALUES(?,?)',
-                [$id, $meeting['id']]
+                "INSERT IGNORE INTO material_lessons(material_id,meeting_id) VALUES $values",
+                array_merge(...array_values($links))
             );
         }
-
         Access::audit($a, 'material.create', 'material', $id, $r->correlationId, $m['group_id'] ?? null);
-
         return $this->detail($a, $id);
     }
-
     private function category(mixed $category): string
     {
         if (!in_array($category, self::CATEGORIES, true)) {
             throw new ApiError(422, 'CATEGORY', 'Выберите папку: examples, materials или lectures.');
         }
-
         return $category;
     }
-
     public function update(Auth $a, Request $r, string $id): array
     {
-        Access::material($a, $id, true);
-        $material = DB::one('SELECT * FROM materials WHERE id=? AND deleted_at IS NULL FOR UPDATE', [$id]) ?? throw new ApiError(404, 'NOT_FOUND', 'Материал не найден');
+        $material = Access::material($a, $id, true, lock: true);
         $title = array_key_exists('title', $r->body) ? Input::text($r->body, 'title') : $material['title'];
         $description = array_key_exists('description', $r->body) ? Input::text($r->body, 'description', 50000, false) : $material['description'];
         $category = $this->category($r->body['category'] ?? $material['category']);
@@ -390,10 +374,8 @@ final class MaterialsController
             [$title, $description, $category, $id]
         );
         Access::audit($a, 'material.update', 'material', $id, $r->correlationId);
-
         return ['updated' => true, 'id' => $id];
     }
-
     public function storeFiles(Auth $a, Request $r, string $id): array
     {
         $material = Access::material($a, $id, true);
@@ -401,13 +383,11 @@ final class MaterialsController
         if (!$files || isset($_FILES['file'], $_FILES['files'])) {
             throw new ApiError(422, 'UPLOAD_FAILED', 'Выберите файлы для загрузки');
         }
-
         $validated = [];
         foreach ($files as $file) {
             if (in_array($file['error'] ?? null, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
                 throw new ApiError(413, 'UPLOAD_LIMIT', 'Файл превышает лимит загрузки');
             }
-
             $temp = $file['tmp_name'] ?? null;
             if (
                 !is_string($file['name'] ?? null)
@@ -417,27 +397,22 @@ final class MaterialsController
             ) {
                 throw new ApiError(422, 'UPLOAD_FAILED', 'Не удалось загрузить один из файлов');
             }
-
             $bytes = filesize($temp);
             if ($bytes === false) {
                 throw new ApiError(503, 'STORAGE', 'Не удалось определить размер файла');
             }
-
             $name = mb_substr(basename(str_replace('\\', '/', $file['name'])), 0, 240);
             $name = preg_replace('/[\x00-\x1F\x7F]/', '_', $name) ?: 'download';
-            $hash = hash_file('sha256', $temp);
+            $hash = Request::uploadHash($temp);
             if ($hash === false) {
                 throw new ApiError(503, 'STORAGE', 'Не удалось прочитать загруженный файл');
             }
-
             $validated[] = [$temp, $name, $bytes, $hash];
         }
-
         DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$material['owner_user_id']]);
         if (!DB::one('SELECT id FROM materials WHERE id=? AND deleted_at IS NULL FOR UPDATE', [$id])) {
             throw new ApiError(404, 'NOT_FOUND', 'Материал не найден');
         }
-
         $replaces = Input::id($r->body['replaces'] ?? null);
         if (
             $replaces
@@ -448,7 +423,6 @@ final class MaterialsController
         ) {
             throw new ApiError(422, 'FILE_VERSION', 'Выберите один файл для новой версии');
         }
-
         $dir = Config::storage() . '/files';
         if (!is_dir($dir)) {
             mkdir($dir, 0700, true);
@@ -457,74 +431,62 @@ final class MaterialsController
             'SELECT COALESCE(MAX(version),0) AS version FROM material_files WHERE material_id=?',
             [$id]
         )['version'];
-        $saved = [];
-        $moved = [];
-
+        $duplicates = MaterialStorage::duplicates($material['owner_user_id'], array_column($validated, 3));
+        $saved = $moved = $rows = $local = [];
         try {
             foreach ($validated as [$temp, $name, $bytes, $hash]) {
                 $key = DB::id();
                 $fid = DB::id();
-                if (
-                    !MaterialStorage::linkDuplicate($material['owner_user_id'], $dir . '/' . $key, $bytes, $hash)
-                    && !move_uploaded_file($temp, $dir . '/' . $key)
-                ) {
+                $path = $dir . '/' . $key;
+                $linked = isset($local[$hash]) ? @link($local[$hash], $path)
+                    : MaterialStorage::linkDuplicate($material['owner_user_id'], $path, $bytes, $hash, $duplicates[$hash] ?? []);
+                if (!$linked && !move_uploaded_file($temp, $path)) {
                     throw new ApiError(503, 'STORAGE', 'Хранилище недоступно');
                 }
-
-                $moved[] = $dir . '/' . $key;
-                chmod($dir . '/' . $key, 0600);
-                DB::run(
-                    "INSERT INTO material_files(id,material_id,storage_key,original_name,mime_type,size_bytes,checksum_sha256,version,file_status) VALUES(?,?,?,?,'application/octet-stream',?,?,?,'available')",
-                    [
-                        $fid,
-                        $id,
-                        $key,
-                        $name,
-                        $bytes,
-                        $hash,
-                        ++$version,
-                    ]
-                );
-                if ($replaces) {
-                    DB::run(
-                        'INSERT IGNORE INTO drive_sync_versions(root_id,file_id)
-                        SELECT e.root_id,e.local_file_id FROM drive_sync_entries e JOIN drive_sync_roots r ON r.id=e.root_id
-                        WHERE e.material_id=? AND e.local_file_id=? AND (r.user_id=? OR r.id=?) AND r.active=1',
-                        [$id, $replaces, $a->user['id'], $material['drive_root_id']]
-                    );
-                    DB::run(
-                        'UPDATE drive_sync_entries SET local_file_id=? WHERE material_id=? AND local_file_id=? AND root_id IN
-                        (SELECT id FROM drive_sync_roots WHERE (user_id=? OR id=?) AND active=1)',
-                        [
-                            $fid,
-                            $id,
-                            $replaces,
-                            $a->user['id'],
-                            $material['drive_root_id'],
-                        ]
-                    );
-                }
+                $moved[] = $local[$hash] = $path;
+                chmod($path, 0600);
+                $rows[] = [$fid, $id, $key, $name, 'application/octet-stream', $bytes, $hash, ++$version, 'available'];
                 $saved[] = ['id' => $fid, 'fileStatus' => 'available', 'version' => $version];
             }
-
+            DB::insertRows(
+                'INSERT INTO material_files(id,material_id,storage_key,original_name,mime_type,size_bytes,checksum_sha256,version,file_status)',
+                $rows
+            );
+            if ($replaces) {
+                DB::run(
+                    'INSERT IGNORE INTO drive_sync_versions(root_id,file_id)
+                    SELECT e.root_id,e.local_file_id FROM drive_sync_entries e JOIN drive_sync_roots r ON r.id=e.root_id
+                    WHERE e.material_id=? AND e.local_file_id=? AND (r.user_id=? OR r.id=?) AND r.active=1',
+                    [$id, $replaces, $a->user['id'], $material['drive_root_id']]
+                );
+                DB::run(
+                    'UPDATE drive_sync_entries SET local_file_id=? WHERE material_id=? AND local_file_id=? AND root_id IN
+                    (SELECT id FROM drive_sync_roots WHERE (user_id=? OR id=?) AND active=1)',
+                    [
+                        $saved[0]['id'],
+                        $id,
+                        $replaces,
+                        $a->user['id'],
+                        $material['drive_root_id'],
+                    ]
+                );
+            }
             DB::run('UPDATE materials SET updated_at=UTC_TIMESTAMP(6) WHERE id=?', [$id]);
             if ($material['visibility'] === 'group') {
                 \StudPulse\Domain\Notices::material(
                     $id,
                     $a->user['id'],
-                    $a->user['display_name'],
                     array_column($validated, 1),
-                    $saved[0]['id']
+                    $saved[0]['id'],
+                    $a->user['display_name']
                 );
             }
         } catch (\Throwable $e) {
             foreach ($moved as $path) {
                 unlink($path);
             }
-
             throw $e;
         }
-
         return [
             ...$saved[0],
             'files' => $saved,
@@ -532,41 +494,33 @@ final class MaterialsController
             'materialId' => $id,
         ];
     }
-
     public function delete(Auth $a, Request $r, string $id): array
     {
-        $material = Access::material($a, $id, true);
-        DB::one('SELECT id FROM materials WHERE id=? FOR UPDATE', [$id]);
+        $material = Access::material($a, $id, true, lock: true);
         DB::run('UPDATE materials SET deleted_at=UTC_TIMESTAMP(6) WHERE id=?', [$id]);
         DB::run("UPDATE material_files SET file_status='deleted' WHERE material_id=?", [$id]);
         Access::audit($a, 'material.delete', 'material', $id, $r->correlationId);
-
         return [
             'deleted' => true,
             'groupMaterial' => $material['visibility'] === 'group',
             'materialId' => $id,
         ];
     }
-
     public function deleteFile(Auth $a, Request $r, string $id): array
     {
         $file = DB::one("SELECT material_id FROM material_files WHERE id=? AND file_status<>'deleted'", [$id]);
         if (!$file) {
             throw new ApiError(404, 'NOT_FOUND', 'Файл не найден');
         }
-
-        $material = Access::material($a, $file['material_id'], true);
-        DB::one('SELECT id FROM materials WHERE id=? FOR UPDATE', [$material['id']]);
+        $material = Access::material($a, $file['material_id'], true, lock: true);
         DB::run("UPDATE material_files SET file_status='deleted' WHERE id=?", [$id]);
         Access::audit($a, 'material.file.delete', 'material', $material['id'], $r->correlationId);
-
         return [
             'deleted' => true,
             'groupMaterial' => $material['visibility'] === 'group',
             'materialId' => $material['id'],
         ];
     }
-
     public function syncCopies(Auth $a, Request $r, string $id): array
     {
         $phase = $r->body['phase'] ?? null;
@@ -593,16 +547,15 @@ final class MaterialsController
         ) {
             throw new ApiError(422, 'DRIVE_ACTION', 'Некорректный список файлов');
         }
-
         return DriveLibrary::execute(material: $id, phase: $phase, after: $after, files: array_values($files));
     }
-
     /**
      * Освобождает локальные байты удалённых версий, когда связанные фоновые операции уже не требуют
      * оригинал.
      */
     public static function releaseDeletedFiles(string $id): void
     {
+        $released = [];
         foreach (
             DB::all(
                 "SELECT id,storage_key,size_bytes FROM material_files f WHERE material_id=? AND file_status='deleted'
@@ -611,19 +564,16 @@ final class MaterialsController
                 [$id]
             ) as $file
         ) {
-            $path = Config::storage() . '/files/' . $file['storage_key'];
-            if ((int) $file['size_bytes'] === 0 && !is_file($path)) {
-                continue;
-            }
-            if (!is_file($path) || unlink($path)) {
-                DB::run(
-                    "UPDATE material_files SET size_bytes=0 WHERE id=? AND file_status='deleted'",
-                    [$file['id']]
-                );
+            $path = MaterialStorage::path($file);
+            if ((!is_file($path) || unlink($path)) && (int) $file['size_bytes'] !== 0) {
+                $released[] = $file['id'];
             }
         }
+        foreach (array_chunk($released, 500) as $ids) {
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            DB::run("UPDATE material_files SET size_bytes=0 WHERE id IN ($marks) AND file_status='deleted'", $ids);
+        }
     }
-
     /**
      * Проверяет право чтения связанного материала и целостность файла. При отсутствии оригинала может
      * поставить восстановление из общей папки в очередь.
@@ -634,7 +584,6 @@ final class MaterialsController
         if (!$f || $f['file_status'] === 'deleted') {
             throw new ApiError(404, 'NOT_FOUND', 'Файл не найден');
         }
-
         $material = Access::material($a, $f['material_id']);
         $path = MaterialStorage::path($f);
         if (
@@ -648,7 +597,6 @@ final class MaterialsController
                     'Копия недоступна. Файл поставлен на восстановление из Google Drive. Откройте его позже.'
                 );
             }
-
             throw new ApiError(
                 404,
                 'FILE_MISSING',
@@ -657,14 +605,11 @@ final class MaterialsController
         }
         return [$f, $path];
     }
-
     public function preview(Auth $a, string $id): array
     {
         [$file, $path] = $this->readableFile($a, $id);
-
         return FilePreview::read($path, $file['original_name']);
     }
-
     public function download(Auth $a, string $id): never
     {
         [$f, $path] = $this->readableFile($a, $id);
@@ -675,12 +620,10 @@ final class MaterialsController
         if ($size === false) {
             throw new ApiError(503, 'STORAGE', 'Не удалось определить размер файла');
         }
-
         $stream = fopen($path, 'rb');
         if ($stream === false) {
             throw new ApiError(503, 'STORAGE', 'Не удалось открыть файл');
         }
-
         [$start, $length] = self::fileRange($size, $inline ? $_SERVER['HTTP_RANGE'] ?? '' : '');
         fseek($stream, $start);
         header('Content-Type: ' . ($inline ? $mime : 'application/octet-stream'));
@@ -711,13 +654,11 @@ final class MaterialsController
         fclose($stream);
         exit;
     }
-
     private static function fileRange(int $size, string $range): array
     {
         if (!preg_match('/^bytes=(\d*)-(\d*)$/D', $range, $matches) || $matches[1] === '' && $matches[2] === '') {
             return [0, $size];
         }
-
         [, $first, $last] = $matches;
         $start = $first === '' ? max(0, $size - (int) $last) : (int) $first;
         $end = $first === '' || $last === '' ? $size - 1 : min($size - 1, (int) $last);
@@ -727,7 +668,6 @@ final class MaterialsController
         }
         http_response_code(206);
         header("Content-Range: bytes $start-$end/$size");
-
         return [$start, $end - $start + 1];
     }
 }
