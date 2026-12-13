@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Input, Access};
 use StudPulse\Security\Auth;
-
 /**
  * Принимает жалобы и передаёт их в существующий процесс рассмотрения.
  */
@@ -43,7 +39,6 @@ final class ReportController
                 Input::text($r->body, 'reason', 500),
             ]
         );
-
         return ['id' => $report, 'message' => 'Обращение сохранено для оператора проекта'];
     }
 }
