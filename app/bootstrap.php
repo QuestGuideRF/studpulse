@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 // Регистрирует автозагрузку StudPulse и задаёт общие параметры выполнения PHP.
-
 define('ROOT', dirname(__DIR__));
 spl_autoload_register(
     static function (string $class): void {
