@@ -1,16 +1,12 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Security;
-
 use StudPulse\Config;
 use StudPulse\Bars\{BarsJournal, BarsOfficialAdapter};
 use StudPulse\Database\DB;
 use StudPulse\Domain\{BarsMembership, JournalScope};
 use StudPulse\Http\ApiError;
 use StudPulse\Http\Request;
-
 /**
  * Распознаёт браузерную сессию или API-токен и проверяет права пользователя и учебные полномочия.
  */
@@ -40,9 +36,13 @@ final class Auth
     public ?array $session = null;
     public ?array $apiToken = null;
     public ?array $membership = null;
+    private const MEMBERSHIP = "(group_memberships m
+        JOIN academic_groups g ON g.id=m.group_id AND g.archived_at IS NULL
+        JOIN terms t ON t.id=m.term_id AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at)";
+    private const ACTIVE = 'm.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)';
+    private const PRIORITY = " ORDER BY (m.role IN ('headman','deputy')) DESC,m.verified_at DESC,m.id DESC LIMIT 1";
     private string $rawSession = '';
     private ?array $verifiedJournal = null;
-
     /**
      * Разрешает учётные данные из заголовка API или браузерной cookie, затем загружает действующие
      * полномочия группы. Флаг $resolve используется при создании контекста из другого подтверждённого
@@ -53,63 +53,78 @@ final class Auth
         if (!$resolve) {
             return;
         }
-
         $header = $r->header('Authorization');
         if ($header !== '') {
             if (!preg_match('/^Bearer (sp_[A-Za-z0-9_-]{43})$/', $header, $bearerMatch)) {
                 throw new ApiError(401, 'INVALID_TOKEN', 'Недействительный API-токен');
             }
-
-            $this->apiToken = DB::one(
-                'SELECT * FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6))',
-                [Crypto::hash($bearerMatch[1])]
-            );
+            $this->apiToken = $this->resolveCredential($bearerMatch[1], true);
             if (!$this->apiToken) {
                 throw new ApiError(401, 'INVALID_TOKEN', 'Токен отозван или истёк');
             }
-
-            $this->user = DB::one("SELECT * FROM users WHERE id=? AND status='active'", [$this->apiToken['user_id']]);
-            DB::run(
-                'UPDATE api_tokens SET last_used_at=UTC_TIMESTAMP(6) WHERE id=?',
-                [$this->apiToken['id']]
-            );
+            DB::run('UPDATE api_tokens SET last_used_at=UTC_TIMESTAMP(6) WHERE id=?', [$this->apiToken['id']]);
         } elseif (isset($_COOKIE['sp_session'])) {
             $this->rawSession = (string) $_COOKIE['sp_session'];
-            $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
-            $this->session = DB::one(
-                'SELECT * FROM user_sessions WHERE session_token_hash=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6)) AND last_seen_at>DATE_SUB(UTC_TIMESTAMP(6), INTERVAL '
-                    . $idle
-                    . ' DAY)',
-                [Crypto::hash($this->rawSession)]
-            );
-            if ($this->session) {
-                $this->user = DB::one(
-                    "SELECT * FROM users WHERE id=? AND status='active'",
-                    [$this->session['user_id']]
-                );
+            $this->session = $this->resolveCredential($this->rawSession, false);
+        }
+    }
+    /** Одна согласованная выборка. Отсутствие действующей группы не мешает входу. */
+    private function resolveCredential(string $secret, bool $token): ?array
+    {
+        $table = $token ? 'api_tokens' : 'user_sessions';
+        $fields = $token ? 'c.name,c.scopes' : 'c.authenticated_at,c.last_seen_at,
+            c.last_seen_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 MINUTE) AS needs_touch';
+        $condition = $token ? 'c.token_hash=? AND (c.expires_at IS NULL OR c.expires_at>UTC_TIMESTAMP(6))'
+            : 'c.session_token_hash=? AND c.expires_at>UTC_TIMESTAMP(6)
+                AND c.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL ? DAY)';
+        $params = [Crypto::hash($secret)];
+        if (!$token) {
+            $params[] = (int) Config::get('SESSION_IDLE_DAYS', '7');
+        }
+        $row = DB::one(
+            "SELECT c.id AS credential_id,c.expires_at,$fields,
+                u.id AS owner_id,u.provider,u.display_name,u.external_subject,u.app_role,u.university_verified_at,u.status,u.created_at,
+                m.*,g.canonical_code,g.academic_year
+             FROM $table c JOIN users u ON u.id=c.user_id AND u.status='active'
+             LEFT JOIN " . self::MEMBERSHIP . ' ON m.user_id=u.id AND ' . self::ACTIVE . "
+             WHERE c.revoked_at IS NULL AND $condition" . self::PRIORITY,
+            $params
+        );
+        if (!$row) {
+            return null;
+        }
+        $this->user = ['id' => $row['owner_id']] + array_intersect_key($row, array_flip([
+            'provider', 'display_name', 'external_subject', 'app_role', 'university_verified_at', 'status', 'created_at',
+        ]));
+        $credential = ['id' => $row['credential_id'], 'user_id' => $row['owner_id'], 'expires_at' => $row['expires_at']];
+        if ($token) {
+            $credential += ['name' => $row['name'], 'scopes' => $row['scopes']];
+        } else {
+            $credential += ['authenticated_at' => $row['authenticated_at'], 'last_seen_at' => $row['last_seen_at']];
+            if ($row['needs_touch']) {
                 DB::run(
-                    'UPDATE user_sessions SET last_seen_at=UTC_TIMESTAMP(6) WHERE id=? AND last_seen_at<DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 5 MINUTE)',
-                    [$this->session['id']]
+                    'UPDATE user_sessions SET last_seen_at=UTC_TIMESTAMP(6) WHERE id=? AND revoked_at IS NULL
+                     AND last_seen_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 5 MINUTE)',
+                    [$row['credential_id']]
                 );
             }
         }
-        if ($this->user) {
-            $this->loadMembership();
+        if ($row['id'] !== null) {
+            $this->membership = array_intersect_key($row, array_flip([
+                'id', 'user_id', 'group_id', 'term_id', 'role', 'verified_source', 'verified_at',
+                'valid_from', 'valid_to', 'canonical_code', 'academic_year',
+            ]));
         }
+        return $credential;
     }
-
-    /**
-     * Проверяет срок членства и активность учебного периода. Среди подходящих записей преимущество
-     * получают роли, которым доступно управление журналом.
-     */
-    private function loadMembership(): void
+    private function loadMembership(?string $id = null): void
     {
         $this->membership = DB::one(
-            "SELECT m.*,g.canonical_code,g.academic_year FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id JOIN terms t ON t.id=m.term_id WHERE m.user_id=? AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6) AND g.archived_at IS NULL AND t.archived_at IS NULL AND t.begins_at<=UTC_DATE() AND t.ends_at>=UTC_DATE() ORDER BY (m.role IN ('headman','deputy')) DESC,m.verified_at DESC,m.id DESC LIMIT 1",
-            [$this->user['id']]
+            'SELECT m.*,g.canonical_code,g.academic_year FROM ' . self::MEMBERSHIP .
+            ' WHERE m.user_id=? AND ' . self::ACTIVE . ($id === null ? self::PRIORITY : ' AND m.id=?'),
+            $id === null ? [$this->user['id']] : [$this->user['id'], $id]
         );
     }
-
     public function refreshBarsMembership(): void
     {
         if (
@@ -121,7 +136,6 @@ final class Auth
         ) {
             return;
         }
-
         try {
             $code = (new BarsOfficialAdapter($this, microtime(true) + 8))->verifiedMembershipGroup();
             if ($code !== '') {
@@ -136,7 +150,6 @@ final class Auth
         } catch (ApiError) {
         }
     }
-
     public static function deviceLabel(string $agent, string $platformHint = ''): string
     {
         if (
@@ -147,7 +160,6 @@ final class Auth
         ) {
             return $agent;
         }
-
         $platform = match (true) {
             stripos($agent, 'iPad') !== false => 'iPad',
             stripos($agent, 'iPhone') !== false => 'iPhone',
@@ -179,7 +191,6 @@ final class Auth
         }
         return $browser . ($platform === '' ? '' : ' · ' . $platform);
     }
-
     public static function issue(
         array $user,
         bool $remember = true,
@@ -204,7 +215,6 @@ final class Auth
         $previous = $_COOKIE['sp_session'] ?? '';
         if (is_string($previous) && preg_match('/^[A-Za-z0-9_-]{43}$/D', $previous)) {
             $previousHash = Crypto::hash($previous);
-
             try {
                 DB::run(
                     'UPDATE push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
@@ -224,13 +234,11 @@ final class Auth
             $afterIssue(['id' => $id, 'expires_at' => gmdate('Y-m-d H:i:s', $expires)]);
         }
         self::cookie($token, $remember ? $expires : 0);
-
         return [
             'csrf' => hash_hmac('sha256', 'csrf:' . $token, Config::get('SESSION_SECRET')),
             'userId' => $user['id'],
         ];
     }
-
     /**
      * Формирует ограниченный контекст для календарного доступа после проверки владельца и указанной записи
      * членства.
@@ -243,10 +251,7 @@ final class Auth
             throw new ApiError(410, 'FEED_EXPIRED', 'Подписка недоступна');
         }
         if ($membershipId !== null) {
-            $auth->membership = DB::one(
-                'SELECT m.*,g.canonical_code,g.academic_year FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id JOIN terms t ON t.id=m.term_id WHERE m.id=? AND m.user_id=? AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6) AND g.archived_at IS NULL AND t.archived_at IS NULL AND t.begins_at<=UTC_DATE() AND t.ends_at>=UTC_DATE()',
-                [$membershipId, $userId]
-            );
+            $auth->loadMembership($membershipId);
             if (!$auth->membership) {
                 throw new ApiError(
                     410,
@@ -259,10 +264,8 @@ final class Auth
             'id' => 'calendar-feed',
             'scopes' => json_encode(['schedule:read', 'homework:read'], JSON_THROW_ON_ERROR),
         ];
-
         return $auth;
     }
-
     public static function cookie(string $token, int $expires): void
     {
         setcookie(
@@ -277,12 +280,10 @@ final class Auth
             ]
         );
     }
-
     public function csrf(): ?string
     {
         return $this->session ? hash_hmac('sha256', 'csrf:' . $this->rawSession, Config::get('SESSION_SECRET')) : null;
     }
-
     public function require(string $scope = ''): void
     {
         if (!$this->user) {
@@ -296,7 +297,6 @@ final class Auth
             throw new ApiError(403, 'SCOPE_REQUIRED', 'Недостаточно полномочий токена');
         }
     }
-
     public function browserOnly(bool $recent = false): void
     {
         $this->require();
@@ -307,7 +307,6 @@ final class Auth
             throw new ApiError(403, 'REAUTH_REQUIRED', 'Для этого действия повторите вход');
         }
     }
-
     /**
      * Для браузерной сессии проверяет токен, привязанный к секрету сессии, и происхождение запроса.
      * API-токен проходит собственную проверку полномочий.
@@ -320,10 +319,8 @@ final class Auth
         if (!$this->session || !hash_equals($this->csrf() ?? '', $r->header('X-CSRF-Token'))) {
             throw new ApiError(403, 'CSRF', 'Проверка безопасности не пройдена');
         }
-
         self::origin($r);
     }
-
     public static function origin(Request $r): void
     {
         $origin = $r->header('Origin');
@@ -341,32 +338,26 @@ final class Auth
             throw new ApiError(403, 'ORIGIN', 'Недопустимый источник запроса');
         }
     }
-
     public function group(): array
     {
         $this->require();
         if (!$this->membership) {
             throw new ApiError(403, 'GROUP_UNVERIFIED', 'Доступ появится после проверки учебной группы');
         }
-
         return $this->membership;
     }
-
     public function headman(): array
     {
         $membership = $this->group();
         if (!$this->canManageGroupContent()) {
             throw new ApiError(403, 'HEADMAN_REQUIRED', 'Нужна подтверждённая роль старосты');
         }
-
         return $membership;
     }
-
     public function canManageGroupContent(): bool
     {
         return ($this->membership['role'] ?? null) === 'headman';
     }
-
     /**
      * Проверяет действующую роль и подтверждение доступа к журналу БАРС. Для API дополнительно
      * ограничивает область действия токена.
@@ -398,13 +389,11 @@ final class Auth
             'БАРС открывает журнал старосте и ответственным за журнал своей группы.'
         );
     }
-
     public function offlineContext(): ?string
     {
         if (!$this->session || $this->apiToken) {
             return null;
         }
-
         return Crypto::hash(
             'offline:'
                 . implode(
@@ -418,7 +407,6 @@ final class Auth
                 )
         );
     }
-
     /**
      * Формирует данные пользователя для клиента. Дополнительная проверка журнала включается только там,
      * где нужны актуальные полномочия.
@@ -428,7 +416,6 @@ final class Auth
         if (!$this->user) {
             return null;
         }
-
         $bars = DB::one(
             "SELECT c.ciphertext FROM provider_connections p JOIN provider_credentials c ON c.connection_id=p.id WHERE p.user_id=? AND p.provider='bars' AND p.connection_status='connected' AND c.expires_at>UTC_TIMESTAMP(6)",
             [$this->user['id']]
