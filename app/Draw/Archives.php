@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use ZipArchive;
-
 /**
  * Связывает ревизию тетради в MySQL с файлом `.draw` и проверяет целостность структуры архива.
  */
@@ -15,7 +11,6 @@ final class Archives
 {
     public const COLUMNS = 'id,stamp,title,subject_id,revision,deleted_at,archive_cleared_at,updated_at,
         LOWER(HEX(file_key)) AS archive_key,LOWER(HEX(file_sha256)) AS sha256,file_bytes AS archive_bytes';
-
     public static function lookup(string $owner, string $book, string $lock = ''): ?array
     {
         return DB::one(
@@ -23,7 +18,6 @@ final class Archives
             [$owner, $book]
         );
     }
-
     public static function open(string $owner, array $row)
     {
         if (
@@ -34,10 +28,8 @@ final class Archives
         ) {
             throw new ApiError(404, 'DRAW_ARCHIVE_MISSING', 'Тетрадь или её полный архив недоступны.');
         }
-
         return ArchiveFiles::open($owner, $row['archive_key'], $row['sha256'], (int) $row['archive_bytes']);
     }
-
     /** Читает манифест той версии, SHA-256 которой проверен при открытии архива. */
     public static function backupManifest($archive, array $book): array
     {
@@ -57,7 +49,6 @@ final class Archives
         } finally {
             $zip->close();
         }
-
         $ids = $manifest['book']['pageIds'] ?? null;
         if (
             ($manifest['book']['id'] ?? null) !== $book['id']
@@ -73,16 +64,13 @@ final class Archives
             }
             $seen[$id] = true;
         }
-
         return $manifest;
     }
-
     public static function state(string $owner, array $row, bool $verify = false): string
     {
         if (empty($row['archive_key']) || empty($row['sha256'])) {
             return 'missing';
         }
-
         try {
             if ($verify) {
                 fclose(self::open($owner, $row));
@@ -102,14 +90,13 @@ final class Archives
             ) ? 'missing' : 'unavailable';
         }
     }
-
     /**
      * Публикует проверенный файл и связывает его с записью версии в MySQL. Предыдущий файл передаётся
      * механизму отложенной очистки.
      */
-    public static function replace(string $owner, string $book, $file, ?string $previous): array
+    public static function replace(string $owner, string $book, $file, ?string $previous, ?string $verifiedHash = null): array
     {
-        $reference = ArchiveFiles::write($file, $owner);
+        $reference = ArchiveFiles::write($file, $owner, $verifiedHash);
         ArchiveCleanup::scheduleReplaced($owner, $reference['key']);
         DB::run(
             'UPDATE draw_notebooks SET file_key=UNHEX(?),file_sha256=UNHEX(?),file_bytes=? WHERE user_id=? AND id=?',
@@ -126,15 +113,12 @@ final class Archives
         }
         return $reference;
     }
-
     public static function referencedFiles(string $owner, array $keys): array
     {
         if (!$keys) {
             return [];
         }
-
         $slots = implode(',', array_fill(0, count($keys), 'UNHEX(?)'));
-
         return array_fill_keys(
             array_column(
                 DB::all(
@@ -146,7 +130,6 @@ final class Archives
             true
         );
     }
-
     /**
      * Читает манифест ZIP и проверяет структуру тетради, ссылки на вложения и цепочку версий. Проверка
      * ожидаемого stamp защищает от вытеснения более новой серверной версии.
@@ -168,7 +151,6 @@ final class Archives
         if ($zip->open(stream_get_meta_data($file)['uri'], ZipArchive::RDONLY | ZipArchive::CHECKCONS) !== true) {
             throw $invalid();
         }
-
         try {
             $manifest = $zip->statName('notebook.json');
             $limit = ini_parse_quantity((string) ini_get('memory_limit'));
@@ -176,12 +158,10 @@ final class Archives
             if (!$manifest || $manifest['size'] < 2 || $manifest['size'] > $max) {
                 throw $invalid();
             }
-
             $json = $zip->getFromName('notebook.json');
             if ($json === false || hash('crc32b', $json) !== sprintf('%08x', $manifest['crc'])) {
                 throw $invalid();
             }
-
             $data = json_decode($json, true, 80);
             unset($json);
             $book = $data['book'] ?? [];
@@ -206,7 +186,6 @@ final class Archives
             ) {
                 throw $invalid();
             }
-
             $uuid = static fn($value): bool => is_string($value) && ArchiveFiles::validOwner($value);
             $assetIds = [];
             foreach ($assets as $asset) {
@@ -214,17 +193,14 @@ final class Archives
                 if (!$uuid($key) || isset($assetIds[$key])) {
                     throw $invalid();
                 }
-
                 $entry = $zip->statName('assets/' . $key);
                 if (!$entry || $entry['size'] < 1 || $entry['size'] !== ($asset['size'] ?? null)) {
                     throw $invalid();
                 }
-
                 $stream = $zip->getStream('assets/' . $key);
                 if (!$stream) {
                     throw $invalid();
                 }
-
                 try {
                     $crc = hash_init('crc32b');
                     $prefix = fread($stream, min(1024, $entry['size']));
@@ -235,7 +211,6 @@ final class Archives
                     ) {
                         throw $invalid();
                     }
-
                     hash_update($crc, $prefix);
                     if (
                         strlen($prefix) + @hash_update_stream($crc, $stream) !== $entry['size']
@@ -246,17 +221,14 @@ final class Archives
                 } finally {
                     fclose($stream);
                 }
-
                 $assetIds[$key] = true;
             }
-
             if (
                 $zip->numFiles !== count($assets) + 1 + (int) ($zip->statName('assets/') !== false)
                 || isset($book['cover']) && (!is_string($book['cover']) || !isset($assetIds[$book['cover']]))
             ) {
                 throw $invalid();
             }
-
             $pageIds = [];
             $hasPdf = false;
             foreach ($pages as $page) {
@@ -282,26 +254,21 @@ final class Archives
                     ) {
                         throw $invalid();
                     }
-
                     $hasPdf = true;
                 }
                 $pageIds[$key] = true;
             }
-
             if (count($pageIds) !== count($book['pageIds'])) {
                 throw $invalid();
             }
-
             foreach ($book['pageIds'] as $key) {
                 if (!$uuid($key) || !isset($pageIds[$key])) {
                     throw $invalid();
                 }
             }
-
             if (count(array_unique($book['pageIds'])) !== count($pageIds)) {
                 throw $invalid();
             }
-
             $objectIds = [];
             foreach ($objects as $object) {
                 $key = $object['id'] ?? null;
@@ -314,7 +281,6 @@ final class Archives
                 ) {
                     throw $invalid();
                 }
-
                 foreach (['attachment', 'fontAttachment'] as $field) {
                     if (
                         isset($object[$field])
@@ -323,10 +289,8 @@ final class Archives
                         throw $invalid();
                     }
                 }
-
                 $objectIds[$key] = true;
             }
-
             $last = null;
             $ancestor = false;
             $seen = [];
@@ -345,14 +309,12 @@ final class Archives
                 ) {
                     throw $invalid();
                 }
-
                 $last = $revision;
                 $seen[$key] = true;
                 if ($key === $expected) {
                     $ancestor = true;
                 }
             }
-
             $head = $journal ? $journal[array_key_last($journal)]['id'] : $id;
             if (
                 $head !== $stamp
@@ -362,13 +324,11 @@ final class Archives
             ) {
                 throw $invalid();
             }
-
             return $book;
         } finally {
             $zip->close();
         }
     }
-
     private static function validAttachmentHeader(mixed $type, string $prefix): bool
     {
         return match ($type) {
@@ -381,7 +341,6 @@ final class Archives
             default => is_string($type) && (str_starts_with($type, 'font/') || $type === 'application/vnd.studpulse.draw.glyphs+json'),
         };
     }
-
     public static function download($file): never
     {
         header('Cache-Control: private, no-store');
