@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 // Каждая запись задаёт HTTP-метод, путь, право доступа, класс, метод контроллера и способ передачи аргументов.
-
 use StudPulse\Http\{StudyController, HomeworkController, DrawController, MaterialsController, SettingsController, NotificationController, HeadmanController, PrivacyController};
 use StudPulse\Integrations\GoogleDrive;
 use StudPulse\Integrations\DriveSync;
@@ -11,7 +8,6 @@ use StudPulse\Http\BarsJournalController;
 use StudPulse\Http\MpeiMailController;
 use StudPulse\Http\GroupRatingController;
 use StudPulse\Http\WidgetsController;
-
 return [
     ['GET', '/me', 'profile:read', null, 'me', 'none'],
     ['GET', '/profile/avatar/{id}', 'profile:read', StudPulse\Http\AvatarController::class, 'download', 'id'],
@@ -42,6 +38,7 @@ return [
     ['GET', '/grades', 'grades:read', StudyController::class, 'grades', 'auth'],
     ['GET', '/rating', 'grades:read', StudyController::class, 'rating', 'auth'],
     ['GET', '/rating/group', 'grades:read', GroupRatingController::class, 'board', 'auth'],
+    ['GET', '/rating/group/subject', 'grades:read', GroupRatingController::class, 'subject', 'auth'],
     ['GET', '/rating/group/me', 'grades:read', GroupRatingController::class, 'me', 'auth'],
     ['POST', '/rating/group/report', 'grades:read', GroupRatingController::class, 'refreshReport', 'request'],
     ['GET', '/rating/group/students/{id}', 'grades:read', GroupRatingController::class, 'card', 'id'],
