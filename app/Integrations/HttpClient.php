@@ -1,20 +1,15 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Bars\BarsTeacherDirectory;
 use StudPulse\Config;
 use StudPulse\Http\ApiError;
-
 /**
  * Выполняет HTTP-запросы интеграций и возвращает статус, заголовки и разобранное тело ответа.
  */
 final class HttpClient
 {
     private const HOSTS = ['oauth2.googleapis.com', 'www.googleapis.com', 'ts.mpei.ru'];
-
     public static function request(string $method, string $url, array $headers = [], ?string $body = null): array
     {
         $host = parse_url($url, PHP_URL_HOST);
@@ -26,17 +21,12 @@ final class HttpClient
         ) {
             throw new \RuntimeException('Outbound destination denied');
         }
-
         $dir = Config::storage() . '/circuits';
-        if (!is_dir($dir)) {
-            mkdir($dir, 0700, true);
-        }
         $path = $dir . '/' . hash('sha256', $host) . '.json';
-        $state = is_file($path) ? json_decode(file_get_contents($path), true) : [];
+        $state = is_file($path) ? json_decode((string) @file_get_contents($path), true) : [];
         if (($state['until'] ?? 0) > time()) {
             throw new ApiError(503, 'PROVIDER_CIRCUIT_OPEN', 'Внешний сервис временно недоступен');
         }
-
         $attempts = $method === 'GET' && !$directory && $host !== 'ts.mpei.ru' ? 3 : 1;
         for ($attempt = 0; $attempt < $attempts; $attempt++) {
             $ch = curl_init($url);
@@ -44,6 +34,7 @@ final class HttpClient
                 $ch,
                 [
                     CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_ENCODING => '',
                     CURLOPT_CUSTOMREQUEST => $method,
                     CURLOPT_HTTPHEADER => $headers,
                     CURLOPT_CONNECTTIMEOUT => 4,
@@ -63,9 +54,7 @@ final class HttpClient
                     if (strlen($buffer) + strlen($chunk) > 2097152) {
                         return 0;
                     }
-
                     $buffer .= $chunk;
-
                     return strlen($chunk);
                 }
             );
@@ -77,8 +66,10 @@ final class HttpClient
             $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             curl_close($ch);
             if ($raw !== false && $status >= 200 && $status < 300) {
-                file_put_contents($path, json_encode(['failures' => 0, 'until' => 0]), LOCK_EX);
-
+                clearstatcache(true, $path);
+                if (is_file($path)) {
+                    @unlink($path);
+                }
                 return ['status' => $status, 'raw' => $raw, 'json' => json_decode($raw, true)];
             }
             if (
@@ -105,7 +96,6 @@ final class HttpClient
                         'Google отозвал доступ. Подключите Drive снова.'
                     );
                 }
-
                 throw new ApiError(
                     $status === 401 ? 409 : 502,
                     $status === 401 ? 'GOOGLE_REAUTH_REQUIRED' : 'PROVIDER_REJECTED',
@@ -116,9 +106,11 @@ final class HttpClient
                 usleep((int) (200000 * 2 ** $attempt + random_int(0, 100000)));
             }
         }
-
         $failures = ($state['failures'] ?? 0) + 1;
-        file_put_contents(
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0700, true);
+        }
+        @file_put_contents(
             $path,
             json_encode(['failures' => $failures, 'until' => $failures >= 3 ? time() + 60 : 0]),
             LOCK_EX
