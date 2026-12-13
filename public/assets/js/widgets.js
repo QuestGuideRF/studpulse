@@ -1,1 +1,290 @@
-import{generateScript as we}from"./widgets-scriptable.js?v=5";import{widgetView as ve}from"./widget-view.js?v=3";const ye={classic:{},minimal:{type:"next_class",family:"small"},light:{theme:"light"},dark:{theme:"dark"},compact:{type:"schedule_today",family:"small",fontSize:12},combined:{type:"combined",family:"large",blocks:["schedule_today","next_class","group_rating","mail","notifications"]},lock:{type:"next_class",family:"accessoryRectangular"}},fe={classic:"Классический",minimal:"Минималистичный",light:"Светлый",dark:"Тёмный",compact:"Компактное расписание",combined:"Комбинированный",lock:"Для экрана блокировки"},V="https://apps.apple.com/app/scriptable/id1405459188",he="studpulse-scriptable-key:",f=p=>String(p??"").replace(/[&<>"']/g,D=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[D]),F=p=>JSON.parse(JSON.stringify(p)),le=p=>/^#[0-9a-f]{6}$/i.test(p),re={focusX:.5,focusY:.5,overlay:.28,overlayMode:"dark"},ke=new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}),Se=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",day:"numeric",month:"short"}),qe=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",hour:"2-digit",minute:"2-digit"});export function mountWidgets(p){if(document.querySelector("#scriptable-widgets"))return;const D=document.querySelector("#integrations")?.parentElement||document.querySelector(".settings-grid")||document.querySelector("#app");if(!D)return;D.insertAdjacentHTML("beforeend",'<section class="card card-pad sp-widgets-panel" id="scriptable-widgets"><div class="sp-widgets-intro"><h2>Виджеты</h2><button class="btn primary" type="button" data-widget-action="create" disabled>Создать виджет</button></div><p class="annotation" data-widget-error hidden role="status"></p><div data-saved-widgets hidden><div class="sp-widget-list" data-widget-list></div><div class="sp-widget-key-controls"><span class="annotation" data-widget-key-state></span><button class="btn" type="button" data-widget-action="rotate-key"></button><button class="btn danger" type="button" data-widget-action="revoke-key">Отозвать общий ключ</button></div><details class="sp-widget-help"><summary>Как установить виджет</summary><ol class="sp-widget-steps"><li><a href="'+V+'" target="_blank" rel="noopener">Установите Scriptable</a>.</li><li>Скопируйте код виджета и вставьте его в новый скрипт Scriptable. Запустите скрипт для проверки.</li><li>Добавьте виджет Scriptable на экран и выберите этот скрипт в параметрах виджета.</li></ol></details></div></section>');const q=document.querySelector("#scriptable-widgets"),ce=q.querySelector("[data-widget-list]"),de=q.querySelector("[data-saved-widgets]"),N=q.querySelector("[data-widget-error]"),pe=q.querySelector('[data-widget-action="create"]'),Z=p.state.user.id,_=he+Z;let k,S,L,H,B,M=[],h={enabled:!1,version:null},I=0;function A(){de.hidden=M.length===0,ce.innerHTML=M.map(t=>{const a=t.config,o=le(a.colors.background)?a.colors.background:k.colors.background[1],e=le(a.colors.primary)?a.colors.primary:k.colors.primary[1];return'<article class="sp-widget-row" data-widget-id="'+f(t.id)+'"><div class="sp-widget-thumb" aria-hidden="true" style="--thumb-bg:'+o+";--thumb-accent:"+e+'"><span></span><span></span><span></span></div><div class="sp-widget-meta"><h3>'+f(t.name)+"</h3><p>"+f(L[a.type])+" · "+f(H[a.family])+'</p></div><div class="sp-widget-actions">'+[["edit","Редактировать"],["duplicate","Дублировать"],["rename","Переименовать"],["copy","Скопировать JavaScript"],["open","Открыть Scriptable"],["delete","Удалить"]].map(([i,n])=>'<button class="btn'+(i==="delete"?" danger":"")+'" type="button" data-widget-action="'+i+'" data-id="'+f(t.id)+'">'+n+"</button>").join("")+"</div></article>"}).join(""),q.querySelector("[data-widget-key-state]").textContent=h.enabled?"Общий ключ активен":"Доступ виджетов выключен",q.querySelector('[data-widget-action="rotate-key"]').textContent=h.enabled?"Заменить ключ доступа":"Создать ключ доступа",q.querySelector('[data-widget-action="revoke-key"]').hidden=!h.enabled}async function P(){const t=++I;try{const a=await p.api("/widgets");if(t!==I||!q.isConnected||(k=a.design,L=Object.fromEntries(Object.entries(k.types).map(([e,i])=>[e,i.label])),H=Object.fromEntries(Object.entries(k.families).map(([e,i])=>[e,i.label])),B=Object.keys(L).filter(e=>e!=="combined"),S={...k.defaults,colors:Object.fromEntries(Object.keys(k.colors).map(e=>[e,null])),fields:Object.fromEntries(B.map(e=>[e,Object.fromEntries(Object.entries(k.types[e].fields).map(([i,n])=>[i,n[1]]))]))},M=a.items,pe.disabled=!1,N.hidden=!0,A(),!M.length))return;const o=a.access||await p.api("/widgets/access");t===I&&q.isConnected&&(h=o,A())}catch(a){t===I&&(N.textContent=a.message||"Не удалось загрузить виджеты.",N.hidden=!1)}}function K(t){h={enabled:!0,version:t.version};try{localStorage.setItem(_,JSON.stringify({token:t.token,version:t.version}))}catch{}}async function $(){let t;try{t=JSON.parse(localStorage.getItem(_)||"null")}catch{}if(h=await p.api("/widgets/access"),h.enabled&&t?.token&&t.version===h.version)return t;if(h.enabled&&!window.confirm("На этом устройстве нет общего ключа. Его замена отключит ранее установленные скрипты. Заменить ключ?"))throw new Error("Откройте настройки на устройстве, где создавался ключ.");if(t=await p.api("/widgets/access",{method:"POST",body:{rotate:h.enabled}}),!t.token)throw new Error("Не удалось получить ключ доступа.");return K(t),t}function J(){const t=document.createElement("a");t.href="scriptable:///add",t.click(),p.toast("Если Scriptable не открылся, установите его из App Store.")}function Q(t,a){return we({id:t.id,token:a.token,tokenVersion:a.version,userId:Z,baseUrl:location.origin,design:k})}async function ee(t,a){try{await navigator.clipboard.writeText(t)}catch{const o=a.closest("details");if(o&&(o.open=!0),a.focus(),a.select(),!document.execCommand("copy"))return void p.toast("Скопируйте выделенный код вручную.")}p.toast("Код скопирован.")}q.addEventListener("click",t=>{const a=t.target.closest("[data-widget-action]");a&&(async function(o){const e=o.dataset.widgetAction,i=M.find(n=>n.id===o.dataset.id);if(e==="create"&&S)return W(null);if(e==="edit"&&i)return W(i);if(e==="open"&&i)return J();if(e==="duplicate"&&i){const n=await p.api("/widgets/"+i.id+"/duplicate",{method:"POST",body:{name:i.name+" — копия"}});return P(),W(n)}if(e==="rename"&&i){const n=window.prompt("Название виджета",i.name);return n===null?void 0:(await p.api("/widgets/"+i.id,{method:"PATCH",body:{revision:i.revision,config:{name:n.trim()}}}),P())}if(e==="copy"&&i){const n=Q(i,await $());A();const c=document.createElement("dialog");c.className="sp-widget-dialog sp-widget-code-dialog",c.innerHTML='<header class="sp-widget-dialog-head"><h2>'+f(i.name)+'</h2><button type="button" class="icon-btn" data-close aria-label="Закрыть">×</button></header><p>Scriptable хранит общий ключ аккаунта в Keychain.</p><textarea readonly aria-label="Код Scriptable"></textarea><div class="row"><button type="button" class="btn primary" data-copy>Скопировать код</button><button type="button" class="btn" data-open>Открыть Scriptable</button><a class="btn" href="'+V+'" target="_blank" rel="noopener">Установить Scriptable</a></div>';const r=c.querySelector("textarea");return r.value=n,c.querySelector("[data-close]").onclick=()=>c.close(),c.querySelector("[data-copy]").onclick=()=>ee(n,r),c.querySelector("[data-open]").onclick=J,c.addEventListener("close",()=>c.remove(),{once:!0}),document.body.append(c),void c.showModal()}if(e==="delete"&&i&&window.confirm("Удалить виджет «"+i.name+"»?")){if((await p.api("/widgets/"+i.id,{method:"DELETE"})).accessKeyRevoked){try{localStorage.removeItem(_)}catch{}h={enabled:!1,version:null}}return P()}if(e==="revoke-key"&&h.enabled&&window.confirm("Отозвать общий ключ? Скрипты перестанут получать данные.")){await p.api("/widgets/access",{method:"DELETE"});try{localStorage.removeItem(_)}catch{}return h={enabled:!1,version:null},A()}if(e==="rotate-key"){if(h.enabled&&!window.confirm("Замена отключит установленные скрипты. Заменить общий ключ?"))return;const n=await p.api("/widgets/access",{method:"POST",body:{rotate:h.enabled}});if(!n.token)throw new Error("Не удалось получить ключ доступа.");return K(n),A()}})(a).catch(o=>p.toast(o.message,!0))}),P();const te=t=>Object.entries(t).map(([a,o])=>'<option value="'+a+'">'+f(o)+"</option>").join(""),ue=()=>te(L),me=()=>te(H),ae=t=>k.types[t]?.name||S.name;function W(t){const a=F(t?.config||S),o=document.createElement("dialog");o.className="sp-widget-dialog sp-widget-builder",o.setAttribute("aria-labelledby","sp-widget-title"),o.innerHTML=['<header class="sp-widget-dialog-head"><h2 id="sp-widget-title">',t?"Редактировать виджет":"Создать виджет",'</h2><button class="icon-btn" type="button" data-close aria-label="Закрыть">×</button></header>','<form class="sp-widget-form">','<div class="sp-widget-scroll"><div class="sp-widget-editor">','<div class="sp-widget-basics sp-widget-controls">','<label>Название<input name="name" maxlength="80" required></label>','<div class="sp-widget-control-row">','<label>Тип виджета<select name="type">'+ue()+"</select></label>",'<label>Размер<select name="family">'+me()+"</select></label>","</div>","</div>",'<aside class="sp-widget-preview-col">','<div class="sp-preview-heading"><h3>Предпросмотр</h3><span class="muted small" data-preview-mode>Пример</span></div>','<div data-widget-preview></div><p class="annotation sp-widget-format-note" data-preview-example hidden></p>','<p class="annotation sp-widget-format-note" data-format-note hidden></p>',"</aside>",'<div class="sp-widget-options sp-widget-controls">','<details class="sp-widget-option" data-block-settings hidden><summary>Блоки виджета</summary><div class="sp-widget-option-body" data-block-list></div></details>','<details class="sp-widget-option" data-widget-fields><summary>Отображаемые сведения</summary><div class="sp-widget-option-body" data-field-options></div></details>','<details class="sp-widget-option"><summary>Оформление и шаблоны</summary><div class="sp-widget-option-body">','<label>Шаблон<select name="template"><option value="">Выберите шаблон</option>'+Object.entries(fe).map(([s,l])=>'<option value="'+s+'">'+f(l)+"</option>").join("")+"</select></label>",'<div class="sp-widget-option-body sp-widget-home-appearance" data-home-appearance>','<label>Тема<select name="theme"><option value="system">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>','<label><span>Размер текста <output data-font-output></output></span><input type="range" name="fontSize" min="10" max="22" step="1"></label>','<div class="sp-widget-colors">'+Object.entries(k.colors).map(([s,[l]])=>'<label class="sp-widget-color"><input type="color" data-color-picker="'+s+'" aria-label="'+f(l)+'"><span>'+f(l)+"</span></label>").join("")+"</div>","</div>",'<button class="btn" type="button" data-reset>Восстановить оформление</button>',"</div></details>",'<details class="sp-widget-option" data-widget-photo><summary>Фоновое фото</summary><div class="sp-widget-option-body">','<input id="sp-widget-photo" type="file" accept="image/jpeg,image/png,image/webp">',"<div data-photo-options hidden>",'<label>Положение по горизонтали<input type="range" min="0" max="100" data-focus="focusX"></label>','<label>Положение по вертикали<input type="range" min="0" max="100" data-focus="focusY"></label>','<label>Интенсивность наложения<input type="range" min="0" max="75" data-overlay></label>','<label>Режим наложения<select data-overlay-mode><option value="dark">Затемнить</option><option value="light">Осветлить</option></select></label>','<button class="btn" type="button" data-remove-photo>Убрать фото</button>',"</div>","</div></details>","</div>","</div></div>",'<footer class="sp-widget-dialog-footer">','<p class="sp-widget-save-status" aria-live="polite"></p>','<div><button class="btn" type="button" data-close>Отмена</button> <button class="btn primary" type="submit">Сохранить</button></div>',"</footer>","</form>"].join("");const e={widget:t?{id:t.id,revision:t.revision}:null,config:a,dialog:o,data:null,exampleData:ge(),autoName:!t,combinedBlocks:[...a.type==="combined"?a.blocks:S.blocks],preview:o.querySelector("[data-widget-preview]"),previewMode:o.querySelector("[data-preview-mode]"),exampleLabel:o.querySelector("[data-preview-example]"),previewFrame:0,previewKey:null,previewCache:new Map,imageDraft:null,imageURL:t&&a.background?"/api/v1/widgets/"+t.id+"/background?v="+encodeURIComponent(a.background.version):null,photoAdjust:{...re,...a.background},photoSelection:0,photoPending:!1,saving:!1},i=o.querySelector("form"),n=i.querySelector('[type="submit"]'),c=()=>{n.disabled=e.saving||e.photoPending};document.body.append(o),C(e),R(e),o.showModal();const r=matchMedia("(prefers-color-scheme: dark)"),v=()=>E(e);r.addEventListener("change",v);const O=new ResizeObserver(()=>se(e));O.observe(e.preview),U(e),E(e),o.addEventListener("close",()=>{O.disconnect(),r.removeEventListener("change",v),clearTimeout(e.previewTimer),e.previewRequest?.abort(),cancelAnimationFrame(e.previewFrame),o.remove()},{once:!0}),o.addEventListener("cancel",s=>{e.saving&&s.preventDefault()}),o.addEventListener("click",s=>{const l=s.target.closest("button");if(l){if(l.hasAttribute("data-close"))e.saving||o.close();else if(l.hasAttribute("data-reset"))Object.assign(e.config,{theme:S.theme,colors:F(S.colors),fontSize:S.fontSize}),G(e),c(),C(e);else if(l.hasAttribute("data-remove-photo"))G(e),c(),C(e);else if(l.dataset.block){const u=e.config.blocks,m=u.indexOf(l.dataset.block),b=m+(l.hasAttribute("data-block-up")?-1:1);if(m<0||b<0||b>=u.length)return;[u[m],u[b]]=[u[b],u[m]];const w=l.hasAttribute("data-block-up")?"data-block-up":"data-block-down";e.combinedBlocks=[...u],R(e);const y=o.querySelector("["+w+'][data-block="'+l.dataset.block+'"]');(y.disabled?o.querySelector('[data-block-toggle="'+l.dataset.block+'"]'):y).focus(),E(e)}}}),i.addEventListener("input",({target:s})=>{const l=e.config;if(s.name==="name")return l.name=s.value,void(e.autoName=!1);if(s.name==="fontSize")l.fontSize=Number(s.value),o.querySelector("[data-font-output]").textContent=l.fontSize+" pt";else if(s.dataset.colorPicker)l.colors[s.dataset.colorPicker]=s.value.toLowerCase();else if(s.dataset.focus)X(e,s.dataset.focus,Number(s.value)/100);else{if(!s.hasAttribute("data-overlay"))return;X(e,"overlay",Number(s.value)/100)}E(e)}),i.addEventListener("change",({target:s})=>{const l=e.config;if(s.name==="type")e.autoName&&(l.name=ae(s.value)),l.type=s.value,l.blocks=l.type==="combined"?[...e.combinedBlocks]:[l.type],i.elements.namedItem("name").value=l.name,R(e),U(e);else if(s.name==="family")l.family=s.value,ne(e);else if(s.name==="theme")l.theme=s.value;else if(s.dataset.colorPicker)l.colors[s.dataset.colorPicker]=s.value.toLowerCase();else if(s.dataset.field)l.fields[s.dataset.fieldBlock][s.dataset.field]=s.checked;else if(s.dataset.blockToggle){const u=s.dataset.blockToggle;l.blocks=s.checked?[...new Set([...l.blocks,u])]:l.blocks.filter(m=>m!==u),e.combinedBlocks=[...l.blocks],R(e),o.querySelector('[data-block-toggle="'+u+'"]').focus(),U(e)}else if(s.hasAttribute("data-overlay-mode"))X(e,"overlayMode",s.value);else if(s.id==="sp-widget-photo"&&s.files?.[0]){const u=s.files[0],m=++e.photoSelection;e.photoPending=!0,c(),j(e,"Подготавливаем фото…",!1),(async function(b){if(!/^image\/(jpeg|png|webp)$/.test(b.type))throw new Error("Выберите фото JPEG, PNG или WebP.");const w=typeof createImageBitmap=="function"?await createImageBitmap(b).catch(()=>null):null;try{const y=w||new Image;w||(y.src=await oe(b),await y.decode());const d=w?y.width:y.naturalWidth,g=w?y.height:y.naturalHeight,T=Math.min(1,1600/Math.max(d,g)),x=document.createElement("canvas");x.width=Math.max(1,Math.round(d*T)),x.height=Math.max(1,Math.round(g*T)),x.getContext("2d",{alpha:!1}).drawImage(y,0,0,x.width,x.height);const z=await new Promise(be=>x.toBlob(be,"image/jpeg",.82));if(!z||z.size>15e5)throw new Error("Не удалось подготовить фото до 1,5 МБ.");return{blob:z,previewURL:await oe(z)}}finally{w?.close()}})(u).then(({blob:b,previewURL:w})=>{o.open&&m===e.photoSelection&&(e.imageDraft=new File([b],"studpulse-background.jpg",{type:"image/jpeg"}),e.imageURL=w,C(e),j(e,"",!1))}).catch(b=>{o.open&&m===e.photoSelection&&j(e,b.message,!0)}).finally(()=>{m===e.photoSelection&&(e.photoPending=!1,c())})}else{if(s.name!=="template"||!s.value)return;{const u=F(ye[s.value]);G(e),c(),e.config={...F(S),...u,name:e.autoName?s.value==="classic"?S.name:ae(u.type||S.type):l.name},e.config.type==="combined"?e.combinedBlocks=[...e.config.blocks]:e.config.blocks=[e.config.type],s.value="",C(e),R(e),U(e)}}E(e)}),i.addEventListener("submit",async s=>{if(s.preventDefault(),e.saving||e.photoPending)return;if(e.config.type==="combined"&&e.config.blocks.length===0)return j(e,"Выберите хотя бы один блок.",!0),void(o.querySelector("[data-block-settings]").open=!0);e.saving=!0;const l=o.querySelector(".sp-widget-scroll");l.inert=!0,c(),j(e,"Сохраняем…",!1);try{const u=!e.widget,m=e.widget?await p.api("/widgets/"+e.widget.id,{method:"PATCH",body:{revision:e.widget.revision,config:e.config}}):await p.api("/widgets",{method:"POST",body:{config:e.config}});if(e.widget={id:m.id,revision:m.revision},m.accessKey&&K(m.accessKey),e.imageDraft){const b=new FormData;b.append("file",e.imageDraft);const w=await p.api("/widgets/"+m.id+"/background",{method:"POST",body:b});e.widget.revision=w.revision,e.config.background={...w.background,...e.photoAdjust};const y=await p.api("/widgets/"+m.id,{method:"PATCH",body:{revision:w.revision,config:e.config}});e.widget.revision=y.revision,e.imageDraft=null}if(P(),j(e,"Виджет сохранён.",!1),l.inert=!1,o.querySelector(".sp-widget-dialog-footer [data-close]").textContent="Закрыть",u)try{(function(b,w,y){const d=b.dialog.querySelector(".sp-widget-scroll");let g=d.querySelector(".sp-widget-saved-code");g||(g=document.createElement("section"),g.className="sp-widget-saved-code",d.append(g)),g.innerHTML="<h3>Код для Scriptable</h3><p>Имя скрипта: <strong>"+f(y)+'</strong></p><div class="row"><button class="btn primary" type="button" data-copy-code>Скопировать код</button><button class="btn" type="button" data-open-scriptable>Открыть Scriptable</button></div><details class="mt"><summary>Код и инструкция</summary><ol class="sp-widget-steps"><li><a href="'+V+'" target="_blank" rel="noopener">Установите Scriptable</a>, откройте приложение и создайте скрипт кнопкой «+».</li><li>Вставьте код, назовите скрипт «'+f(y)+'» и запустите его.</li><li>Добавьте виджет Scriptable на экран и выберите этот скрипт в настройках виджета.</li></ol><textarea readonly aria-label="Код Scriptable"></textarea></details>';const T=g.querySelector("textarea");T.value=w;const x=g.querySelector("[data-copy-code]");x.addEventListener("click",()=>ee(w,T)),g.querySelector("[data-open-scriptable]").addEventListener("click",()=>J()),b.dialog.querySelector(".sp-widget-dialog-footer [data-close]").textContent="Закрыть",g.scrollIntoView({block:"nearest"}),x.focus({preventScroll:!0})})(e,Q(m,m.accessKey||await $()),e.config.name),A()}catch(b){j(e,"Виджет сохранён. "+b.message,!0)}}catch(u){j(e,u.message||"Не удалось сохранить виджет.",!0)}finally{e.saving=!1,l.inert=!1,c()}})}function G(t){t.photoSelection++,t.photoPending=!1,t.imageURL=t.imageDraft=t.config.background=null,t.photoAdjust={...re},t.dialog.querySelector("#sp-widget-photo").value=""}function X(t,a,o){t.photoAdjust[a]=o,t.config.background&&(t.config.background[a]=o)}async function oe(t){return new Promise((a,o)=>{const e=new FileReader;e.onload=()=>a(e.result),e.onerror=()=>o(new Error("Не удалось прочитать фото.")),e.readAsDataURL(t)})}function C(t){const{config:a,dialog:o,photoAdjust:e}=t,i=o.querySelector("form").elements;for(const n of["name","type","family","theme","fontSize"])i.namedItem(n).value=a[n];for(const n of o.querySelectorAll("[data-focus]"))n.value=Math.round(100*e[n.dataset.focus]);o.querySelector("[data-overlay]").value=Math.round(100*e.overlay),o.querySelector("[data-overlay-mode]").value=e.overlayMode,o.querySelector("[data-photo-options]").hidden=!t.imageURL,o.querySelector("[data-font-output]").textContent=a.fontSize+" pt",ie(t),E(t)}function ie(t){const{config:a,dialog:o}=t,e=a.type==="combined",i=e?a.blocks:[a.type];o.querySelector("[data-field-options]").innerHTML=i.map(n=>{const c=Object.entries(k.types[n].fields).map(([r,[v]])=>'<label><input type="checkbox" data-field="'+r+'" data-field-block="'+n+'"'+(a.fields[n][r]?" checked":"")+"> "+f(v)+"</label>").join("");return'<fieldset class="sp-widget-fieldset">'+(e?"<legend>"+f(L[n])+"</legend>":"")+'<div class="sp-widget-fields">'+c+"</div></fieldset>"}).join(""),o.querySelector("[data-widget-fields]").hidden=!i.length,ne(t)}function ne({config:t,dialog:a}){const o=t.family.startsWith("accessory");a.querySelector("[data-home-appearance]").hidden=o,a.querySelector("[data-widget-photo]").hidden=o;const e=a.querySelector("[data-format-note]"),i=k.families[t.family].blocks,n=t.type==="combined"&&t.blocks.length>i;e.textContent=o?n?"Экран блокировки показывает первый блок. Цвета и фон задаёт iOS.":"На экране блокировки помещается меньше строк. Цвета и фон задаёт iOS.":n?"В этом размере помещаются первые "+i+" блока.":"",e.hidden=!e.textContent}function R(t){const{config:a,dialog:o}=t,e=o.querySelector("[data-block-settings]");if(e.hidden=a.type!=="combined",ie(t),e.hidden)return;const i=e.querySelector("[data-block-list]"),n=[...a.blocks,...B.filter(c=>!a.blocks.includes(c))];i.innerHTML=n.map(c=>{const r=a.blocks.indexOf(c),v=f(L[c]);return'<div class="sp-block-row"><label><input type="checkbox" data-block-toggle="'+c+'" '+(r>=0?"checked":"")+"> "+v+"</label>"+(r<0?"":'<button type="button" data-block-up data-block="'+c+'" aria-label="Поднять '+v+'" '+(r===0?"disabled":"")+'>↑</button><button type="button" data-block-down data-block="'+c+'" aria-label="Опустить '+v+'" '+(r===a.blocks.length-1?"disabled":"")+">↓</button>")+"</div>"}).join("")}function ge(){const t=Date.now(),a=e=>new Date(t+6e4*e).toISOString(),o=(e,i,n,c,r,v)=>({title:e,start:a(i),end:a(n),room:c,type:r,teacher:v});return{schedule:[o("Математический анализ",-22,65,"Ауд. 312","Лекция","А. С. Иванова"),o("Программирование",85,175,"Ауд. 214","Практика","И. В. Соколов"),o("Физика",1440,1530,"Ауд. 401","Лабораторная","М. В. Кузнецова")],rating:{place:7,average:4.6,absences:2,updatedAt:a(-25)},mail:3,mailUpdatedAt:a(-18),notifications:[{type:"schedule_change",title:"Изменено расписание",body:"Занятие перенесено в аудиторию 312.",createdAt:a(-12)}]}}function Y(t){return/^(?:schedule_|next_class|current_class)/.test(t)?"schedule":t==="group_rating"?"rating":t}function U(t){const{config:a}=t,o=a.type==="combined"?a.blocks:[a.type],e=new Set(o.map(n=>Y(n)==="schedule"?"schedule_today":n)),i=[...e].sort().join(",");t.previewKey!==i&&(t.previewKey=i,clearTimeout(t.previewTimer),t.previewRequest?.abort(),t.data=t.previewCache.get(i)||null,E(t),!t.data&&i&&(t.previewTimer=setTimeout(()=>(async function(n,c,r){const v=new AbortController;n.previewRequest=v;const O=r.length===1?r[0]:"combined",s=Object.fromEntries(Object.entries(S.fields).map(([l,u])=>[l,Object.fromEntries(Object.keys(u).map(m=>[m,!0]))]));try{const l=await p.api("/widgets/preview",{method:"POST",signal:v.signal,body:{config:{...n.config,type:O,blocks:r,fields:s}}});!v.signal.aborted&&n.dialog.open&&n.previewKey===c&&l?.data&&(n.previewCache.set(c,l.data),n.data=l.data,E(n))}catch{}finally{n.previewRequest===v&&(n.previewRequest=null)}})(t,i,[...e]),180)))}function se(t){const a=t.preview.querySelector(".sp-preview-frame");if(!a||!t.previewSize)return;const{width:o,height:e}=t.previewSize,i=Math.min(1,Math.max(1,t.preview.clientWidth-16)/o);a.style.width=o*i+"px",a.style.height=e*i+"px",a.style.setProperty("--preview-scale",i)}function E(t){t.previewFrame||(t.previewFrame=requestAnimationFrame(()=>{if(t.previewFrame=0,!t.dialog.open)return;const{config:a,data:o,exampleData:e,photoAdjust:i}=t,n=d=>o?.[d]!=null&&!o.unavailable?.includes(d),c={...e,...o};for(const d of["schedule","rating","mail","notifications"])n(d)||(c[d]=e[d]);n("mail")||(c.mailUpdatedAt=e.mailUpdatedAt);const r=ve(k,a,c,a.family,{now:Date.now(),dark:matchMedia("(prefers-color-scheme: dark)").matches,day:d=>ke.format(d),format:(d,g)=>(g==="time"?qe:Se).format(d)}),v=r.blocks.filter(d=>n(Y(d.type))).length;t.previewMode.textContent=r.blocks.length?v===0?"Пример":v===r.blocks.length?"Ваши данные":"Ваши данные и пример":"";const O=[...new Set(r.blocks.filter(d=>!n(Y(d.type))).map(d=>L[d.type]))];if(t.exampleLabel.hidden=!v||!O.length,t.exampleLabel.textContent=t.exampleLabel.hidden?"":"Пример — "+O.join(", "),t.previewSize=r.size,!r.accessory)for(const d of t.dialog.querySelectorAll("[data-color-picker]")){const g=r.palette[d.dataset.colorPicker];d.value!==g&&(d.value=g)}const{width:s,height:l}=r.size,u=["--preview-width:"+s+"px","--preview-height:"+l+"px","--preview-bg:"+r.palette.background,"--preview-primary:"+r.palette.primary,"--preview-text:"+r.palette.text,"--preview-font:"+r.font+"px","--row-gap:"+r.rowGap+"px","--block-gap:"+r.blockGap+"px","--pad-y:"+r.pad[0]+"px","--pad-x:"+r.pad[1]+"px","--focus-x:"+Math.round(100*i.focusX)+"%","--focus-y:"+Math.round(100*i.focusY)+"%","--overlay:"+i.overlay,"--overlay-color:"+(i.overlayMode==="light"?"255,255,255":"0,0,0")].join(";"),m=r.blocks.map(d=>'<div class="sp-preview-block" data-preview-block="'+f(d.type)+'">'+d.rows.map(g=>'<div class="sp-preview-line sp-preview-'+g.role+'">'+f(g.parts.map(T=>T.text).join(" "))+"</div>").join("")+"</div>").join(""),b=t.imageURL&&!r.accessory,w='<div class="sp-preview-shell"><div class="sp-preview-frame"><div class="sp-preview '+f(r.family)+(r.accessory?" is-accessory":"")+'" style="'+u+'">'+(b?'<img class="sp-preview-photo" alt=""><div class="sp-preview-overlay"></div>':"")+'<div class="sp-preview-content">'+m+"</div></div></div></div>";if(w!==t.previewMarkup){const d=t.preview.querySelector(".sp-preview-photo");t.preview.innerHTML=w;const g=t.preview.querySelector(".sp-preview-photo");g&&d&&g.replaceWith(d),t.previewMarkup=w}const y=t.preview.querySelector(".sp-preview-photo");y&&y.getAttribute("src")!==t.imageURL&&(y.src=t.imageURL),se(t)}))}function j(t,a,o){const e=t.dialog?.querySelector(".sp-widget-save-status");e&&(e.textContent=a,e.classList.toggle("error",!!o))}}
+import { icon } from "./icons.js?v=114";
+import { esc } from "./ui.js?v=113";
+
+const storeURL = "https://apps.apple.com/app/scriptable/id1405459188";
+const storeLink = `<a href="${storeURL}" target="_blank" rel="noopener noreferrer">Установить Scriptable ${icon("external")}</a>`;
+const typeIcons = {
+    schedule_today: "schedule", schedule_tomorrow: "schedule", next_class: "clock",
+    current_class: "pulse", group_rating: "rating", mail: "mail", notifications: "notifications", combined: "grid"
+};
+
+function openScriptable() {
+    const link = document.createElement("a");
+    link.href = "scriptable:///add";
+    link.click();
+}
+
+function installationSteps(name) {
+    return `<ol class="widget-steps">
+        ${name ? "" : "<li>Создайте виджет или нажмите «Код» рядом с его названием. Скопируйте код.</li>"}
+        <li>Откройте Scriptable и нажмите «+».<br>${storeLink}</li>
+        <li>Вставьте код, назовите скрипт ${name ? `«${esc(name)}»` : "как виджет"} и запустите его.</li>
+        <li>Добавьте виджет Scriptable на экран и выберите свой скрипт в его настройках.</li>
+    </ol>`;
+}
+
+function showCode(panel, item, code, created) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "widget-install";
+    dialog.setAttribute("aria-labelledby", "widget-install-title");
+    dialog.innerHTML = `
+        <header class="widget-head">
+            <span class="icon-box">${icon(created ? "check" : "grid")}</span>
+            <h2 id="widget-install-title">${created ? "Виджет создан" : "Код для Scriptable"}</h2>
+            <button class="icon-btn" type="button" data-close aria-label="Закрыть">${icon("close")}</button>
+        </header>
+        <div class="widget-install-body">
+            <p>Скопируйте код для виджета «${esc(item.name)}».</p>
+            <div class="widget-install-actions">
+                <button class="btn primary" type="button" data-copy-code autofocus>${icon("file")}Скопировать код</button>
+                <button class="btn" type="button" data-open-scriptable>${icon("external")}Открыть Scriptable</button>
+            </div>
+            <p class="widget-caption" role="status">Код содержит ключ доступа. Не передавайте его другим людям.</p>
+            ${installationSteps(item.name)}
+            <details><summary>Показать JavaScript</summary>
+                <textarea readonly spellcheck="false" aria-label="Код Scriptable"></textarea>
+            </details>
+        </div>`;
+    const area = dialog.querySelector("textarea");
+    area.value = code;
+    dialog.querySelector("[data-close]").onclick = () => dialog.close();
+    dialog.querySelector("[data-open-scriptable]").onclick = openScriptable;
+    const copy = dialog.querySelector("[data-copy-code]");
+    copy.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(code);
+        } catch {
+            dialog.querySelector("details").open = true;
+            area.focus();
+            area.select();
+            let copied = false;
+            try { copied = document.execCommand("copy"); } catch {}
+            if (!copied) {
+                dialog.querySelector("[role=status]").textContent = "Скопируйте выделенный код вручную. Не передавайте его другим людям.";
+                return;
+            }
+        }
+        copy.innerHTML = `${icon("check")}Код скопирован`;
+    };
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    panel.append(dialog);
+    dialog.showModal();
+}
+
+export function mountWidgets(context, signal) {
+    const { api, toast } = context;
+    const integrations = document.querySelector("#integrations");
+    if (!integrations || document.querySelector("#scriptable-widgets")) return;
+
+    const panel = document.createElement("section");
+    panel.id = "scriptable-widgets";
+    panel.className = "card card-pad widget-panel";
+    panel.innerHTML = `
+        <link rel="stylesheet" href="/assets/css/widgets.css?v=2">
+        <div class="widget-panel-head">
+            <h2 id="widgets" tabindex="-1">Виджеты</h2>
+            <button type="button" class="btn primary" data-widget-action="create" disabled>${icon("plus")}Создать виджет</button>
+        </div>
+        <p class="widget-caption" data-intro>Расписание, рейтинг и почта на экране iPhone или iPad через Scriptable.</p>
+        <div data-load-error hidden role="alert"><p></p><button class="btn" type="button" data-widget-action="reload">Повторить</button></div>
+        <div data-widget-list></div>
+        <details class="widget-access" hidden>
+            <summary>${icon("shield")}Доступ Scriptable<span class="badge" data-key-state></span></summary>
+            <p class="widget-caption">Все виджеты используют общий ключ. После его замены потребуется заново скопировать код в Scriptable.</p>
+            <div class="row">
+                <button type="button" class="btn" data-widget-action="rotate-key"></button>
+                <button type="button" class="btn danger" data-widget-action="revoke-key">Отозвать ключ</button>
+            </div>
+        </details>
+        <details class="widget-help"><summary>${icon("info")}Как установить виджет</summary>
+            ${installationSteps()}
+        </details>`;
+    integrations.after(panel);
+    const list = panel.querySelector("[data-widget-list]");
+    const accessPanel = panel.querySelector(".widget-access");
+    const error = panel.querySelector("[data-load-error]");
+    const create = panel.querySelector('[data-widget-action="create"]');
+    const userId = context.state.user.id;
+    const keyName = "studpulse-scriptable-key:" + userId;
+    let design, items = [], access = {}, busy = false;
+    let previousKey, migration;
+    try { previousKey = JSON.parse(localStorage.getItem(keyName)); } catch {}
+
+    function clearPreviousKey() {
+        previousKey = null;
+        try { localStorage.removeItem(keyName); } catch {}
+    }
+
+    function updateAccess() {
+        accessPanel.hidden = !items.length;
+        accessPanel.querySelector("[data-key-state]").textContent = access.enabled ? "Активен" : "Выключен";
+        accessPanel.querySelector('[data-widget-action="rotate-key"]').textContent = access.enabled ? "Заменить ключ" : "Создать ключ";
+        accessPanel.querySelector('[data-widget-action="revoke-key"]').hidden = !access.enabled;
+    }
+
+    function rememberKey(key) {
+        access = { enabled: Boolean(key), version: key?.version };
+        clearPreviousKey();
+        updateAccess();
+    }
+
+    function render() {
+        panel.querySelector("[data-intro]").hidden = items.length > 0;
+        list.innerHTML = items.map(({ id, name, config }) => `
+            <article class="widget-row" data-widget-id="${esc(id)}">
+                <button type="button" class="widget-edit" data-widget-action="edit" title="Редактировать виджет">
+                    <span class="icon-box">${icon(typeIcons[config.type])}</span>
+                    <span><strong>${esc(name)}</strong>
+                    <small>${name === design.types[config.type].label ? "" : esc(design.types[config.type].label) + " · "}${esc(design.families[config.family].label)}</small></span>
+                </button>
+                <button type="button" class="btn" data-widget-action="copy" aria-label="Код Scriptable для «${esc(name)}»">Код</button>
+                <button type="button" class="icon-btn" data-widget-action="more" aria-label="Действия с виджетом «${esc(name)}»" aria-expanded="false">${icon("more")}</button>
+                <div class="widget-actions" hidden>
+                    ${[["edit", "Редактировать"], ["duplicate", "Дублировать"], ["rename", "Переименовать"],
+                        ["open", "Открыть Scriptable"], ["delete", "Удалить"]].map(([action, label]) =>
+                        `<button class="btn ${action === "delete" ? "danger" : ""}" type="button" data-widget-action="${action}">${label}</button>`
+                    ).join("")}
+                </div>
+            </article>`).join("");
+        for (const [index, row] of Array.from(list.children).entries()) {
+            const { colors, family } = items[index].config;
+            if (family.startsWith("accessory")) continue;
+            const tile = row.querySelector(".icon-box");
+            if (colors.background) tile.style.backgroundColor = colors.background;
+            if (colors.primary) tile.style.color = colors.primary;
+        }
+        updateAccess();
+    }
+
+    async function load() {
+        error.hidden = true;
+        try {
+            const result = await api("/widgets", { signal });
+            if (signal.aborted) return;
+            design = result.design;
+            items = result.items;
+            access = result.access || {};
+            create.disabled = false;
+            render();
+            if (previousKey && !migration) {
+                if (!access.enabled || access.version !== previousKey.version || !previousKey.token) {
+                    clearPreviousKey();
+                } else {
+                    migration = api("/widgets/access", {
+                        method: "POST", signal, body: { reveal: true, previousToken: previousKey.token }
+                    }).then(clearPreviousKey).catch(() => {}).finally(() => { migration = null; });
+                }
+            }
+        } catch (e) {
+            if (signal.aborted) return;
+            error.querySelector("p").textContent = e.message || "Не удалось загрузить виджеты.";
+            error.hidden = false;
+        }
+    }
+
+    function saved({ id, name, config, revision, accessKey }) {
+        if (accessKey) rememberKey(accessKey);
+        items = [{ id, name, config, revision }, ...items.filter(item => item.id !== id)];
+        render();
+    }
+
+    async function issueKey() {
+        const next = await api("/widgets/access", { method: "POST", body: { rotate: access.enabled } });
+        if (!next.token) throw new Error("Ключ изменился. Обновите список виджетов.");
+        rememberKey(next);
+        return next;
+    }
+
+    async function install(item, created = false) {
+        const { generateScript } = await import("./widgets-scriptable.js?v=6");
+        if (signal.aborted) return;
+        let key = item.accessKey;
+        if (!key) {
+            await migration;
+            access = await api("/widgets/access", { signal });
+            updateAccess();
+            if (access.enabled) {
+                key = await api("/widgets/access", {
+                    method: "POST", signal, body: { reveal: true, previousToken: previousKey?.token }
+                });
+                clearPreviousKey();
+            }
+            if (!key?.token) {
+                const question = access.enabled
+                    ? "Исходный ключ недоступен. Заменить его? Для установленных скриптов потребуется заново скопировать код."
+                    : "Доступ выключен. Создать общий ключ для виджетов?";
+                if (!window.confirm(question)) return;
+                key = await issueKey();
+            }
+        }
+        if (signal.aborted) return;
+        const code = generateScript({
+            id: item.id, userId, token: key.token, tokenVersion: key.version,
+            design, baseUrl: location.origin
+        });
+        showCode(panel, item, code, created);
+    }
+
+    async function edit(item, rename = false) {
+        const { openBuilder } = await import("./widget-builder.js?v=2");
+        if (signal.aborted) return;
+        openBuilder({ item, rename, panel, api, signal, design, typeIcons, saved, install, load, toast });
+    }
+
+    async function perform(action, button) {
+        const row = button.closest("[data-widget-id]");
+        const item = items.find(entry => entry.id === row?.dataset.widgetId);
+        if (action === "more") {
+            const actions = row.querySelector(".widget-actions");
+            actions.hidden = !actions.hidden;
+            button.setAttribute("aria-expanded", String(!actions.hidden));
+        } else if (action === "reload") {
+            await load();
+        } else if (action === "create") {
+            await edit(null);
+        } else if (action === "edit" || action === "rename") {
+            await edit(item, action === "rename");
+        } else if (action === "duplicate") {
+            const name = Array.from(item.name).slice(0, 72).join("") + " — копия";
+            const copy = await api("/widgets/" + item.id + "/duplicate", { method: "POST", body: { name } });
+            saved(copy);
+            await edit(copy, true);
+        } else if (action === "copy") {
+            await install(item);
+        } else if (action === "open") {
+            openScriptable();
+        } else if (action === "delete" && confirm(`Удалить виджет «${item.name}»?`)) {
+            const result = await api("/widgets/" + item.id, { method: "DELETE" });
+            if (result.accessKeyRevoked) rememberKey(null);
+            items = items.filter(entry => entry.id !== item.id);
+            render();
+        } else if (action === "revoke-key" && access.enabled && confirm("Отозвать общий ключ? Скрипты перестанут получать данные.")) {
+            await api("/widgets/access", { method: "DELETE" });
+            rememberKey(null);
+        } else if (action === "rotate-key" && (!access.enabled || confirm("Заменить ключ? Все установленные скрипты перестанут получать данные."))) {
+            await issueKey();
+            toast("Ключ создан. Скопируйте код в Scriptable.");
+        }
+    }
+
+    panel.addEventListener("click", async event => {
+        const button = event.target.closest("[data-widget-action]");
+        if (!button || busy) return;
+        busy = true;
+        button.disabled = true;
+        try {
+            await perform(button.dataset.widgetAction, button);
+        } catch (e) {
+            if (!signal.aborted) toast(e.message || "Не удалось выполнить действие.", true);
+        } finally {
+            busy = false;
+            button.disabled = false;
+        }
+    });
+    signal.addEventListener("abort", () => {
+        for (const dialog of panel.querySelectorAll("dialog[open]")) dialog.close();
+    }, { once: true });
+    load();
+    if (["#widgets", "#scriptable-widgets"].includes(location.hash)) panel.scrollIntoView({ block: "center" });
+}
+
