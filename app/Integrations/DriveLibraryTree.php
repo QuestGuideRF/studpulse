@@ -1,29 +1,22 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Database\DB;
 use StudPulse\Draw\CloudJobs;
 use StudPulse\Http\ApiError;
-
 /**
  * Определяет доступное дерево материалов Google Drive и исключает служебное хранилище Draw.
  */
 final class DriveLibraryTree
 {
     private static array $drawIds = [];
-
     public static function reservedName(string $name): bool
     {
         return mb_strtolower(preg_replace('/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $name) ?? $name) === 'draw';
     }
-
     private static function ids(array $root): array
     {
         $account = CloudJobs::owner($root['user_id'], $root['account_key']);
-
         return self::$drawIds[$account] ??= array_fill_keys(
             array_column(
                 DB::all(
@@ -35,12 +28,10 @@ final class DriveLibraryTree
             true
         );
     }
-
     public static function isDraw(array $root, array $file): bool
     {
         return isset($file['appProperties']['drawKey']) || isset($file['appProperties']['spDrawOwner']) || ($file['mimeType'] ?? null) === DriveSync::FOLDER && self::reservedName($file['name'] ?? '') || isset($file['id']) && isset(self::ids($root)[$file['id']]);
     }
-
     /**
      * Проверяет все ветви родителей удалённого объекта. Недоступный родитель, цикл или принадлежность
      * ветви Draw препятствуют использованию объекта в библиотеке.
@@ -62,20 +53,16 @@ final class DriveLibraryTree
             if (array_key_exists($id, $checked)) {
                 return $checked[$id];
             }
-
             $checked[$id] = false;
             foreach ($node['parents'] ?? [] as $parent) {
                 if (!$visit($metadata($parent) ?? [])) {
                     return false;
                 }
             }
-
             return $checked[$id] = true;
         };
-
         return $visit($file);
     }
-
     /**
      * Возвращает SQL-предикат для фильтрации до подсчёта и пагинации. Рекурсивное множество охватывает
      * известные служебные папки, их потомков и подтверждённые идентификаторы Draw.
@@ -83,8 +70,10 @@ final class DriveLibraryTree
     public static function regularMaterial(string $material): string
     {
         $folderName = static fn(string $column): string => "LOWER(REGEXP_REPLACE($column,'^[[:space:]]+|[[:space:]]+$',''))='draw'";
-
-        return "NOT EXISTS(
+        // У локального материала без связей с Drive нет предков в служебной ветви Draw.
+        return "(($material.drive_root_id IS NULL AND NOT EXISTS(
+            SELECT 1 FROM drive_sync_entries local_entry WHERE local_entry.material_id=$material.id
+        )) OR (NOT EXISTS(
             WITH RECURSIVE reserved(root_id,remote_id) AS (
                 SELECT r.id,r.folder_id FROM drive_sync_roots r WHERE "
             . $folderName('r.folder_name')
@@ -102,9 +91,8 @@ final class DriveLibraryTree
             WHERE (p.root_id=$material.drive_root_id AND p.remote_id=$material.drive_parent_id)
                OR EXISTS (SELECT 1 FROM drive_sync_entries e WHERE e.material_id=$material.id AND e.root_id=p.root_id
                     AND (e.remote_id=p.remote_id OR e.parent_id=p.remote_id))
-        ) AND NOT EXISTS(SELECT 1 FROM drive_sync_entries x WHERE x.material_id=$material.id AND x.error_code='DRIVE_DRAW_RESERVED')";
+        ) AND NOT EXISTS(SELECT 1 FROM drive_sync_entries x WHERE x.material_id=$material.id AND x.error_code='DRIVE_DRAW_RESERVED')))";
     }
-
     /**
      * Архивирует локальные связи обычной библиотеки со служебной ветвью. Сами объекты Google Drive
      * остаются в хранилище Draw.
@@ -133,25 +121,25 @@ final class DriveLibraryTree
             ]
         );
     }
-
     public static function path(array $root, string $folder): ?array
     {
         $path = [];
-        $seen = [];
+        // UNION DISTINCT ограничивает обход даже при цикле. Ветвь не выходит за пределы одного root_id.
+        $parents = $folder === $root['folder_id'] ? [] : array_column(DB::all(
+            'WITH RECURSIVE chain(id,parent_id,name,restricted) AS (
+                SELECT remote_id,parent_id,name,restricted FROM drive_sync_folders WHERE root_id=? AND remote_id=?
+                UNION DISTINCT
+                SELECT f.remote_id,f.parent_id,f.name,f.restricted FROM drive_sync_folders f
+                JOIN chain c ON f.root_id=? AND f.remote_id=c.parent_id WHERE c.parent_id<>?
+            ) SELECT * FROM chain',
+            [$root['id'], $folder, $root['id'], $root['folder_id']]
+        ), null, 'id');
         while ($folder !== $root['folder_id']) {
-            if (isset($seen[$folder])) {
-                return null;
-            }
-
-            $seen[$folder] = true;
-            $row = DB::one(
-                'SELECT remote_id AS id,parent_id,name,restricted FROM drive_sync_folders WHERE root_id=? AND remote_id=?',
-                [$root['id'], $folder]
-            );
+            $row = $parents[$folder] ?? null;
+            unset($parents[$folder]);
             if (!$row || $row['restricted'] || self::isDraw($root, $row + ['mimeType' => DriveSync::FOLDER])) {
                 return null;
             }
-
             $path[] = ['id' => $row['id'], 'name' => $row['name']];
             $folder = $row['parent_id'];
         }
@@ -163,12 +151,9 @@ final class DriveLibraryTree
         ) {
             return null;
         }
-
         $path[] = ['id' => $folder, 'name' => $root['folder_name']];
-
         return array_reverse($path);
     }
-
     public static function listing(array $root, string $folder): array
     {
         $path = self::path($root, $folder) ?? throw new ApiError(404, 'DRIVE_FOLDER_MISSING', 'Папка не найдена в библиотеке группы.');
@@ -177,7 +162,6 @@ final class DriveLibraryTree
             WHERE root_id=? AND parent_id=? AND restricted=0 ORDER BY name,remote_id',
             [$root['id'], $folder]
         );
-
         return [
             'path' => $path,
             'items' => array_values(
@@ -188,26 +172,25 @@ final class DriveLibraryTree
             ),
         ];
     }
-
     public static function remember(array $root, array $folder, ?string $scan): void
     {
         $id = DriveSync::id($folder['id']);
         $parent = DriveSync::id($folder['parents'][0] ?? null);
-        $restricted = self::isDraw($root, $folder) || DB::one(
-            "SELECT 1 FROM google_drive_folders WHERE user_id=? AND account_key=?
-            AND drive_id=? AND folder_key LIKE 'teacher:%' LIMIT 1",
-            [$root['user_id'], $root['account_key'], $id]
-        );
         DB::run(
-            'INSERT INTO drive_sync_folders(root_id,remote_id,parent_id,name,restricted,scan_id) VALUES(?,?,?,?,?,?)
+            "INSERT INTO drive_sync_folders(root_id,remote_id,parent_id,name,restricted,scan_id)
+            VALUES(?,?,?,?,? OR EXISTS(SELECT 1 FROM google_drive_folders WHERE user_id=? AND account_key=?
+                AND drive_id=? AND folder_key LIKE 'teacher:%'),?)
             AS incoming ON DUPLICATE KEY UPDATE parent_id=incoming.parent_id,name=incoming.name,restricted=incoming.restricted,
-            scan_id=COALESCE(incoming.scan_id,drive_sync_folders.scan_id)',
+            scan_id=COALESCE(incoming.scan_id,drive_sync_folders.scan_id)",
             [
                 $root['id'],
                 $id,
                 $parent,
                 $folder['name'],
-                (int) $restricted,
+                (int) self::isDraw($root, $folder),
+                $root['user_id'],
+                $root['account_key'],
+                $id,
                 $scan,
             ]
         );
