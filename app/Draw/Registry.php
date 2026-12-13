@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Crypto;
-
 /**
  * Хранит соответствие объектов Draw и файлов Google Drive, а также данные о незавершённых загрузках.
  */
@@ -16,7 +12,6 @@ final class Registry
     public function __construct(private readonly string $user)
     {
     }
-
     /**
      * Блокировка MySQL действует в рамках Google-подключения и операции. Она освобождается и при
      * исключении, чтобы следующий проход мог продолжить работу.
@@ -27,14 +22,12 @@ final class Registry
         if (!(int) (DB::one('SELECT GET_LOCK(?,?) AS ok', [$lockName, $wait])['ok'] ?? 0)) {
             throw new ApiError(503, 'DRAW_DRIVE_BUSY', 'Резервное копирование уже выполняется.');
         }
-
         try {
             return $action();
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lockName]);
         }
     }
-
     public function driveId(string $account, string $key): ?array
     {
         return DB::one(
@@ -42,7 +35,6 @@ final class Registry
             [$this->user, $account, hash('sha256', $key)]
         );
     }
-
     public function saveDriveId(string $account, string $key, string $file, bool $confirmed): void
     {
         DB::run(
@@ -57,7 +49,6 @@ final class Registry
             ]
         );
     }
-
     public function backups(string $account): array
     {
         return array_column(
@@ -72,7 +63,6 @@ final class Registry
             'book_id'
         );
     }
-
     private function sessionKey(array $job): array
     {
         return [
@@ -83,7 +73,6 @@ final class Registry
             $job['expected_version'],
         ];
     }
-
     public function uploadSession(array $job): ?string
     {
         $record = DB::one(
@@ -94,22 +83,18 @@ final class Registry
         if (!$record || !$record['session_cipher']) {
             return null;
         }
-
         try {
             $scope = $job['upload_scope'] ?? 'archive';
             $value = Crypto::decrypt($record['session_cipher']);
             if ($scope === 'archive' && str_starts_with($value, 'https://')) {
                 return $value;
             }
-
             $prefix = $scope . "\n";
-
             return str_starts_with($value, $prefix) ? substr($value, strlen($prefix)) : null;
         } catch (\Throwable) {
             return null;
         }
     }
-
     public function saveUploadSession(array $job, string $url): void
     {
         DB::run(
