@@ -19,6 +19,7 @@ CREATE TABLE `api_tokens` (
   `name` varchar(80) NOT NULL,
   `token_prefix` varchar(16) NOT NULL,
   `token_hash` char(64) NOT NULL,
+  `widget_key_ciphertext` text,
   `scopes` json NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `expires_at` datetime(6) DEFAULT NULL,
