@@ -1,14 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Integrations\{DriveLibrary, DriveLibraryTree};
 use StudPulse\Security\Auth;
-
 /**
  * Проверяет доступ к материалам, учебным занятиям и заданиям с учётом группы, периода и владельца.
  */
@@ -16,46 +12,65 @@ final class Access
 {
     public static function subject(Auth $a, ?string $id): ?array
     {
-        if (!$id) {
-            return null;
+        return $id ? self::subjects($a, [$id])[0] : null;
+    }
+    public static function subjects(Auth $a, array $ids): array
+    {
+        if (!$ids) {
+            return [];
         }
-
         $m = $a->group();
-        $s = DB::one(
-            'SELECT * FROM subjects WHERE id=? AND group_id=? AND term_id=?',
-            [$id, $m['group_id'], $m['term_id']]
+        $ids = array_unique(array_map(strtolower(...), $ids));
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+        $rows = DB::all(
+            "SELECT * FROM subjects WHERE group_id=? AND term_id=? AND id IN ($marks)",
+            [$m['group_id'], $m['term_id'], ...$ids]
         );
-        if (!$s) {
+        if (count($rows) !== count($ids)) {
             throw new ApiError(404, 'NOT_FOUND', 'Предмет не найден');
         }
-
-        return $s;
+        return $rows;
     }
-
     public static function meeting(Auth $a, ?string $id, ?array $scope = null): ?array
     {
         if (!$id) {
             return null;
         }
-
+        return self::meetings($a, [$id], $scope)[0];
+    }
+    public static function meetings(Auth $a, array $ids, ?array $scope = null): array
+    {
+        if (!$ids) {
+            return [];
+        }
         $m = $scope ?? $a->group();
-        $r = DB::one(
-            'SELECT * FROM class_meetings WHERE id=? AND group_id=? AND term_id=? AND (subgroup_id IS NULL OR subgroup_id IN (SELECT subgroup_id FROM subgroup_memberships WHERE user_id=?))',
-            [$id, $m['group_id'], $m['term_id'], $a->user['id']]
-        );
-        if (!$r) {
+        $ids = array_map(strtolower(...), $ids);
+        $idsForQuery = array_values(array_unique($ids));
+        $in = implode(',', array_fill(0, count($idsForQuery), '?'));
+        $rows = array_column(DB::all(
+            "SELECT * FROM class_meetings WHERE id IN ($in) AND group_id=? AND term_id=?
+               AND (subgroup_id IS NULL OR subgroup_id IN (SELECT subgroup_id FROM subgroup_memberships WHERE user_id=?))",
+            [...$idsForQuery, $m['group_id'], $m['term_id'], $a->user['id']]
+        ), null, 'id');
+        $rows = array_change_key_case($rows);
+        if (count($rows) !== count($idsForQuery)) {
             throw new ApiError(404, 'NOT_FOUND', 'Занятие не найдено');
         }
-
-        return $r;
+        return array_map(static fn(string $id): array => $rows[$id], $ids);
     }
-
-    public static function homework(Auth $a, string $id, bool $edit = false): array
+    public static function homework(Auth $a, string $id, bool $edit = false, bool $details = false): array
     {
         [$scope, $params] = self::homeworkScope($a);
+        $fields = '';
+        $joins = '';
+        if ($details) {
+            $fields = ',COALESCE(h.ruz_subject_title,s.title) AS subject_title,(hc.user_id IS NOT NULL) AS completed';
+            $joins = 'LEFT JOIN subjects s ON s.id=h.subject_id
+                LEFT JOIN homework_completions hc ON hc.homework_id=h.id AND hc.user_id=?';
+        }
         $r = DB::one(
-            "SELECT h.* FROM homework h WHERE h.id=? AND $scope AND h.deleted_at IS NULL",
-            [$id, ...$params]
+            "SELECT h.*$fields FROM homework h $joins WHERE h.id=? AND $scope AND h.deleted_at IS NULL",
+            $details ? [$a->user['id'], $id, ...$params] : [$id, ...$params]
         );
         if (!$r) {
             throw new ApiError(404, 'NOT_FOUND', 'Задание не найдено');
@@ -63,10 +78,8 @@ final class Access
         if ($edit && $r['author_user_id'] !== $a->user['id'] && !$a->canManageGroupContent()) {
             throw new ApiError(403, 'FORBIDDEN', 'Редактировать может автор или староста');
         }
-
         return $r;
     }
-
     public static function homeworkScope(Auth $a): array
     {
         return [
@@ -74,16 +87,25 @@ final class Access
             [$a->user['id'], $a->membership['group_id'] ?? '', $a->membership['term_id'] ?? ''],
         ];
     }
-
     /**
      * Проверяет право чтения или редактирования по владельцу, аудитории группы и текущему подключению.
      * Исключение служебных ветвей применяется до проверки ролей.
      */
-    public static function material(Auth $a, string $id, bool $edit = false): array
-    {
+    public static function material(
+        Auth $a,
+        string $id,
+        bool $edit = false,
+        bool $details = false,
+        bool $lock = false
+    ): array {
+        $fields = $details ? ',u.display_name AS author_name,CASE WHEN m.subject_id IS NULL THEN m.course_title ELSE s.title END AS subject_title,g.canonical_code AS group_code' : '';
+        $joins = $details ? 'LEFT JOIN users u ON u.id=m.owner_user_id LEFT JOIN subjects s ON s.id=m.subject_id LEFT JOIN academic_groups g ON g.id=m.group_id' : '';
+        $audience = self::groupMaterialAudience('m', '?');
+        $regular = self::regularMaterial('m');
         $r = DB::one(
-            "SELECT m.* FROM materials m WHERE id=? AND deleted_at IS NULL AND " . self::regularMaterial('m'),
-            [$id]
+            "SELECT m.* $fields FROM materials m $joins WHERE m.id=? AND m.deleted_at IS NULL
+                AND $regular AND (BINARY m.visibility<>'group' OR $audience)" . ($lock ? ' FOR UPDATE OF m' : ''),
+            [$id, $a->user['id']]
         );
         if (!$r) {
             throw new ApiError(404, 'NOT_FOUND', 'Материал не найден');
@@ -91,13 +113,7 @@ final class Access
         if ($r['visibility'] === 'group') {
             $group = LibraryGroup::selected($a->user['id']);
             $outsideGroup = $group !== null && $r['group_id'] !== $group;
-            if (
-                $outsideGroup && (!$edit || $r['owner_user_id'] !== $a->user['id'])
-                || !DB::one(
-                    'SELECT id FROM materials m WHERE m.id=? AND ' . self::materialAudience('m', '?'),
-                    [$id, $a->user['id']]
-                )
-            ) {
+            if ($outsideGroup && (!$edit || $r['owner_user_id'] !== $a->user['id'])) {
                 throw new ApiError(404, 'NOT_FOUND', 'Материал не найден');
             }
             if ($edit && !$r['drive_root_id'] || $r['group_id'] !== ($a->membership['group_id'] ?? null)) {
@@ -109,25 +125,24 @@ final class Access
         if ($edit && $r['owner_user_id'] !== $a->user['id']) {
             throw new ApiError(403, 'FORBIDDEN', 'Действие доступно автору');
         }
-
         return $r;
     }
-
     public static function regularMaterial(string $material): string
     {
         return DriveLibraryTree::regularMaterial($material);
     }
-
     /**
      * Строит общий SQL-предикат аудитории. Он применяется к материалам и копиям, чтобы смена группы или
      * подгруппы учитывалась одинаково.
      */
     public static function materialAudience(string $material, string $viewer): string
     {
+        return self::regularMaterial($material) . ' AND ' . self::groupMaterialAudience($material, $viewer);
+    }
+    private static function groupMaterialAudience(string $material, string $viewer): string
+    {
         $group = LibraryGroup::preference('vp', 'vu.id');
-
-        return self::regularMaterial($material)
-            . " AND EXISTS(SELECT 1 FROM users vu LEFT JOIN user_preferences vp ON vp.user_id=vu.id WHERE vu.id=$viewer
+        return "EXISTS(SELECT 1 FROM users vu LEFT JOIN user_preferences vp ON vp.user_id=vu.id WHERE vu.id=$viewer
             AND (($material.drive_root_id IS NULL AND NOT EXISTS(SELECT 1 FROM drive_sync_entries se WHERE se.material_id=$material.id AND se.last_direction='pull'))
                 OR EXISTS(SELECT 1 FROM group_memberships verified
                     JOIN terms vt ON vt.id=verified.term_id AND vt.archived_at IS NULL AND UTC_DATE() BETWEEN vt.begins_at AND vt.ends_at
@@ -143,25 +158,24 @@ final class Access
             OR (cm.subgroup_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM subgroup_memberships sm
                 WHERE sm.subgroup_id=cm.subgroup_id AND sm.user_id=vu.id)))))";
     }
-
-    public static function materialReadScope(Auth $a, string $alias = 'm'): array
+    public static function materialReadScope(Auth $a, ?bool $groupAvailable = null): array
     {
         $uid = $a->user['id'];
-        $private = "($alias.visibility='private' AND $alias.owner_user_id=? AND " . self::regularMaterial($alias) . ")";
-        if (!$a->membership && !DriveLibrary::connection($a)) {
-            return [$private, [$uid]];
+        $regular = self::regularMaterial('m');
+        $private = "(m.visibility='private' AND m.owner_user_id=?)";
+        $groupAvailable ??= $a->membership !== null || DriveLibrary::connection($a) !== null;
+        if (!$groupAvailable) {
+            return ["($regular AND $private)", [$uid], null];
         }
-
         $group = LibraryGroup::selected($uid);
-        $audience = self::materialAudience($alias, '?');
-        $filter = $group === null ? '' : " AND $alias.group_id=?";
-
+        $audience = self::groupMaterialAudience('m', '?');
+        $filter = $group === null ? '' : ' AND m.group_id=?';
         return [
-            "($private OR ($alias.visibility='group'$filter AND $audience))",
+            "($regular AND ($private OR (m.visibility='group'$filter AND $audience)))",
             $group === null ? [$uid, $uid] : [$uid, $group, $uid],
+            $group,
         ];
     }
-
     public static function audit(
         Auth $a,
         string $action,
