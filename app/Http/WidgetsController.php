@@ -1,16 +1,12 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
-use StudPulse\Bars\ProviderFactory;
+use StudPulse\Bars\{BarsOfficialAdapter, ProviderFactory};
 use StudPulse\Config;
 use StudPulse\Database\DB;
-use StudPulse\Domain\{GroupRating, GroupRatingReport, Preferences, Widgets};
-use StudPulse\Integrations\{MpeiMailCache, MpeiMailConnections};
+use StudPulse\Domain\{GroupRating, GroupRatingReport, Notices, Preferences, Widgets};
+use StudPulse\Integrations\{MpeiMailConnections, ScheduleSubgroups};
 use StudPulse\Security\{Auth, Crypto};
-
 /**
  * Обслуживает настройки виджетов и их публичные ответы по выданным ключам доступа.
  */
@@ -18,7 +14,6 @@ final class WidgetsController
 {
     private const TOKEN_NAME = 'StudPulse Widgets';
     private const TOKEN_SCOPE = 'widgets:read';
-
     public function list(Auth $auth): array
     {
         $auth->browserOnly();
@@ -30,27 +25,22 @@ final class WidgetsController
             $row['config'] = Widgets::validate(json_decode($row['config'], true, 32, JSON_THROW_ON_ERROR));
             $row['revision'] = (int) $row['revision'];
         }
-
         return [
             'items' => $rows,
             'design' => Widgets::design(),
             'access' => $rows ? $this->access($auth) : null,
         ];
     }
-
     public function show(Auth $auth, string $id): array
     {
         $auth->browserOnly();
-
         return $this->owned($auth, $id);
     }
-
     public function create(Auth $auth, Request $request): array
     {
         $auth->browserOnly();
         $config = Widgets::validate($request->body['config'] ?? []);
         $user = $auth->user['id'];
-
         return $this->accessChange(
             $user,
             function () use ($user, $config): array {
@@ -73,7 +63,6 @@ final class WidgetsController
             }
         );
     }
-
     public function update(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
@@ -82,7 +71,6 @@ final class WidgetsController
         if (!is_int($revision) || $revision < 1) {
             throw new ApiError(422, 'REVISION_REQUIRED', 'Укажите версию конфигурации.');
         }
-
         $config = Widgets::validate($request->body['config'] ?? [], $row['config']);
         $updated = DB::run(
             'UPDATE scriptable_widgets SET name=?,config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND disabled_at IS NULL AND revision=?',
@@ -111,12 +99,10 @@ final class WidgetsController
             'revision' => $revision + 1,
         ];
     }
-
     public function duplicate(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
         $user = $auth->user['id'];
-
         return $this->accessChange(
             $user,
             function () use ($auth, $request, $id): array {
@@ -126,7 +112,6 @@ final class WidgetsController
                 if (!is_string($name)) {
                     throw new ApiError(422, 'WIDGET_NAME', 'Проверьте название копии.');
                 }
-
                 $config = Widgets::validate(array_replace($config, ['name' => $name]));
                 $newId = DB::id();
                 DB::transaction(
@@ -150,22 +135,18 @@ final class WidgetsController
                             if (!copy($old, $new)) {
                                 throw new \RuntimeException('Widget image copy failed');
                             }
-
                             @chmod($new, 0600);
                         }
                     }
                 );
-
                 return ['id' => $newId, 'name' => $config['name'], 'config' => $config, 'revision' => 1];
             }
         );
     }
-
     public function delete(Auth $auth, string $id): array
     {
         $auth->browserOnly();
         $user = $auth->user['id'];
-
         return $this->accessChange(
             $user,
             function () use ($auth, $user, $id): array {
@@ -180,7 +161,6 @@ final class WidgetsController
                     'SELECT COUNT(*) AS total FROM scriptable_widgets WHERE user_id=? AND disabled_at IS NULL',
                     [$user]
                 )['total'];
-
                 return [
                     'deleted' => true,
                     'remaining' => $remaining,
@@ -189,27 +169,22 @@ final class WidgetsController
             }
         );
     }
-
     public function access(Auth $auth): array
     {
         $auth->browserOnly();
         $token = $this->currentToken($auth->user['id']);
-
         return ['enabled' => $token !== null, 'version' => $token['token_prefix'] ?? null];
     }
-
     public function issueAccess(Auth $auth, Request $request): array
     {
         $auth->browserOnly();
         $user = $auth->user['id'];
-
         return $this->accessChange(
             $user,
             function () use ($user, $request): array {
                 if (!$this->activeWidget($user)) {
                     throw new ApiError(409, 'WIDGET_REQUIRED', 'Сначала создайте виджет.');
                 }
-
                 $current = $this->currentToken($user);
                 $rotate = ($request->body['rotate'] ?? false) === true;
                 if ($current && !$rotate) {
@@ -227,26 +202,21 @@ final class WidgetsController
             }
         );
     }
-
     public function revokeAccess(Auth $auth): array
     {
         $auth->browserOnly();
         $user = $auth->user['id'];
-
         return $this->accessChange($user, fn() => ['revoked' => $this->revokeToken($user)]);
     }
-
     private function accessChange(string $user, \Closure $change): array
     {
         return DB::transaction(
             static function () use ($user, $change): array {
                 DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
-
                 return $change();
             }
         );
     }
-
     private function activeWidget(string $user): bool
     {
         return DB::one(
@@ -254,7 +224,6 @@ final class WidgetsController
             [$user]
         ) !== null;
     }
-
     private function newAccessKey(string $user): array
     {
         $raw = 'sp_' . Crypto::token();
@@ -270,10 +239,8 @@ final class WidgetsController
                 json_encode([self::TOKEN_SCOPE], JSON_THROW_ON_ERROR),
             ]
         );
-
         return ['token' => $raw, 'version' => $version];
     }
-
     private function revokeToken(string $user): bool
     {
         return DB::run(
@@ -282,7 +249,6 @@ final class WidgetsController
             [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
         )->rowCount() > 0;
     }
-
     public function uploadBackground(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
@@ -298,7 +264,6 @@ final class WidgetsController
         ) {
             throw new ApiError(422, 'WIDGET_IMAGE_UPLOAD', 'Выберите фотографию.');
         }
-
         $size = filesize($tmp);
         $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($tmp);
         $dimensions = @getimagesize($tmp);
@@ -317,25 +282,20 @@ final class WidgetsController
                 'Используйте JPEG, PNG или WebP до 1,5 МБ и 16 мегапикселей.'
             );
         }
-
-        $hash = hash_file('sha256', $tmp);
+        $hash = Request::uploadHash($tmp);
         if (!$hash) {
             throw new ApiError(503, 'WIDGET_STORAGE', 'Не удалось прочитать фотографию.');
         }
-
         $version = DB::id();
         $dir = dirname(Widgets::imagePath($auth->user['id'], $id));
-        $path = Widgets::imagePath($auth->user['id'], $id);
         if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw new ApiError(503, 'WIDGET_STORAGE', 'Файловое хранилище недоступно.');
         }
-
         $path = Widgets::imagePath($auth->user['id'], $id, $version);
         $temporary = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
         if (!move_uploaded_file($tmp, $temporary)) {
             throw new ApiError(503, 'WIDGET_STORAGE', 'Не удалось сохранить фотографию.');
         }
-
         @chmod($temporary, 0600);
         if (!@rename($temporary, $path)) {
             @unlink($temporary);
@@ -376,7 +336,6 @@ final class WidgetsController
         }
         return ['background' => $background, 'config' => $config, 'revision' => $revision + 1];
     }
-
     public function background(Auth $auth, string $id): never
     {
         if ($auth->apiToken) {
@@ -389,7 +348,6 @@ final class WidgetsController
         if (!$background) {
             throw new ApiError(404, 'WIDGET_IMAGE_MISSING', 'У виджета нет фоновой фотографии.');
         }
-
         $path = Widgets::imagePath($auth->user['id'], $id, $background['version']);
         if (
             !is_file($path)
@@ -398,7 +356,6 @@ final class WidgetsController
         ) {
             throw new ApiError(404, 'WIDGET_IMAGE_MISSING', 'Фоновая фотография недоступна.');
         }
-
         $etag = '"' . $background['version'] . '"';
         header('ETag: ' . $etag);
         header('Cache-Control: private, max-age=31536000, immutable');
@@ -412,7 +369,6 @@ final class WidgetsController
         readfile($path);
         exit;
     }
-
     public function data(Auth $auth, Request $request, string $id): array
     {
         $this->assertWidgetToken($auth);
@@ -458,13 +414,11 @@ final class WidgetsController
             'data' => $data,
         ];
     }
-
     public function config(Auth $auth, Request $request, string $id): array
     {
         $this->assertWidgetToken($auth);
         [$revision, $config] = $this->clientConfig($this->owned($auth, $id), $request);
         $version = $config['background']['version'] ?? null;
-
         return [
             'id' => $id,
             'configRevision' => $revision,
@@ -473,29 +427,25 @@ final class WidgetsController
             'backgroundUrl' => $version ? '/api/v1/widgets/' . $id . '/background?v=' . $version : null,
         ];
     }
-
     private function clientConfig(array $widget, Request $request): array
     {
         $modern = $request->header('X-Widget-Renderer') === (string) Widgets::RENDERER;
-
         return [
             1_000_000_000 + 10 * $widget['revision'] + ($modern ? 2 : 1),
             $modern ? $widget['config'] : Widgets::legacyConfig($widget['config']),
         ];
     }
-
     public function preview(Auth $auth, Request $request): array
     {
         $auth->browserOnly();
         $config = Widgets::validate($request->body['config'] ?? []);
-
         return ['data' => $this->dataFor($auth, $config, true), 'timezone' => 'Europe/Moscow'];
     }
-
     private function dataFor(Auth $auth, array $config, bool $preview = false, bool $legacy = false): array
     {
         $blocks = $config['blocks'];
         $groups = $config['fields'];
+        $preferences = null;
         $data = [
             'schedule' => [],
             'rating' => null,
@@ -513,14 +463,12 @@ final class WidgetsController
                     }
                 }
             }
-
             try {
-                $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']));
+                $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']), $preferences);
             } catch (ApiError $error) {
                 if (!$preview) {
                     throw $error;
                 }
-
                 $data['unavailable'][] = 'schedule';
             }
         }
@@ -543,26 +491,30 @@ final class WidgetsController
             [$data['mail'], $data['mailUpdatedAt']] = $this->mailSnapshot($auth->user['id']);
         }
         if (in_array('notifications', $blocks, true)) {
-            $data['notifications'] = $this->recentNotifications($auth, $groups['notifications']['body']);
+            $preferences ??= $this->preferences($auth);
+            $data['notifications'] = $this->recentNotifications($auth, $groups['notifications']['body'], $preferences);
         }
         return $data;
     }
-
-    private function schedule(Auth $auth, array $fields, bool $lessonColors): array
+    private function schedule(Auth $auth, array $fields, bool $lessonColors, ?array &$preferences): array
     {
         $zone = new \DateTimeZone('Europe/Moscow');
         $utc = new \DateTimeZone('UTC');
         $today = new \DateTimeImmutable('today', $zone);
-        $result = ProviderFactory::make($auth)->getMySchedule(
-            $today->setTimezone($utc)->format('Y-m-d H:i:s'),
-            $today->modify('+36 days')->setTimezone($utc)->format('Y-m-d H:i:s')
-        );
-        $colors = [];
-        if ($lessonColors) {
-            $stored = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$auth->user['id']]);
-            $preferences = $stored ? json_decode($stored['preferences'], true, 32, JSON_THROW_ON_ERROR) : [];
-            $colors = is_array($preferences['lessonColors'] ?? null) ? $preferences['lessonColors'] : [];
+        $from = $today->setTimezone($utc)->format('Y-m-d H:i:s');
+        $to = $today->modify('+36 days')->setTimezone($utc)->format('Y-m-d H:i:s');
+        $provider = ProviderFactory::make($auth);
+        if ($provider instanceof BarsOfficialAdapter) {
+            $result = $provider->getMySchedule($from, $to, true);
+            $preferences ??= $this->preferences($auth);
+            $result = ScheduleSubgroups::filter($result, $preferences['subgroups'] ?? []);
+        } else {
+            $result = $provider->getMySchedule($from, $to);
         }
+        if ($lessonColors) {
+            $preferences ??= $this->preferences($auth);
+        }
+        $colors = is_array($preferences['lessonColors'] ?? null) ? $preferences['lessonColors'] : [];
         $schedule = [];
         foreach ($result->items as $item) {
             if (
@@ -595,15 +547,12 @@ final class WidgetsController
             }
             $schedule[] = $lesson;
         }
-
         usort(
             $schedule,
             static fn(array $left, array $right): int => strcmp($left['start'], $right['start'])
         );
-
         return $schedule;
     }
-
     private function lessonColor(string $type, array $colors): string
     {
         $type = mb_strtolower(trim($type));
@@ -623,22 +572,18 @@ final class WidgetsController
             'assessment' => '#d35d76',
             'other' => '#658497',
         ];
-
         return $colors[$key] ?? $defaults[$key];
     }
-
     private function ownRating(string $user): ?array
     {
         $scope = GroupRating::scope($user);
         if (!$scope) {
             return null;
         }
-
         $card = GroupRating::card($scope, $user, GroupRatingReport::get($scope), []);
         if (!$card) {
             return null;
         }
-
         return [
             'place' => $card['position'] ?? null,
             'average' => $card['average'] ?? null,
@@ -646,50 +591,63 @@ final class WidgetsController
             'updatedAt' => $card['observedAt'] ?? null,
         ];
     }
-
     private function mailSnapshot(string $user): array
     {
         $idle = max(1, min(30, (int) Config::get('SESSION_IDLE_DAYS', '7')));
         $connections = DB::all(
-            "SELECT c.* FROM mpei_mail_connections c JOIN user_sessions s ON s.id=c.session_id
+            "SELECT c.session_id,c.ciphertext FROM mpei_mail_connections c JOIN user_sessions s ON s.id=c.session_id
             WHERE s.user_id=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
                 AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY) AND c.expires_at>UTC_TIMESTAMP(6)
             ORDER BY s.last_seen_at DESC LIMIT 10",
             [$user]
         );
+        $mailboxes = [];
         foreach ($connections as $connection) {
             try {
                 [$login] = MpeiMailConnections::credentials($connection);
-                $state = MpeiMailCache::state([$user, MpeiMailConnections::mailboxKey($login), 'inbox']);
-                if (isset($state['unread_total'])) {
+                $mailboxes[MpeiMailConnections::mailboxKey($login)] = true;
+            } catch (\RuntimeException | \JsonException | \SodiumException) {
+                continue;
+            }
+        }
+        if ($mailboxes) {
+            $marks = implode(',', array_fill(0, count($mailboxes), '?'));
+            $states = array_column(DB::all(
+                "SELECT mailbox_key,unread_total,checked_at FROM mpei_mail_folders
+                WHERE user_id=? AND folder='inbox' AND mailbox_key IN ($marks) AND unread_total IS NOT NULL",
+                [$user, ...array_keys($mailboxes)]
+            ), null, 'mailbox_key');
+            foreach ($mailboxes as $key => $_) {
+                if ($state = $states[$key] ?? null) {
                     return [
                         (int) $state['unread_total'],
                         isset($state['checked_at']) ? gmdate('c', strtotime($state['checked_at'] . ' UTC')) : null,
                     ];
                 }
-            } catch (\Throwable) {
-                continue;
             }
         }
-
         return [null, null];
     }
-
-    private function recentNotifications(Auth $auth, bool $withBody): array
+    private function preferences(Auth $auth): array
     {
         $stored = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$auth->user['id']]);
-        $preferences = $stored ? json_decode($stored['preferences'], true, 32, JSON_THROW_ON_ERROR) : [];
+        return json_decode($stored['preferences'] ?? '[]', true, 32, JSON_THROW_ON_ERROR) ?? [];
+    }
+    private function recentNotifications(Auth $auth, bool $withBody, array $preferences): array
+    {
         $categories = Preferences::notificationSettings(is_array($preferences['notifications'] ?? null) ? $preferences['notifications'] : []);
         $bodyColumn = $withBody ? 'n.body,' : '';
         $rows = DB::all(
             "SELECT n.id,n.type,n.title,$bodyColumn n.created_at,n.related_type,n.related_id FROM notifications n
             WHERE n.recipient_user_id=? AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6)) AND n.type NOT IN ('mpei_mail','journal')
+                AND " . Notices::materialVisible('n', 'n.recipient_user_id') . "
+                AND " . Notices::controlVisible('n') . "
             ORDER BY n.created_at DESC,n.id DESC LIMIT 30",
             [$auth->user['id']]
         );
         $items = [];
         foreach ($rows as $row) {
-            $preference = $this->notificationPreference($row['type']);
+            $preference = Notices::PREFERENCES[$row['type']] ?? (str_starts_with($row['type'], 'bars_') ? 'barsOther' : null);
             if ($preference !== null && empty($categories[$preference])) {
                 continue;
             }
@@ -713,33 +671,8 @@ final class WidgetsController
                 break;
             }
         }
-
         return $items;
     }
-
-    private function notificationPreference(string $type): ?string
-    {
-        return match ($type) {
-            'homework', 'example', 'homework_example' => 'homework',
-            'announcement' => 'announcements',
-            'reminder' => 'reminders',
-            'schedule_change' => 'scheduleChanges',
-            'bars_grade' => 'newGrades',
-            'bars_retake' => 'retakes',
-            'bars_grade_change' => 'gradeChanges',
-            'bars_absence' => 'absences',
-            'bars_assessment' => 'assessments',
-            'material' => 'materials',
-            'bars_thanks' => 'barsThanks',
-            'bars_order', 'bars_orders' => 'barsOrders',
-            'bars_event', 'bars_events' => 'barsEvents',
-            'bars_discipline' => 'barsDiscipline',
-            'bars_status' => 'barsStatus',
-            'bars_other' => 'barsOther',
-            default => str_starts_with($type, 'bars_') ? 'barsOther' : null,
-        };
-    }
-
     private function notificationLink(string $type): string
     {
         return match ($type) {
@@ -750,7 +683,6 @@ final class WidgetsController
             default => '/notifications',
         };
     }
-
     private function currentToken(string $user): ?array
     {
         return DB::one(
@@ -758,7 +690,6 @@ final class WidgetsController
             [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
         );
     }
-
     private function assertWidgetToken(Auth $auth): void
     {
         if (
@@ -769,7 +700,6 @@ final class WidgetsController
             throw new ApiError(403, 'WIDGET_TOKEN_REQUIRED', 'Для виджета нужен ключ доступа StudPulse Widgets.');
         }
     }
-
     private function owned(Auth $auth, string $id): array
     {
         $row = DB::one(
@@ -782,10 +712,8 @@ final class WidgetsController
         if ($row['disabled_at'] !== null) {
             throw new ApiError(410, 'WIDGET_REVOKED', 'Виджет удалён.');
         }
-
         $row['config'] = Widgets::validate(json_decode($row['config'], true, 32, JSON_THROW_ON_ERROR));
         $row['revision'] = (int) $row['revision'];
-
         return $row;
     }
 }
