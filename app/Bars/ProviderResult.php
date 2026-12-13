@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DateTimeImmutable;
 use DateTimeZone;
-
 /**
  * Описывает результат обращения к учебному провайдеру вместе со статусом и сопутствующими данными.
  */
@@ -19,7 +15,6 @@ final readonly class ProviderResult implements \JsonSerializable
         public array $details = [],
     ) {
     }
-
     public function observedTime(): ?DateTimeImmutable
     {
         if (
@@ -31,16 +26,13 @@ final readonly class ProviderResult implements \JsonSerializable
         ) {
             return null;
         }
-
         try {
             $time = new DateTimeImmutable($this->observedAt, new DateTimeZone('UTC'));
-
             return DateTimeImmutable::getLastErrors() === false ? $time : null;
         } catch (\Exception) {
             return null;
         }
     }
-
     public function jsonSerialize(): array
     {
         $result = ['items' => $this->items, 'source' => $this->source, 'observedAt' => $this->observedAt];
