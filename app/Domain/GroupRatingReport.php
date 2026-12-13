@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
-use StudPulse\Bars\{BarsClient, BarsJournal, BarsOfficialAdapter};
+use StudPulse\Bars\{BarsClient, BarsJournal, BarsOfficialAdapter, BarsStatistics};
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Http\{ApiError, Request};
 use StudPulse\Security\Auth;
-
 /**
  * Собирает групповой рейтинг из официальных ведомостей и связанных учебных данных.
  */
@@ -17,224 +13,370 @@ final class GroupRatingReport
 {
     private const REFRESH_SECONDS = 900;
     private const RETRY_SECONDS = 120;
-
     public static function get(array $scope): ?array
     {
-        return DB::one(
-            'SELECT roster,report_at,checked_at FROM group_rating_reports WHERE group_id=? AND term_id=?',
+        $report = DB::one(
+            "SELECT r.roster,r.report_at,r.checked_at,r.last_error,r.source_role,r.source_user_id,
+                EXISTS(SELECT 1 FROM provider_connections c JOIN provider_credentials s ON s.connection_id=c.id
+                    WHERE c.user_id=r.source_user_id AND c.provider='bars' AND c.connection_status='connected'
+                    AND s.expires_at>UTC_TIMESTAMP(6)) AS source_connected
+            FROM group_rating_reports r WHERE r.group_id=? AND r.term_id=?",
             [$scope['group_id'], $scope['term_id']]
         );
+        if ($report !== null) {
+            $report['roster'] = self::entries($report);
+        }
+        return $report;
     }
-
+    public static function status(?array $report): array
+    {
+        $error = $report['last_error'] ?? null;
+        $reportAt = $report['report_at'] ?? null;
+        $hasGrades = self::hasScores(array_column($report ? self::entries($report) : [], 'subjects'));
+        $state = match ($error) {
+            'BARS_LOGIN_REQUIRED' => 'auth',
+            'BARS_GROUP_REPORT_ACCESS' => 'no_source',
+            'BARS_GROUP_REPORT_FORMAT', 'BARS_GROUP_REPORT_PERIOD', 'BARS_GROUP_ROSTER' => 'format',
+            'BARS_GROUP_REPORT_INCOMPLETE' => 'partial',
+            null => match (true) {
+                $reportAt === null => 'pending',
+                !$hasGrades => 'empty',
+                strtotime($reportAt . ' UTC') <= time() - self::REFRESH_SECONDS
+                    => !empty($report['source_user_id']) && empty($report['source_connected']) ? 'auth' : 'stale',
+                default => 'ready',
+            },
+            default => 'unavailable',
+        };
+        return [
+            'state' => $state,
+            'hasGrades' => $hasGrades,
+            'sourceRole' => $report['source_role'] ?? null,
+            'checkedAt' => empty($report['checked_at']) ? null : gmdate('c', strtotime($report['checked_at'] . ' UTC')),
+            'reportAt' => $reportAt === null ? null : gmdate('c', strtotime($reportAt . ' UTC')),
+        ];
+    }
     public static function due(?array $report, bool $force = false): bool
     {
         if ($report === null) {
             return true;
         }
-
         $now = time();
         if (strtotime($report['checked_at'] . ' UTC') > $now - self::RETRY_SECONDS) {
             return false;
         }
-
-        return $force || !$report['report_at'] || strtotime($report['report_at'] . ' UTC') <= $now - self::REFRESH_SECONDS;
+        return $force || !empty($report['last_error']) || !$report['report_at']
+            || strtotime($report['report_at'] . ' UTC') <= $now - self::REFRESH_SECONDS;
     }
-
-    public static function refresh(array $scope, BarsOfficialAdapter $adapter, bool $force = false): ?string
+    public static function refresh(array $scope, Auth $actor, bool $force = false): ?string
     {
-        $key = 'rating-report:' . substr(hash('sha256', $scope['group_id'] . ':' . $scope['term_id']), 0, 40);
-        if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$key])['acquired']) {
+        return self::synchronize($scope, [static fn() => self::fetch($scope, $actor, microtime(true) + 34)], $force);
+    }
+    /**
+     * Групповой замок охватывает выбор источника, получение и сохранение ведомости. Ручная попытка
+     * без подтверждённых полномочий не может изменить статус группы или отодвинуть её обновление.
+     */
+    private static function synchronize(array $scope, iterable $sources, bool $force = false, bool $background = false): ?string
+    {
+        $lock = 'rating-report:' . substr(hash('sha256', $scope['group_id'] . ':' . $scope['term_id']), 0, 40);
+        if (!(int) (DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired'] ?? 0)) {
             return 'Ведомость группы уже обновляется.';
         }
-
         try {
             $previous = self::get($scope);
             if (!self::due($previous, $force)) {
                 return null;
             }
-
-            DB::run(
-                'INSERT INTO group_rating_reports(group_id,term_id,roster,checked_at) VALUES(?,?,JSON_ARRAY(),UTC_TIMESTAMP(6))
-                ON DUPLICATE KEY UPDATE checked_at=UTC_TIMESTAMP(6)',
-                [$scope['group_id'], $scope['term_id']]
-            );
-            [$roster, $scores, $attendance, $warnings] = $adapter->withGroupReportClient(
-                $scope,
-                static function (BarsClient $client, string $studentId) use ($scope): array {
-                    $participants = [];
-                    foreach ($client->groupRoster($scope['canonical_code']) as $student) {
-                        $key = self::externalKey($student['external_id'] ?? null);
-                        if ($key !== null) {
-                            $participants[$key] ??= $student;
-                        }
+            $failure = null;
+            $partial = null;
+            $oldEntries = $previous === null ? [] : self::entries($previous);
+            foreach ($sources as $fetch) {
+                try {
+                    $attempt = $fetch();
+                } catch (ApiError $error) {
+                    self::logFailure($error->errorCode, $error->status);
+                    if (!$background) {
+                        throw $error;
                     }
-
-                    $roster = array_values($participants);
-                    if (!$roster) {
-                        throw new ApiError(
-                            502,
-                            'BARS_GROUP_ROSTER',
-                            'БАРС пока не вернул список студентов группы.'
-                        );
+                    if ($failure === null || $failure === 'BARS_GROUP_REPORT_ACCESS') {
+                        $failure = self::reportError($error);
                     }
-                    if (!isset($participants[self::externalKey($studentId)])) {
-                        throw new ApiError(
-                            403,
-                            'BARS_GROUP_REPORT_ACCESS',
-                            'Ведомость БАРС не подтверждает принадлежность профиля к группе.'
-                        );
-                    }
-
-                    $warnings = [];
-                    $scores = self::fetchReport(
-                        static fn(): ?array => $client->groupGradeReport($scope, $roster),
-                        'Оценки',
-                        $warnings
-                    );
-                    $attendance = self::fetchReport(
-                        static fn(): ?array => $client->groupAttendanceReport($scope, $roster),
-                        'Посещаемость',
-                        $warnings
-                    );
-                    if ($attendance !== null && count($attendance) < count($roster)) {
-                        $warnings[] = 'БАРС подтвердил посещаемость для ' . count($attendance) . ' из ' . count($roster)
-                            . ' участников группы.';
-                    }
-                    return [$roster, $scores, $attendance, $warnings];
+                    continue;
                 }
-            );
-            self::store($scope, $roster, $scores, $attendance, $previous);
-
-            return $warnings ? implode(' ', $warnings) : null;
+                if ($attempt['error'] === null && self::lostGrades($oldEntries, $attempt, $scope)) {
+                    $attempt['error'] = 'BARS_GROUP_REPORT_INCOMPLETE';
+                }
+                if ($attempt['error'] === null) {
+                    self::store($scope, $attempt, $previous);
+                    return $attempt['warning'];
+                }
+                $failure = $attempt['error'];
+                $coverage = self::coverage($attempt);
+                if ($coverage > 0 && ($partial === null || $coverage > $partial['coverage'])) {
+                    $partial = [...$attempt, 'coverage' => $coverage];
+                }
+                self::logFailure($failure, 502);
+            }
+            if ($partial !== null) {
+                self::store($scope, $partial, $previous);
+            } elseif ($failure !== null) {
+                self::recordFailure($scope, $failure);
+            }
+            return null;
         } finally {
-            DB::run('SELECT RELEASE_LOCK(?)', [$key]);
+            DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
     }
-
     public static function poll(float $deadline): void
     {
         if (Config::get('BARS_PROVIDER_MODE') !== 'official') {
             return;
         }
-
-        $candidates = GroupRating::reportCandidates(self::RETRY_SECONDS, self::REFRESH_SECONDS);
-        if (!$candidates) {
-            return;
+        $groups = [];
+        foreach (GroupRating::reportCandidates(self::RETRY_SECONDS, self::REFRESH_SECONDS) as $candidate) {
+            $groups[$candidate['group_id'] . ':' . $candidate['term_id']][] = $candidate;
         }
-
-        $group = $candidates[0];
-        $headman = BarsJournal::cachedHeadman($group['canonical_code']);
-        if ($headman !== null) {
-            $headmanKey = BarsJournal::personKey($headman, $group['canonical_code']);
-            $candidates = array_values(
-                array_filter(
-                    $candidates,
-                    static fn(array $row): bool => $row['group_id'] === $group['group_id'] && $row['term_id'] === $group['term_id']
-                )
-            );
-            usort(
-                $candidates,
-                static fn(array $a, array $b): int => (BarsJournal::personKey($b['display_name'], $group['canonical_code']) === $headmanKey) <=> (BarsJournal::personKey($a['display_name'], $group['canonical_code']) === $headmanKey)
-            );
-        }
-        foreach ($candidates as $candidate) {
-            if (microtime(true) >= $deadline) {
+        foreach ($groups as $candidates) {
+            if (microtime(true) + 4 >= $deadline) {
                 return;
             }
-
-            $scope = GroupRating::scope($candidate['id']);
-            if (
-                !$scope
-                || $scope['group_id'] !== $candidate['group_id']
-                || $scope['term_id'] !== $candidate['term_id']
-            ) {
+            $scope = $candidates[0];
+            $code = $scope['canonical_code'];
+            $headman = BarsJournal::cachedHeadman($code);
+            if ($headman !== null) {
+                $headmanKey = BarsJournal::personKey($headman, $code);
+                // Имя из кеша только упорядочивает попытки. Права каждый раз проверяются в БАРС.
+                usort($candidates, static fn(array $left, array $right): int =>
+                    (BarsJournal::personKey($right['display_name'], $code) === $headmanKey)
+                    <=> (BarsJournal::personKey($left['display_name'], $code) === $headmanKey)
+                );
+            }
+            $sources = (static function () use ($candidates, $scope, $deadline): iterable {
+                foreach ($candidates as $candidate) {
+                    if (microtime(true) + 4 >= $deadline) {
+                        return;
+                    }
+                    $current = GroupRating::scope($candidate['id']);
+                    if (!$current || $current['group_id'] !== $scope['group_id'] || $current['term_id'] !== $scope['term_id']) {
+                        continue;
+                    }
+                    $actor = new Auth(new Request(), false);
+                    $actor->user = $candidate;
+                    yield static fn() => self::fetch($current, $actor, min($deadline, microtime(true) + 22));
+                }
+            })();
+            self::synchronize($scope, $sources, background: true);
+        }
+    }
+    private static function fetch(array $scope, Auth $actor, float $deadline): array
+    {
+        return (new BarsOfficialAdapter($actor, $deadline))->withGroupReportClient(
+            $scope,
+            static function (BarsClient $client, string $studentId, array $grant) use ($scope, $actor, $deadline): array {
+                $attempt = [
+                    'sourceRole' => $grant['role'],
+                    'sourceUser' => $actor->user['id'],
+                    'roster' => [],
+                    'scores' => null,
+                    'attendance' => null,
+                    'error' => null,
+                    'warning' => null,
+                ];
+                try {
+                    $participants = [];
+                    foreach ($client->journalRoster($grant['externalGroup'], includeExternalId: true) as $participant) {
+                        $key = self::externalKey($participant['external_id'] ?? null);
+                        if ($key !== null) {
+                            $participants[$key] ??= $participant;
+                        }
+                    }
+                    if (!$participants || !isset($participants[self::externalKey($studentId)])) {
+                        $attempt['error'] = $participants ? 'BARS_GROUP_REPORT_ACCESS' : 'BARS_GROUP_ROSTER';
+                        return $attempt;
+                    }
+                    $attempt['roster'] = array_values($participants);
+                    $attempt['scores'] = $client->groupGradeReport($scope, $attempt['roster'], $snapshot);
+                    $attempt['metrics'] = $snapshot['metrics'] ?? [];
+                    if ($attempt['scores'] === null) {
+                        $attempt['error'] = 'BARS_GROUP_REPORT_FORMAT';
+                    } elseif (!empty($snapshot['incomplete'])) {
+                        $attempt['error'] = 'BARS_GROUP_REPORT_INCOMPLETE';
+                    }
+                } catch (ApiError $error) {
+                    if ($error->errorCode === 'BARS_LOGIN_REQUIRED') {
+                        throw $error;
+                    }
+                    self::logFailure($error->errorCode, $error->status, $attempt['roster'] ? 'download' : 'roster');
+                    $attempt['error'] = self::reportError($error);
+                }
+                if ($attempt['scores'] !== null && microtime(true) + 5 < $deadline) {
+                    try {
+                        $attempt['attendance'] = $client->groupAttendanceReport($scope, $attempt['roster']);
+                    } catch (ApiError $error) {
+                        self::logFailure($error->errorCode, $error->status, 'attendance');
+                        $attempt['warning'] = 'Ведомость оценок сохранена. Посещаемость БАРС пока недоступна.';
+                    }
+                }
+                return $attempt;
+            }
+        );
+    }
+    private static function reportError(ApiError $error): string
+    {
+        return match ($error->errorCode) {
+            'BARS_LOGIN_REQUIRED', 'BARS_GROUP_REPORT_ACCESS', 'BARS_GROUP_ROSTER',
+            'BARS_GROUP_REPORT_FORMAT', 'BARS_GROUP_REPORT_PERIOD' => $error->errorCode,
+            default => 'BARS_GROUP_REPORT_UNAVAILABLE',
+        };
+    }
+    private static function logFailure(string $code, int $status, string $stage = 'grades'): void
+    {
+        if ($code !== 'BARS_GROUP_REPORT_ACCESS' && preg_match('/^[A-Z0-9_]{1,64}$/D', $code)) {
+            error_log('StudPulse group report ' . $stage . ': ' . $code . ' HTTP ' . $status);
+        }
+    }
+    private static function hasScores(array $scores): bool
+    {
+        foreach ($scores as $subjects) {
+            if (is_array($subjects) && $subjects !== []) {
+                return true;
+            }
+        }
+        return false;
+    }
+    private static function coverage(array $attempt): int
+    {
+        $count = count($attempt['metrics'] ?? []);
+        foreach ($attempt['scores'] ?? [] as $subjects) {
+            foreach ($subjects as $subject) {
+                $count += 1 + count($subject['assessments'] ?? []);
+            }
+        }
+        return $count;
+    }
+    /**
+     * Если ответ потерял оценки студента или целого предмета, даём
+     * второму ответственному получить ведомость до записи частичного ответа.
+     */
+    private static function lostGrades(array $oldEntries, array $attempt, array $scope): bool
+    {
+        $current = [];
+        foreach ($attempt['roster'] as $participant) {
+            $current[self::externalKey($participant['external_id'])] = $participant['external_id'];
+        }
+        $aliases = null;
+        foreach ($oldEntries as $entry) {
+            $id = $current[self::externalKey($entry['externalId'] ?? null)] ?? null;
+            if ($id === null || empty($entry['subjects'])) {
                 continue;
             }
-            $actor = new Auth(new Request(), false);
-            $actor->user = $candidate;
-
-            try {
-                self::refresh($scope, new BarsOfficialAdapter($actor, $deadline));
-            } catch (ApiError) {
+            if (empty($attempt['scores'][$id])) {
+                return true;
             }
-
-            return;
+            $aliases ??= self::subjectIds(self::subjectCatalog($scope));
+            $subjectKey = static function (string $title) use ($aliases): string {
+                $key = self::subjectTitleKey($title);
+                return $aliases[$key] ?? $key;
+            };
+            $returned = array_map($subjectKey, array_column($attempt['scores'][$id], 'title'));
+            if (array_diff(array_map($subjectKey, array_column($entry['subjects'], 'title')), $returned)) {
+                return true;
+            }
         }
+        return false;
     }
-
-    private static function fetchReport(callable $fetch, string $name, array &$warnings): ?array
+    private static function recordFailure(array $scope, string $error): void
     {
-        try {
-            $result = $fetch();
-            if ($result === null) {
-                $warnings[] = "БАРС вернул отчёт «{$name}» в неизвестном формате.";
-            }
-            return $result;
-        } catch (ApiError $error) {
-            if ($error->errorCode === 'BARS_LOGIN_REQUIRED') {
-                throw $error;
-            }
-
-            $warnings[] = "Отчёт «{$name}». " . $error->getMessage();
-
-            return null;
-        }
+        DB::run(
+            'INSERT INTO group_rating_reports(group_id,term_id,roster,checked_at,last_error)
+            VALUES(?,?,JSON_ARRAY(),UTC_TIMESTAMP(6),?) AS incoming
+            ON DUPLICATE KEY UPDATE checked_at=incoming.checked_at,last_error=incoming.last_error',
+            [$scope['group_id'], $scope['term_id'], $error]
+        );
     }
-
-    private static function store(array $scope, array $roster, ?array $scores, ?array $attendance, ?array $previous): void
+    /** Сохраняет подтверждённый план КМ, даже если групповая ведомость оценок временно недоступна. */
+    private static function store(array $scope, array $attempt, ?array $previous): void
     {
         $oldEntries = [];
         foreach ($previous ? self::entries($previous) : [] as $old) {
             $key = self::externalKey($old['externalId'] ?? null);
             if ($key !== null) {
-                $oldEntries[$key] = $old;
+                $oldEntries[$key] ??= $old;
             }
         }
-
         $now = gmdate('Y-m-d H:i:s');
-        $reportAt = $scores !== null ? $now : $previous['report_at'] ?? null;
+        $subjectIds = $attempt['error'] === null ? [] : self::subjectIds(self::subjectCatalog($scope));
         $entries = [];
-        foreach ($roster as $student) {
+        foreach ($attempt['roster'] as $student) {
             $id = $student['external_id'];
             $key = self::externalKey($id);
             if ($key === null || isset($entries[$key])) {
                 continue;
             }
-            $lastEntry = $oldEntries[$key] ?? [];
+            $old = $oldEntries[$key] ?? [];
+            $grades = $attempt['scores'][$id] ?? [];
+            $preserved = !$grades && !empty($old['subjects']);
+            if ($attempt['error'] !== null && !$preserved && !empty($old['subjects'])) {
+                $grades = self::mergeSubjects($grades, $old['subjects'], $subjectIds, preserveAmbiguous: true);
+            }
             $entry = [
-                'externalId' => $lastEntry['externalId'] ?? $id,
+                'externalId' => $old['externalId'] ?? $id,
                 'name' => $student['display_name'],
-                'subjects' => $scores[$id] ?? $lastEntry['subjects'] ?? [],
+                'subjects' => $preserved ? $old['subjects'] : $grades,
+                'gradesAt' => $preserved ? ($old['gradesAt'] ?? $previous['report_at'] ?? null) : $now,
             ];
-            if (isset($attendance[$id])) {
-                $entry['attendance'] = $attendance[$id];
+            if ($preserved) {
+                $attempt['error'] ??= 'BARS_GROUP_REPORT_INCOMPLETE';
+            }
+            foreach (['average', 'studyRating'] as $metric) {
+                $value = $attempt['metrics'][$id][$metric] ?? null;
+                if ($value === null && ($metric === 'studyRating' || GroupRatingGrades::reportAverage($grades) === null)) {
+                    $value = $old[$metric] ?? null;
+                }
+                if ($value !== null) {
+                    $entry[$metric] = $value;
+                }
+            }
+            if (isset($attempt['attendance'][$id])) {
+                $entry['attendance'] = $attempt['attendance'][$id];
                 $entry['attendanceAt'] = $now;
-            } elseif (isset($lastEntry['attendance'])) {
-                $entry['attendance'] = $lastEntry['attendance'];
-                $entry['attendanceAt'] = $lastEntry['attendanceAt'] ?? null;
+            } elseif (isset($old['attendance'])) {
+                $entry['attendance'] = $old['attendance'];
+                $entry['attendanceAt'] = $old['attendanceAt'] ?? null;
             }
             $entries[$key] = $entry;
         }
-
-        DB::run(
-            'UPDATE group_rating_reports SET roster=CAST(CONVERT(? USING utf8mb4) AS JSON),report_at=?,checked_at=UTC_TIMESTAMP(6) WHERE group_id=? AND term_id=?',
-            [
-                json_encode(array_values($entries), JSON_THROW_ON_ERROR),
-                $reportAt,
-                $scope['group_id'],
-                $scope['term_id'],
-            ]
-        );
+        $reportAt = $attempt['error'] === null ? $now : ($previous['report_at'] ?? null);
+        DB::transaction(static function () use (
+            $scope,
+            $attempt,
+            $entries,
+            $reportAt
+        ): void {
+            DB::run(
+                'INSERT INTO group_rating_reports(
+                    group_id,term_id,roster,report_at,checked_at,last_error,source_role,source_user_id
+                )
+                VALUES(?,?,CAST(CONVERT(? USING utf8mb4) AS JSON),?,UTC_TIMESTAMP(6),?,?,?) AS incoming
+                ON DUPLICATE KEY UPDATE roster=incoming.roster,report_at=incoming.report_at,checked_at=incoming.checked_at,
+                    last_error=incoming.last_error,source_role=incoming.source_role,source_user_id=incoming.source_user_id',
+                [
+                    $scope['group_id'], $scope['term_id'], json_encode(array_values($entries), JSON_THROW_ON_ERROR),
+                    $reportAt, $attempt['error'], $attempt['sourceRole'], $attempt['sourceUser'],
+                ]
+            );
+        });
     }
-
-    public static function subjectIds(array $scope): array
+    public static function subjectCatalog(array $scope): array
     {
-        $rows = DB::all(
-            'SELECT id,title,short_title FROM subjects WHERE group_id=? AND term_id=? AND archived_at IS NULL',
+        return DB::all(
+            'SELECT id,provider,external_id,title,short_title FROM subjects WHERE group_id=? AND term_id=? AND archived_at IS NULL ORDER BY title,id',
             [$scope['group_id'], $scope['term_id']]
         );
+    }
+    public static function subjectIds(array $catalog): array
+    {
         $map = [];
-        foreach ($rows as $row) {
+        foreach ($catalog as $row) {
             foreach ([$row['title'], $row['short_title']] as $title) {
                 $key = self::subjectTitleKey((string) $title);
                 if ($key === '') {
@@ -247,10 +389,8 @@ final class GroupRatingReport
                 }
             }
         }
-
         return $map;
     }
-
     public static function bindSubjectIds(array $subjects, array $map): array
     {
         $subjects = array_values(
@@ -269,31 +409,28 @@ final class GroupRatingReport
                 $subject['comparisonKey'] = $key;
             }
         }
-
         unset($subject);
         return $subjects;
     }
-
-    private static function subjectTitleKey(string $title): string
+    public static function subjectTitleKey(string $title): string
     {
         $title = str_replace('ё', 'е', mb_strtolower($title));
-
         return trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $title));
     }
-
     public static function entries(array $report): array
     {
-        $entries = json_decode($report['roster'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
-
+        $roster = $report['roster'] ?? null;
+        if (is_array($roster)) {
+            return $roster;
+        }
+        $entries = $roster === null ? null : json_decode($roster, true, 32, JSON_THROW_ON_ERROR);
         return is_array($entries) ? array_values(array_filter($entries, 'is_array')) : [];
     }
-
     public static function preferredAttendance(array $entry, ?string $personalObservedAt): ?array
     {
         return is_array($entry['attendance'] ?? null) && is_int($entry['attendance']['total'] ?? null) && $entry['attendance']['total'] >= 0 && ($personalObservedAt === null || ($entry['attendanceAt'] ?? '') >= $personalObservedAt) ? $entry['attendance'] : null;
     }
-
-    public static function merge(array $rows, array $scope, array $report): array
+    public static function merge(array $rows, array $scope, array $report, array $subjectIds = []): array
     {
         $participants = [];
         foreach (self::entries($report) as $entry) {
@@ -302,11 +439,9 @@ final class GroupRatingReport
                 $participants[$external] ??= $entry;
             }
         }
-
         if (!$participants) {
             return $rows;
         }
-
         $accounts = array_column($rows, null, 'user_id');
         $local = [];
         foreach ($rows as $row) {
@@ -319,7 +454,9 @@ final class GroupRatingReport
             $linked = $local[$external] ?? null;
             $subjects = is_array($entry['subjects'] ?? null) ? $entry['subjects'] : [];
             $attendance = self::preferredAttendance($entry, null);
-            $reportAverage = GroupRatingGrades::reportAverage($subjects);
+            $reportAverage = GroupRatingGrades::current($entry['average'] ?? null) ?? GroupRatingGrades::reportAverage($subjects);
+            $studyRating = BarsStatistics::ratingValue($entry['studyRating'] ?? null);
+            $gradesAt = $entry['gradesAt'] ?? $report['report_at'] ?? null;
             if ($linked === null) {
                 $id = self::studentId($scope, (string) $entry['externalId']);
                 $accounts[$id] = [
@@ -327,17 +464,18 @@ final class GroupRatingReport
                     'display_name' => is_string($entry['name'] ?? null) ? $entry['name'] : '',
                     'external_subject' => null,
                     'average_score' => $reportAverage,
-                    'observed_at' => $report['report_at'] ?? null,
-                    'subjects_json' => json_encode($subjects, JSON_THROW_ON_ERROR),
+                    'study_rating' => $studyRating,
+                    'observed_at' => $gradesAt,
+                    'subjects' => $subjects,
                     'attendance_json' => $attendance === null ? null : json_encode($attendance, JSON_THROW_ON_ERROR),
                     'attendance_observed_at' => $entry['attendanceAt'] ?? null,
                     'absences' => $attendance['total'] ?? null,
-                    'rank_subjects' => $subjects,
                 ];
                 continue;
             }
             $row =& $accounts[$linked];
-            $reportAt = $report['report_at'] ?? null;
+            $reportAt = $gradesAt;
+            $row['study_rating'] ??= $studyRating;
             $preferReport = $reportAt !== null && ($row['observed_at'] === null || $reportAt >= $row['observed_at']);
             if ($reportAverage !== null && ($row['average_score'] === null || $preferReport)) {
                 $row['average_score'] = $reportAverage;
@@ -346,8 +484,10 @@ final class GroupRatingReport
             if ($subjects) {
                 $personal = json_decode($row['subjects_json'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
                 $personal = is_array($personal) ? $personal : [];
-                $merged = $preferReport ? self::mergeSubjects($subjects, $personal) : self::mergeSubjects($personal, $subjects);
-                $row['subjects_json'] = json_encode($merged, JSON_THROW_ON_ERROR);
+                $merged = $preferReport
+                    ? self::mergeSubjects($subjects, $personal, $subjectIds)
+                    : self::mergeSubjects($personal, $subjects, $subjectIds);
+                $row['subjects'] = $merged;
                 $row['observed_at'] ??= $reportAt;
             }
             if (
@@ -360,13 +500,11 @@ final class GroupRatingReport
             }
             unset($row);
         }
-
         return array_values($accounts);
     }
-
-    private static function mergeSubjects(array $primary, array $secondary): array
+    private static function mergeSubjects(array $primary, array $secondary, array $subjectIds, bool $preserveAmbiguous = false): array
     {
-        $byTitle = static function (array $subjects): array {
+        $byTitle = static function (array $subjects) use ($subjectIds): array {
             $keys = [];
             foreach ($subjects as $index => $subject) {
                 if (!is_string($subject['title'] ?? null)) {
@@ -374,10 +512,10 @@ final class GroupRatingReport
                 }
                 $key = self::subjectTitleKey($subject['title']);
                 if ($key !== '') {
+                    $key = isset($subjectIds[$key]) ? 'id:' . $subjectIds[$key] : 'title:' . $key;
                     $keys[$key][] = $index;
                 }
             }
-
             return $keys;
         };
         $primaryTitles = $byTitle($primary);
@@ -388,53 +526,22 @@ final class GroupRatingReport
                 foreach ($indexes as $index) {
                     $primary[] = $secondary[$index];
                 }
-
                 continue;
             }
             if (count($matches) !== 1 || count($indexes) !== 1) {
                 continue;
             }
-            $subject =& $primary[$matches[0]];
-            $other = $secondary[$indexes[0]];
-            foreach (['current', 'exam', 'final'] as $kind) {
-                $subject[$kind] ??= $other[$kind] ?? null;
-            }
-
-            $assessments = is_array($subject['assessments'] ?? null) ? $subject['assessments'] : [];
-            $seen = [];
-            foreach ($assessments as $assessment) {
-                if (is_string($assessment['title'] ?? null)) {
-                    $seen[self::subjectTitleKey($assessment['title'])] = true;
-                }
-            }
-            foreach (is_array($other['assessments'] ?? null) ? $other['assessments'] : [] as $assessment) {
-                if (!is_string($assessment['title'] ?? null)) {
-                    continue;
-                }
-                $key = self::subjectTitleKey($assessment['title']);
-                if ($key === '' || isset($seen[$key])) {
-                    continue;
-                }
-                $assessments[] = $assessment;
-                $seen[$key] = true;
-            }
-
-            $subject['assessments'] = $assessments;
-            unset($subject);
+            $primary[$matches[0]] = GroupRatingGrades::mergeMarks($primary[$matches[0]], $secondary[$indexes[0]], $preserveAmbiguous);
         }
-
         return $primary;
     }
-
     public static function externalKey(mixed $value): ?string
     {
         return is_string($value) && trim($value) !== '' ? strtolower(trim($value)) : null;
     }
-
     private static function studentId(array $scope, string $externalId): string
     {
         $hash = hash('sha256', $scope['group_id'] . ':' . $scope['term_id'] . ':' . $externalId);
-
         return substr($hash, 0, 8) . '-' . substr($hash, 8, 4) . '-5' . substr($hash, 13, 3) . '-8' . substr($hash, 17, 3) . '-' . substr($hash, 20, 12);
     }
 }
