@@ -62,7 +62,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
         exit;
     }
     header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, X-CSRF-Token, Idempotency-Key, Authorization, If-None-Match, Content-Range, X-Chunk-SHA256');
+    header('Access-Control-Allow-Headers: Content-Type, X-CSRF-Token, Idempotency-Key, Authorization, If-None-Match, Content-Range, X-Chunk-SHA256, X-Draw-Source-Offset');
     http_response_code(204);
     exit;
 }
@@ -140,7 +140,7 @@ try {
     }
     if (
         !preg_match(
-            '~^/(?:login|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|market|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline|legal/(?:privacy|terms))?$~i',
+            '~^/(?:login|legal/(?:privacy|terms)|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|market|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline)?$~i',
             $path
         )
     ) {
