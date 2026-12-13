@@ -1,11 +1,7 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use StudPulse\Http\ApiError;
-
 /**
  * Преобразует HTML-ответы БАРС в структурированные данные, пригодные для отображения в StudPulse.
  */
@@ -15,7 +11,6 @@ final class BarsHtml
     {
         $doc = new \DOMDocument();
         $previous = libxml_use_internal_errors(true);
-
         try {
             $doc->loadHTML(
                 '<?xml encoding="UTF-8">' . ($html ?: '<html></html>'),
@@ -25,22 +20,18 @@ final class BarsHtml
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
-
         return new \DOMXPath($doc);
     }
-
     public static function text(\DOMNode $node): string
     {
         return trim(preg_replace('/\s+/u', ' ', str_replace("\u{00a0}", ' ', $node->textContent)) ?? '');
     }
-
     public static function authState(string $html, ?\DOMXPath $xpath = null): array
     {
         $xpath ??= self::document($html);
         if ($xpath->query('//*[@id="tbl__PartialListStudent"]')->length) {
             return ['stage' => 'profiles'];
         }
-
         $codeInputs = $xpath->query('//input[translate(@name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="af2_code" or translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="af2_code"]');
         $activeCode = false;
         $codeForm = null;
@@ -55,11 +46,9 @@ final class BarsHtml
                     break;
                 }
             }
-
             $codeForm ??= $input->parentNode;
             break;
         }
-
         $passwordForm = false;
         foreach ($xpath->query('//input[translate(@type,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="password" or translate(@name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="password"]') as $input) {
             if (
@@ -70,14 +59,12 @@ final class BarsHtml
                 $passwordForm = true;
             }
         }
-
         if (
             $passwordForm
             && (!$activeCode || !$codeForm instanceof \DOMElement || stripos($codeForm->getAttribute('action'), '/Auth/LoginCode') === false)
         ) {
             return ['stage' => 'password'];
         }
-
         $providers = [];
         $default = null;
         $scriptDefault = null;
@@ -119,7 +106,6 @@ final class BarsHtml
                 }
             }
         }
-
         if ($activeCode && $codeForm) {
             foreach ($xpath->query('.//input | .//select', $codeForm) as $field) {
                 $name = strtolower(str_replace(['_', '-'], '', $field->getAttribute('name') ?: $field->getAttribute('id')));
@@ -148,7 +134,6 @@ final class BarsHtml
                     $providers[$id] = ['id' => $id, 'name' => $labels[$id]];
                 }
             }
-
             $hints = [];
             foreach ($xpath->query('//p | //label | //span | //small | //div | //input[@placeholder]') as $element) {
                 $text = $element->tagName === 'input' ? $element->getAttribute('placeholder') : self::text($element);
@@ -175,12 +160,10 @@ final class BarsHtml
                     };
                     $lineIds[$id] = $id;
                 }
-
                 if (count($lineIds) === 1) {
                     $hints += $lineIds;
                 }
             }
-
             if (count($hints) === 1) {
                 $id = (string) reset($hints);
                 $default ??= $id;
@@ -189,7 +172,6 @@ final class BarsHtml
         }
         if ($activeCode || $providers) {
             $providers = array_values($providers);
-
             return [
                 'stage' => 'two_factor',
                 'codeInput' => $activeCode,
@@ -199,13 +181,11 @@ final class BarsHtml
         }
         return ['stage' => 'unknown'];
     }
-
     private static function visible(\DOMElement $element): bool
     {
         if (strtolower($element->getAttribute('type')) === 'hidden') {
             return false;
         }
-
         for ($node = $element; $node instanceof \DOMElement; $node = $node->parentNode) {
             if (in_array(strtolower($node->tagName), ['template', 'noscript', 'script', 'style'], true)) {
                 return false;
@@ -228,10 +208,8 @@ final class BarsHtml
                 return false;
             }
         }
-
         return true;
     }
-
     public static function profiles(string $html): array
     {
         $xpath = self::document($html);
@@ -239,7 +217,6 @@ final class BarsHtml
         if (!$table) {
             throw new ApiError(502, 'BARS_PROFILE_FORMAT', 'БАРС не вернул список профилей студента.');
         }
-
         $groupIndex = null;
         $headings = $xpath->query('./thead/tr[1]/*[self::th or self::td] | ./tr[1]/th | ./tbody/tr[1]/th', $table);
         foreach ($headings as $index => $heading) {
@@ -248,7 +225,6 @@ final class BarsHtml
                 break;
             }
         }
-
         $profiles = [];
         foreach ($xpath->query('./tbody/tr | ./tr', $table) as $row) {
             $cells = $xpath->query('./td', $row);
@@ -289,7 +265,6 @@ final class BarsHtml
             }
             $profiles[$id] = $profile;
         }
-
         if (!$profiles) {
             throw new ApiError(
                 403,
@@ -297,10 +272,8 @@ final class BarsHtml
                 'В этой учётной записи БАРС нет доступного профиля студента.'
             );
         }
-
         return array_values($profiles);
     }
-
     public static function gradebook(string|\DOMXPath $html, string $studentId): array
     {
         $xpath = is_string($html) ? self::document($html) : $html;
@@ -312,7 +285,6 @@ final class BarsHtml
                 'Не удалось прочитать ведомость БАРС: формат страницы изменился.'
             );
         }
-
         $semester = self::semester($xpath);
         $divs = $xpath->query('./div', $container);
         $items = [];
@@ -326,7 +298,6 @@ final class BarsHtml
             if (!$table || $subject['title'] === '') {
                 throw new ApiError(502, 'BARS_MARKS_FORMAT', 'Не удалось прочитать предмет в ведомости БАРС.');
             }
-
             $columns = self::gradeColumns($xpath, $table);
             foreach ($xpath->query('./tbody/tr | ./tfoot/tr | ./tr', $table) as $rowIndex => $row) {
                 if (preg_match('/(?:^|\s)collapse(?:\s|$)/', $row->getAttribute('class'))) {
@@ -338,7 +309,7 @@ final class BarsHtml
                     continue;
                 }
                 $values = array_map(self::text(...), $cells);
-                $title = preg_replace('/\s*\(критерии\)$/ui', '', $values[0]);
+                $title = preg_replace('/\s*\(критерии\)$/ui', '', $values[$columns['title'] ?? 0] ?? '');
                 if (
                     $title === ''
                     || preg_match('/^(?:КМ|Контрольное мероприятие|Наименование(?: КМ)?)$/uiD', $title)
@@ -356,8 +327,10 @@ final class BarsHtml
                 } elseif (in_array($kind, ['current', 'final', 'exam'], true) && $count !== 4) {
                 } elseif ($count === 4 || isset($columns['score'], $values[$columns['score']])) {
                     $scoreColumn = isset($columns['score'], $values[$columns['score']]) ? $columns['score'] : 3;
-                    $weight = $values[$columns['weight'] ?? 1] ?? '';
-                    $maximum = $values[$columns['maximum'] ?? 2] ?? '';
+                    $legacyColumns = $count === 4 && !isset($columns['eventDate'])
+                        && !isset($columns['controlNumber']) && !isset($columns['period']);
+                    $weight = $values[$columns['weight'] ?? ($legacyColumns ? 1 : -1)] ?? '';
+                    $maximum = $values[$columns['maximum'] ?? ($legacyColumns ? 2 : -1)] ?? '';
                 } elseif ($count !== 2) {
                     continue;
                 }
@@ -380,7 +353,8 @@ final class BarsHtml
                     }
                 }
                 $period = self::assessmentPeriod($maximum);
-                $timing = self::assessmentTiming($row, $values, $columns, $kind, $period);
+                $timing = self::assessmentTiming($row, $values, $columns, $kind, $period, $title);
+                $control = $kind === 'assessment' ? self::controlEvent($row, $values, $columns, $title, $timing) : null;
                 if ($kind === 'control_week' && !isset($timing['week']) && preg_match('/^\d{1,2}$/D', $maximum)) {
                     $timing['week'] = (int) $maximum;
                 }
@@ -407,13 +381,12 @@ final class BarsHtml
                     'source_maximum' => $maximum,
                     'snapshot_time' => gmdate('Y-m-d H:i:s'),
                     'course_due_date' => $subject['due_date'],
+                    ...($control === null ? [] : ['control_event' => $control]),
                     ...$timing,
                 ];
             }
-
             $subjects[] = $subject;
         }
-
         return [
             'items' => $items,
             'subjects' => $subjects,
@@ -422,21 +395,34 @@ final class BarsHtml
             'ratings' => self::ratings($xpath),
         ];
     }
-
     private static function gradeColumns(\DOMXPath $xpath, \DOMElement $table): array
     {
         $columns = [];
-        foreach ($xpath->query('./thead/tr | ./tbody/tr[th] | ./tr[th]', $table) as $row) {
+        $occupied = [];
+        foreach ($xpath->query('./thead/tr | ./tbody/tr[th] | ./tr[th]', $table) as $rowIndex => $row) {
             $index = 0;
             foreach ($xpath->query('./th | ./td', $row) as $cell) {
                 $label = mb_strtolower(str_replace('ё', 'е', self::text($cell)));
+                while (($occupied[$index] ?? 0) > $rowIndex) {
+                    ++$index;
+                }
                 $key = match (true) {
                     preg_match(
                         '/^(?:(?:крайний\s+)?срок|плановая\s+дата)\s+(?:сдачи|выставления|окончания)|^дедлайн$/u',
                         $label
                     ) === 1 => 'deadline',
                     preg_match('/^дата\s+выставления(?:\s+оценки)?$/u', $label) === 1 => 'markedAt',
-                    preg_match('/^(?:контрольная\s+)?(?:неделя|период)(?:\b|\s|$)/u', $label) === 1 => 'period',
+                    preg_match('/^(?:плановая\s+)?дата\s+проведения(?:\s+км)?$/uD', $label) === 1 => 'eventDate',
+                    preg_match('/^(?:№|номер)\s*(?:км|контрольного\s+мероприятия)$/uD', $label) === 1 => 'controlNumber',
+                    preg_match('/^(?:№\s*(?:п\/?п)?|номер)$/uD', $label) === 1 => 'ordinal',
+                    preg_match('/^(?:км|(?:(?:наименование|название|тема|вид)\s+)?контрольн\p{L}+\s+мероприяти\p{L}*|(?:наименование|название|тема)\s+км)$/uD', $label) === 1 => 'controlTitle',
+                    preg_match('/^(?:наименование|название|тема)$/uD', $label) === 1 => 'title',
+                    preg_match('/^(?:учебная\s+)?группа$/uD', $label) === 1 => 'eventGroup',
+                    preg_match('/^подгруппа$/uD', $label) === 1 => 'eventSubgroup',
+                    preg_match('/^(?:тип|вид)\s+занятия$/uD', $label) === 1 => 'eventType',
+                    preg_match('/^преподаватель$/uD', $label) === 1 => 'eventTeacher',
+                    preg_match('/^статус\s+(?:проведения|км)$/uD', $label) === 1 => 'eventStatus',
+                    preg_match('/^(?:(?:контрольная|учебная)\s+)?(?:неделя|период)(?:\s|$)/u', $label) === 1 => 'period',
                     preg_match('/^(?:вес|коэффициент)/u', $label) === 1 => 'weight',
                     preg_match('/^(?:макс|полный балл)/u', $label) === 1 => 'maximum',
                     preg_match('/^(?:оценка|баллы?|результат)(?:\b|\s|$)/u', $label) === 1 => 'score',
@@ -444,19 +430,77 @@ final class BarsHtml
                 };
                 if ($key !== null) {
                     $columns[$key] = $index;
+                    if ($key === 'controlTitle') {
+                        $columns['title'] = $index;
+                    }
                 }
-                $index += max(1, (int) $cell->getAttribute('colspan'));
+                $end = $index + max(1, (int) $cell->getAttribute('colspan'));
+                while ($index < $end) {
+                    $occupied[$index++] = $rowIndex + max(1, (int) $cell->getAttribute('rowspan'));
+                }
             }
         }
-
         return $columns;
     }
-
-    private static function assessmentTiming(\DOMElement $row, array $values, array $columns, string $kind, array $period): array
+    private static function controlEvent(\DOMElement $row, array $values, array $columns, string $title, array $timing): ?array
     {
-        $title = $values[0];
+        $field = static fn(string $attribute, string $column): string =>
+            trim($row->getAttribute($attribute) ?: ($values[$columns[$column] ?? -1] ?? ''));
+        $planned = isset($timing['week']) || isset($timing['week_start'], $timing['week_end']);
+        $numberedAssessment = isset($columns['controlTitle'], $columns['title']) || $planned;
+        $number = self::controlNumber($field('data-km-number', 'controlNumber'), true)
+            ?? self::controlNumber($title, numberedAssessment: $numberedAssessment);
+        if ($number === null && $numberedAssessment && self::assessmentTitle($title)) {
+            $number = self::controlNumber($values[$columns['ordinal'] ?? -1] ?? '', true);
+        }
+        if ($number === null) {
+            return null;
+        }
+        $date = $field('data-event-date', 'eventDate') ?: $row->getAttribute('data-scheduled-date');
+        if (preg_match('/^(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{2,4})\s+[0-2]?\d:[0-5]\d$/D', $date, $match)) {
+            $date = $match[1];
+        }
+        $day = self::isoDate($date);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/D', $date)) {
+            $moscow = new \DateTimeZone('Europe/Moscow');
+            $instant = (new \DateTimeImmutable($date, $moscow))->setTimezone($moscow);
+            $day = $instant->format('Y-m-d');
+        }
+        $status = mb_strtolower($field('data-status', 'eventStatus'));
+        return [
+            'number' => $number,
+            'day' => $day,
+            'group' => mb_substr($field('data-group', 'eventGroup'), 0, 40),
+            'subgroup' => mb_substr($field('data-subgroup', 'eventSubgroup'), 0, 120),
+            'type' => mb_substr($field('data-lesson-type', 'eventType'), 0, 80),
+            'teacher' => mb_substr($field('data-teacher', 'eventTeacher'), 0, 120),
+            'cancelled' => (bool) preg_match('/^(?:cancelled|canceled|отмен[её]н[ао]?)$/iuD', $status),
+            'completed' => (bool) preg_match('/^(?:completed|провед[её]н[ао]?|заверш[её]н[ао]?)$/iuD', $status),
+        ];
+    }
+    public static function controlNumber(string $value, bool $numberField = false, bool $numberedAssessment = false): ?int
+    {
+        $value = trim($value);
+        if (preg_match('/^(?:[КK][МM]|Контрольное\s+мероприятие)\s*[-–—№#.]?\s*0*([1-9]\d?)(?=$|[\s:.)\-–—])(?![.,]\d)/ui', $value, $match)
+            || $numberField && preg_match('/^0*([1-9]\d?)$/D', $value, $match)) {
+            return (int) $match[1];
+        }
+        if ($numberedAssessment && preg_match('/^0*([1-9]\d?)[.)]\s+(.+)$/uD', $value, $match)
+            && self::assessmentTitle($match[2])) {
+            return (int) $match[1];
+        }
+        return null;
+    }
+    private static function assessmentTitle(string $title): bool
+    {
+        $title = preg_replace('/^\d+[.)]\s+/u', '', $title);
+        return preg_match('/\p{L}/u', $title) === 1 && self::gradeKind($title) === 'assessment'
+            && !preg_match('/^(?:итого|экзамен|зач[её]т|аттестация|оценка|балл(?:ы)?|(?:учебная\s+)?неделя|пересдача)(?:\s|[.:]|$)/ui', $title);
+    }
+    private static function assessmentTiming(\DOMElement $row, array $values, array $columns, string $kind, array $period, string $title): array
+    {
         $periodValue = $values[$columns['period'] ?? -1] ?? '';
-        $period = $period ?: self::assessmentPeriod($periodValue);
+        $period = self::assessmentPeriod($periodValue) + $period;
         if (!$period && $kind === 'control_week') {
             foreach (array_slice($values, 0, -1) as $value) {
                 $period = self::assessmentPeriod($value);
@@ -468,7 +512,10 @@ final class BarsHtml
         $start = self::isoDate($row->getAttribute('data-week-start')) ?? $period['week_start'] ?? null;
         $end = self::isoDate($row->getAttribute('data-week-end')) ?? $period['week_end'] ?? null;
         $week = $period['week'] ?? null;
-        if ($week === null && preg_match('/(?:контрольная\s+неделя|КН)\s*№?\s*(\d{1,2})/ui', $title, $match)) {
+        if ($week === null && preg_match('/(?:(?:контрольная|учебная)\s+неделя|КН)\s*№?\s*(\d{1,2})/ui', $title . ' ' . $periodValue, $match)) {
+            $week = (int) $match[1];
+        }
+        if ($week === null && preg_match('/(?<!\d)(\d{1,2})(?:\s*-?\s*(?:я|ой))?\s+(?:учебн\p{L}+\s+)?недел\p{L}*/ui', $title . ' ' . $periodValue, $match)) {
             $week = (int) $match[1];
         }
         if ($week === null && preg_match('/^\d{1,2}$/D', $row->getAttribute('data-week') ?: $periodValue)) {
@@ -496,7 +543,6 @@ final class BarsHtml
             static fn($value): bool => $value !== null
         );
     }
-
     private static function subject(string $heading, string $studentId, ?string $semester): array
     {
         $title = $heading;
@@ -533,7 +579,6 @@ final class BarsHtml
             );
         }
         preg_match('/(\d+(?:[.,]\d+)?)\s*ЗЕ(?=[\s,]|$)/ui', $heading, $credits);
-
         return [
             'id' => hash(
                 'sha256',
@@ -558,13 +603,17 @@ final class BarsHtml
             'exam_score' => null,
         ];
     }
-
     public static function assessmentPeriod(string $value): array
     {
         $date = '(?:\d{1,2}\.\d{1,2}\.\d{2,4}|\d{4}-\d{2}-\d{2})';
+        $label = '(?:(?:(?:контрольная|учебная)\s+)?неделя|КН)\s*№?\s*';
+        if (preg_match('/^' . $label . '(\d{1,2})$/uiD', $value, $match)
+            || preg_match('/^(\d{1,2})(?:\s*-?\s*(?:я|ой))?\s+(?:учебн\p{L}+\s+)?недел\p{L}+$/uiD', $value, $match)) {
+            return ['week' => (int) $match[1]];
+        }
         if (
             !preg_match(
-                '~^(?:(?:контрольная\s+неделя|КН)\s*№?\s*)?(?:(\d{1,2})(?:\s+|(?=\()))?\(?\s*(' . $date
+                '~^(?:' . $label . ')?(?:(\d{1,2})(?:\s+|(?=\()))?\(?\s*(' . $date
                 . ')\s*[-–—]\s*('
                 . $date
                 . ')\s*\)?$~uiD',
@@ -574,16 +623,13 @@ final class BarsHtml
         ) {
             return [];
         }
-
         $start = self::isoDate($match[2]);
         $end = self::isoDate($match[3]);
         if ($start === null || $end === null || $end < $start) {
             return [];
         }
-
         return ['week_start' => $start, 'week_end' => $end] + ($match[1] !== '' ? ['week' => (int) $match[1]] : []);
     }
-
     public static function gradeKind(string $title): string
     {
         if (preg_match('/^Баллы?\s+текущего/ui', $title)) {
@@ -598,10 +644,8 @@ final class BarsHtml
         if (preg_match('/^Контрольная\s+неделя(?:\s|$)/ui', $title)) {
             return 'control_week';
         }
-
         return 'assessment';
     }
-
     private static function score(string $source): array
     {
         $current = preg_split('/\s*пересдан[ао]?\s*:\s*/ui', $source, 2)[0];
@@ -613,7 +657,6 @@ final class BarsHtml
         }
         return [$source, null];
     }
-
     private static function isoDate(string $value): ?string
     {
         $value = trim($value);
@@ -627,23 +670,20 @@ final class BarsHtml
             return null;
         }
         $date = \DateTimeImmutable::createFromFormat('!' . $format, $value);
-
         return $date && $date->format($format) === $value ? $date->format('Y-m-d') : null;
     }
-
     public const SEMESTER_PATTERN = '~\b(\d{4})\s*[/\p{Pd}]\s*(\d{4})(?:\s+уч(?:ебный)?\.?\s*(?:г\.|год))?[\s,;:–—-]*(осенний|осень|весенний|весна)(?:\s+семестр)?\b~iu';
-
+    public const SEMESTER_REVERSED_PATTERN = '~\b(осенний|осень|весенний|весна)(?:\s+семестр)?[\s,;:–—-]+(\d{4})\s*[/\p{Pd}]\s*(\d{4})\b~iu';
     public static function semester(\DOMXPath $xpath): ?string
     {
         foreach ($xpath->query('//option[@selected] | //*[contains(concat(" ",normalize-space(@class)," ")," filter-option-inner-inner ")] | //h1 | //h2 | //h3 | //h4') as $node) {
-            if (preg_match(self::SEMESTER_PATTERN, self::text($node), $match)) {
+            $label = self::text($node);
+            if (preg_match(self::SEMESTER_PATTERN, $label, $match) || preg_match(self::SEMESTER_REVERSED_PATTERN, $label, $match)) {
                 return $match[0];
             }
         }
-
         return null;
     }
-
     public static function profileFields(\DOMXPath $xpath): array
     {
         $labels = [
@@ -679,7 +719,6 @@ final class BarsHtml
                 $profile[$key] = preg_replace('/^→\s*/u', '', $match[2]);
             }
         }
-
         if ($header && !isset($profile['group'])) {
             foreach ($xpath->query('.//dt | .//th | .//label', $header) as $node) {
                 if (BarsGroupCode::label(self::text($node)) && $next = $node->nextElementSibling) {
@@ -690,7 +729,6 @@ final class BarsHtml
         }
         return $profile;
     }
-
     public static function ratings(\DOMXPath $xpath): array
     {
         $items = [];
@@ -706,14 +744,11 @@ final class BarsHtml
                 $items[$match[1]] = ['label' => $match[1], 'value' => $match[2]];
             }
         }
-
         return array_values($items);
     }
-
     private static function number(string $text): ?string
     {
         $number = str_replace(',', '.', trim($text));
-
         return preg_match('/^-?\d+(?:\.\d+)?$/D', $number) ? $number : null;
     }
 }
