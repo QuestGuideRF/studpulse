@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DateTimeImmutable;
 use StudPulse\Integrations\MpeiSchedule;
 use StudPulse\Domain\Input;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Crypto;
-
 /**
  * Адаптирует отдельный интерфейс учебного журнала БАРС и собирает его действующие реквизиты форм.
  */
@@ -17,23 +13,20 @@ final class BarsTrainingJournal
 {
     private string $journal;
     private string $referer;
-
     public function __construct(private BarsClient $client, private array $scope)
     {
         $this->journal = BarsLesson::journalId($scope['url']);
         $this->referer = BarsJournal::JOURNAL . '?tjID=' . $this->journal;
     }
-
     public function day(DateTimeImmutable $date): array
     {
         return $this->range($date, $date);
     }
-
     public function range(DateTimeImmutable $first, DateTimeImmutable $last, bool $withAbsences = false): array
     {
         $oneDay = $first == $last;
         $items = [];
-        for ($page = 1; $page <= 5; ++$page) {
+        for ($page = 1; ; ++$page) {
             $query = [
                 'ID' => $this->journal,
                 'State' => null,
@@ -59,7 +52,6 @@ final class BarsTrainingJournal
                 }
                 $items[$row['id']] = $row;
             }
-
             if (!$listing['next'] && ($listing['total'] === null || count($items) === $listing['total'])) {
                 return array_values($items);
             }
@@ -67,23 +59,20 @@ final class BarsTrainingJournal
                 BarsLesson::invalid();
             }
         }
-
-        throw new ApiError(502, 'BARS_JOURNAL_INCOMPLETE', 'БАРС вернул неполный список пар за этот период.');
     }
-
     public function dayForClient(DateTimeImmutable $date): array
     {
-        $items = $this->day($date);
+        $items = $this->range($date, $date, withAbsences: true);
         foreach ($items as &$row) {
+            unset($row['attendanceNames']);
             if ($row['editable']) {
                 $expires = time() + 300;
                 $row['openKey'] = $expires . '.' . $this->openSignature($date, $row['id'], $expires);
             }
         }
-
+        unset($row);
         return $items;
     }
-
     public function attendance(DateTimeImmutable $date, ?string $lessonId): array
     {
         $day = $this->range($date, $date, withAbsences: true);
@@ -92,19 +81,33 @@ final class BarsTrainingJournal
             if ($lessonId !== null && $lesson['id'] !== $lessonId) {
                 continue;
             }
-            if (!$lesson['absences']['complete'] && $lesson['editable']) {
+            if ($lessonId !== null && !$lesson['absences']['complete'] && $lesson['editable']) {
                 $lesson['absences'] = $this->formAbsences($date, $lesson, $day);
             }
+            unset($lesson['attendanceNames']);
             $items[] = $lesson;
         }
-
         if ($lessonId !== null && !$items) {
             throw new ApiError(404, 'BARS_LESSON_NOT_FOUND', 'Пара не найдена в журнале группы за этот день.');
         }
-
         return $items;
     }
-
+    public function readOnlyForm(DateTimeImmutable $date, string $lessonId): array
+    {
+        foreach ($this->range($date, $date, withAbsences: true) as $lesson) {
+            if ($lesson['id'] === $lessonId && in_array($lesson['agreement'], ['agreed', 'pending'], true)) {
+                return [
+                    'readOnly' => true,
+                    'status' => $lesson['status'],
+                    'title' => $lesson['title'],
+                    'attendanceCount' => $lesson['attendanceCount'],
+                    'absences' => $lesson['absences'],
+                    'students' => $lesson['attendanceNames'],
+                ];
+            }
+        }
+        throw new ApiError(404, 'BARS_LESSON_NOT_FOUND', 'Пара недоступна для просмотра посещаемости.');
+    }
     private function formAbsences(DateTimeImmutable $date, array $lesson, array $day): array
     {
         try {
@@ -116,10 +119,8 @@ final class BarsTrainingJournal
             ) {
                 return $lesson['absences'];
             }
-
             throw $error;
         }
-
         $items = [];
         foreach ($form['roster'] as $group) {
             foreach ($group['students'] as $id => $student) {
@@ -133,10 +134,8 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         return ['complete' => true, 'items' => $items];
     }
-
     public function form(DateTimeImmutable $date, array $input, array $planned = []): array
     {
         $form = $this->readForm($date, $input);
@@ -175,7 +174,6 @@ final class BarsTrainingJournal
         }
         return $public;
     }
-
     public function scheduledForm(DateTimeImmutable $date, array $lesson): array
     {
         $upstream = $this->upstreamForm($this->createPath());
@@ -205,7 +203,6 @@ final class BarsTrainingJournal
                 'version' => null,
             ];
         }
-
         $form = $this->readForm($date, array_filter($choices), createForm: $upstream);
         $public = $this->publicForm($form);
         $public['theme'] = '';
@@ -215,10 +212,8 @@ final class BarsTrainingJournal
             static fn(): string => MpeiSchedule::teacherSurname($lesson['teacher']),
             array_diff_key($public['teachers'], $public['teacherOptions'])
         );
-
         return $public + ['suggested' => $choices, 'scheduled' => $lesson];
     }
-
     private function publicForm(array $form): array
     {
         $students = [];
@@ -233,7 +228,6 @@ final class BarsTrainingJournal
                 ];
             }
         }
-
         return [
             'sheets' => $form['choices']['AttendanceSheetID'],
             'times' => $form['choices']['LessonTimeID'],
@@ -251,7 +245,6 @@ final class BarsTrainingJournal
             'reviewStatus' => $form['reviewStatus'],
         ];
     }
-
     public function teachers(string $query): array
     {
         $surname = preg_split('/\s+/u', trim($query), 2)[0];
@@ -267,12 +260,9 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         $form = $this->upstreamForm($this->createPath());
-
         return array_slice(BarsLesson::teacherSearch($form['choices']['Lesson_EmployeeID'], $query), 0, 25, true);
     }
-
     private function employeeOptions(string $query): array
     {
         $path = BarsLesson::EMPLOYEES . '?'
@@ -282,10 +272,8 @@ final class BarsTrainingJournal
                 '&',
                 PHP_QUERY_RFC3986
             );
-
         return BarsLesson::teachers($this->client->journalJson($path, $this->referer));
     }
-
     public function correctTeacher(DateTimeImmutable $date, string $id, array $planned): array
     {
         $day = $this->day($date);
@@ -293,12 +281,10 @@ final class BarsTrainingJournal
         if ($row === null) {
             throw new ApiError(404, 'BARS_LESSON_NOT_FOUND', 'Пара не найдена в журнале группы за этот день.');
         }
-
         $match = BarsJournalSchedule::teacherMismatch($row, $planned);
         if (!$match) {
             return ['saved' => false, 'unchanged' => true];
         }
-
         $form = $this->readForm($date, ['lessonId' => $id], $day);
         $name = $match['teacherFullName'] ?? '' ?: $match['teacher'];
         if (BarsJournalSchedule::scheduledTeachers($form['teachers'], $name)) {
@@ -311,7 +297,6 @@ final class BarsTrainingJournal
                 'В паре несколько преподавателей. Исправьте список вручную.'
             );
         }
-
         $teachers = ($this->plannedTeachers($form, $match) ?: $this->teachersFromSubjectSheets($form, $match)) ?: $this->teachersFromJournal($date, $match);
         if (!$teachers) {
             throw new ApiError(
@@ -321,7 +306,6 @@ final class BarsTrainingJournal
                     . '».'
             );
         }
-
         $absent = array_column(
             array_filter($this->publicForm($form)['students'], static fn(array $s): bool => $s['absent']),
             'id'
@@ -345,17 +329,14 @@ final class BarsTrainingJournal
                 'БАРС принял запрос, но преподаватель в форме пока не обновился. Повторите проверку.'
             );
         }
-
         return ['saved' => true, 'teacher' => $match['teacher']];
     }
-
     private function plannedTeachers(array $form, array $lesson, bool $optional = false): array
     {
         $name = trim($lesson['teacherFullName'] ?? '' ?: $lesson['teacher']);
         if ($name === '' || BarsJournalSchedule::hasUnassignedTeacher($lesson)) {
             return [];
         }
-
         $available = BarsJournalSchedule::scheduledTeachers($form['teachers'], $name);
         if (!$available) {
             $available = BarsJournalSchedule::scheduledTeachers($form['choices']['Lesson_EmployeeID'], $name);
@@ -372,12 +353,10 @@ final class BarsTrainingJournal
                         if (!$optional) {
                             throw $error;
                         }
-
                         return [];
                     }
                 }
             }
-
             if (!$available) {
                 try {
                     $available = BarsJournalSchedule::scheduledTeachers($this->defaultTeachers($form['sheet'], $form['type']), $name);
@@ -390,17 +369,14 @@ final class BarsTrainingJournal
         }
         return count($available) === 1 ? $available : [];
     }
-
     private function defaultTeachers(string $sheet, string $type): array
     {
         $defaults = $this->client->journalJson(
             BarsLesson::BASE . 'JSON_Lesson_Default?asID=' . $sheet . '&ltID=' . $type,
             $this->referer
         );
-
         return BarsLesson::teachers($defaults['Lesson_Employee'] ?? []);
     }
-
     private function teachersFromSubjectSheets(array $form, array $lesson): array
     {
         $choices = $form['choices']['AttendanceSheetID'];
@@ -425,12 +401,9 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         $matches = BarsJournalSchedule::scheduledTeachers($teachers, $lesson['teacherFullName'] ?? '' ?: $lesson['teacher']);
-
         return count($matches) === 1 ? $matches : [];
     }
-
     private function teachersFromJournal(DateTimeImmutable $date, array $lesson): array
     {
         $name = $lesson['teacherFullName'] ?? '' ?: $lesson['teacher'];
@@ -454,7 +427,6 @@ final class BarsTrainingJournal
         $teachers = [];
         foreach (array_slice($candidates, 0, 3) as $candidate) {
             $day = new DateTimeImmutable($candidate['date'], $date->getTimezone());
-
             try {
                 $known = $this->readForm($day, ['lessonId' => $candidate['id']], [$candidate]);
                 $teachers += $known['teachers'];
@@ -464,12 +436,9 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         $matches = BarsJournalSchedule::scheduledTeachers($teachers, $name);
-
         return count($matches) === 1 ? $matches : [];
     }
-
     public function save(DateTimeImmutable $date, array $input): array
     {
         $existing = $this->day($date);
@@ -481,12 +450,9 @@ final class BarsTrainingJournal
                 'Пара или список студентов изменились. Откройте форму заново.'
             );
         }
-
         $this->writeForm($date, $input, $form, $existing);
-
         return ['saved' => true, 'source' => 'bars'];
     }
-
     public function sync(DateTimeImmutable $date, string $id, array $planned): array
     {
         foreach ($planned as $lesson) {
@@ -497,20 +463,17 @@ final class BarsTrainingJournal
                 ];
             }
         }
-
         $day = $this->range($date, $date, withAbsences: true);
         $comparison = BarsJournalSchedule::compare($planned, $day);
         $missing = array_column($comparison['days'][0]['missing'] ?? [], null, 'id');
         if (!isset($missing[$id])) {
             return ['status' => 'exists'];
         }
-
         $lesson = $missing[$id];
         $practice = BarsLesson::isTrainingPractice($lesson['title']);
         if (!$lesson['automatic'] && !$practice) {
             return ['status' => 'manual', 'reason' => 'Для этой пары нужно выбрать данные вручную.'];
         }
-
         $upstream = $this->upstreamForm($this->createPath());
         $sheets = $upstream['choices']['AttendanceSheetID'];
         if ($practice && $sheets && !BarsJournalSchedule::sheets($sheets, $lesson['title'])) {
@@ -519,7 +482,6 @@ final class BarsTrainingJournal
         if (!$lesson['automatic']) {
             return ['status' => 'manual', 'reason' => 'Для этой пары нужно выбрать данные вручную.'];
         }
-
         $choice = BarsJournalSchedule::choices($upstream['choices'], $lesson);
         if (in_array('', $choice, true)) {
             return [
@@ -527,7 +489,6 @@ final class BarsTrainingJournal
                 'reason' => 'Нет однозначного предмета, времени или типа в БАРС.',
             ];
         }
-
         $form = $this->readForm($date, $choice, createForm: $upstream);
         $teachers = $this->plannedTeachers($form, $lesson);
         if (!$teachers || $form['reviewStatus'] === '') {
@@ -536,7 +497,6 @@ final class BarsTrainingJournal
                 'reason' => 'Проверьте преподавателя из расписания и статус пары.',
             ];
         }
-
         $earlier = array_filter(
             $planned,
             static fn(array $row): bool => $row['start'] < $lesson['start'] && !BarsJournalSchedule::hasUnassignedTeacher($row) && (!BarsLesson::isTrainingPractice($row['title']) || BarsJournalSchedule::sheets($sheets, $row['title']))
@@ -548,7 +508,6 @@ final class BarsTrainingJournal
                 'reason' => 'Отметки предыдущей пары не подтверждены. Проверьте посещаемость вручную.',
             ];
         }
-
         $slot = BarsJournalSchedule::slotKey($lesson);
         $parallel = count(array_filter($planned, static fn(array $row): bool => BarsJournalSchedule::slotKey($row) === $slot)) > 1;
         $this->writeForm(
@@ -561,10 +520,8 @@ final class BarsTrainingJournal
             $day,
             parallel: $parallel
         );
-
         return ['status' => 'created'];
     }
-
     public function checkableSchedule(array $planned): array
     {
         if (
@@ -575,17 +532,14 @@ final class BarsTrainingJournal
         ) {
             return $planned;
         }
-
         try {
             $sheets = $this->upstreamForm($this->createPath())['choices']['AttendanceSheetID'];
         } catch (ApiError $error) {
             if ($error->status >= 500 || $error->errorCode === 'BARS_JOURNAL_ACCESS') {
                 return $planned;
             }
-
             throw $error;
         }
-
         return $sheets ? array_values(
             array_filter(
                 $planned,
@@ -593,7 +547,6 @@ final class BarsTrainingJournal
             )
         ) : $planned;
     }
-
     private function retryPreviousMarks(DateTimeImmutable $date, string $start, array $day, array $form, array $expected): ?array
     {
         for ($attempt = 0; $attempt < 2; ++$attempt) {
@@ -611,17 +564,14 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         return null;
     }
-
     private function previousMarks(DateTimeImmutable $date, string $start, array $day, array $form, array $expected): ?array
     {
         $earlier = array_filter($day, static fn(array $row): bool => $row['start'] < $start);
         if (!$earlier) {
             return $expected ? null : [];
         }
-
         $latest = max(array_column($earlier, 'start'));
         $expected = array_filter($expected, static fn(array $row): bool => $row['start'] >= $latest);
         if ($expected) {
@@ -647,7 +597,6 @@ final class BarsTrainingJournal
                 }
             }
         }
-
         $absent = [];
         foreach ($earlier as $row) {
             if ($row['start'] !== $latest) {
@@ -660,7 +609,6 @@ final class BarsTrainingJournal
             if (!$marks['complete']) {
                 return null;
             }
-
             foreach ($marks['items'] as $student) {
                 $person = $student['personKey'] ?? null;
                 if ($person === null) {
@@ -672,16 +620,13 @@ final class BarsTrainingJournal
                     if (count($matches) !== 1) {
                         return null;
                     }
-
                     $person = array_key_first($matches);
                 }
                 array_push($absent, ...$people[$person] ?? []);
             }
         }
-
         return array_values(array_unique($absent));
     }
-
     public function delete(DateTimeImmutable $date, string $lessonId): array
     {
         $before = array_column($this->day($date), null, 'id');
@@ -692,10 +637,8 @@ final class BarsTrainingJournal
                 'БАРС не разрешает удалить эту пару из журнала группы.'
             );
         }
-
         $path = BarsLesson::BASE . 'DeleteLesson?lesID=' . $lessonId . '&uip=tj';
         $form = BarsLesson::deletion($this->client->journalPage($path, $this->referer), $lessonId, $this->journal);
-
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $form['fields'], deleting: true);
         } catch (ApiError $error) {
@@ -703,7 +646,6 @@ final class BarsTrainingJournal
                 throw $error;
             }
         }
-
         try {
             $after = array_column($this->day($date), null, 'id');
             if (!isset($after[$lessonId])) {
@@ -711,14 +653,12 @@ final class BarsTrainingJournal
             }
         } catch (ApiError) {
         }
-
         throw new ApiError(
             502,
             'BARS_DELETE_UNCONFIRMED',
             'БАРС не подтвердил удаление. Обновите журнал и проверьте пару.'
         );
     }
-
     private function writeForm(
         DateTimeImmutable $date,
         array $input,
@@ -759,7 +699,6 @@ final class BarsTrainingJournal
             }
             $marks[$id] = true;
         }
-
         $matched = [];
         $groups = [];
         foreach ($form['roster'] as $group) {
@@ -773,7 +712,6 @@ final class BarsTrainingJournal
                 }
                 $students[] = $row;
             }
-
             $groups[] = [
                 'Students' => $students,
                 'Show' => $group['show'],
@@ -781,7 +719,6 @@ final class BarsTrainingJournal
                 'Checked' => false,
             ];
         }
-
         if (array_diff_key($marks, $matched)) {
             $this->invalidChoice();
         }
@@ -811,20 +748,17 @@ final class BarsTrainingJournal
                 'AttendanceSheetLessonStudentListSerialized' => json_encode(['AttendanceSheetLessonStudents' => $groups], JSON_THROW_ON_ERROR),
             ]
         );
-
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $fields);
         } catch (ApiError $error) {
             if ($inSlot === null || $error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
                 throw $error;
             }
-
             try {
                 $after = $this->day($date);
             } catch (ApiError) {
                 throw $error;
             }
-
             if (!array_filter($after, $inSlot)) {
                 throw new ApiError(
                     502,
@@ -835,17 +769,14 @@ final class BarsTrainingJournal
             }
         }
     }
-
     private function createPath(): string
     {
         return BarsLesson::BASE . 'CreateLesson?ownerID=' . $this->journal . '&uip=tj';
     }
-
     private function upstreamForm(string $path): array
     {
         return BarsLesson::form($this->client->journalPage($path, $this->referer), $path, $this->journal);
     }
-
     private function readForm(
         DateTimeImmutable $date,
         array $input,
@@ -876,7 +807,6 @@ final class BarsTrainingJournal
         if ($editing && $form['closed']) {
             throw new ApiError(409, 'BARS_LESSON_NOT_EDITABLE', 'Пара закрыта для редактирования в журнале БАРС.');
         }
-
         $choices = $form['choices'];
         $selected = array_map(static fn(array $ids): string => (string) ($ids[0] ?? ''), $form['selected']);
         if ($editing && $form['date'] !== $date->format('d.m.Y')) {
@@ -912,12 +842,11 @@ final class BarsTrainingJournal
         $status = $selected['LessonInfoStatusID'];
         $reviewStatus = '';
         foreach ($choices['LessonInfoStatusID'] as $id => $label) {
-            if (mb_strtolower(trim($label)) === 'на рассмотрении') {
+            if (BarsLesson::isUnderReview($label)) {
                 $reviewStatus = (string) $id;
                 break;
             }
         }
-
         $version = hash(
             'sha256',
             json_encode(
@@ -938,7 +867,6 @@ final class BarsTrainingJournal
                 JSON_THROW_ON_ERROR
             )
         );
-
         return $form + compact(
             'path',
             'sheet',
@@ -952,12 +880,10 @@ final class BarsTrainingJournal
             'version'
         );
     }
-
     private function canOpen(DateTimeImmutable $date, string $lesson, mixed $key): bool
     {
         return is_string($key) && preg_match('/^(\d{10})\.([a-f0-9]{64})$/D', $key, $match) === 1 && (int) $match[1] >= time() && hash_equals($this->openSignature($date, $lesson, (int) $match[1]), $match[2]);
     }
-
     private function openSignature(DateTimeImmutable $date, string $lesson, int $expires): string
     {
         return Crypto::hash(
@@ -975,7 +901,6 @@ final class BarsTrainingJournal
                 )
         );
     }
-
     private function option(array $input, string $key, string $field, array $choices, array $selected): string
     {
         $id = $input[$key] ?? $selected[$field];
@@ -984,7 +909,6 @@ final class BarsTrainingJournal
         }
         return (string) $id;
     }
-
     private function teacherIds(mixed $teachers, array $allowed): array
     {
         if (!is_array($teachers) || !array_is_list($teachers) || !$teachers || count($teachers) > 8) {
@@ -1010,30 +934,24 @@ final class BarsTrainingJournal
             }
             $ids[$id] = $id;
         }
-
         return array_values($ids);
     }
-
     public static function teacherQuery(array $input): string
     {
         $query = Input::text($input, 'q', 80);
         if (mb_strlen($query) < 2) {
             throw new ApiError(422, 'BARS_TEACHER_SEARCH', 'Введите хотя бы две буквы фамилии.');
         }
-
         return $query;
     }
-
     private function studentKey(string $sheet, string $id): string
     {
         return hash('sha256', $this->scope['externalGroup'] . ':' . $sheet . ':' . $id);
     }
-
     private function personKey(string $id): string
     {
         return Crypto::hash('journal-student:' . $this->scope['externalGroup'] . ':' . $id);
     }
-
     private function invalidChoice(): never
     {
         throw new ApiError(
