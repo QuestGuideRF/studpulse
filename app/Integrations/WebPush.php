@@ -1,32 +1,26 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
+use StudPulse\Domain\Notices;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Crypto;
-
 /**
  * Ведёт подписки Web Push, формирует доставки уведомлений и обрабатывает ответы push-сервисов.
  */
 final class WebPush
 {
     private static ?array $keys = null;
-
     public static function publicKey(): string
     {
         return self::keys()[1];
     }
-
     public static function endpoint(mixed $value): string
     {
         if (!is_string($value) || strlen($value) > 2048 || preg_match('/[\x00-\x20\x7f\\\\]/', $value)) {
             throw new ApiError(422, 'PUSH_ENDPOINT', 'Недопустимая подписка браузера.');
         }
-
         $url = parse_url($value);
         $host = strtolower($url['host'] ?? '');
         $path = $url['path'] ?? '';
@@ -47,10 +41,8 @@ final class WebPush
         ) {
             throw new ApiError(422, 'PUSH_ENDPOINT', 'Сервис уведомлений браузера не поддерживается.');
         }
-
         return $value;
     }
-
     public static function subscriptionKeys(mixed $value): array
     {
         if ($value === null) {
@@ -59,7 +51,6 @@ final class WebPush
         if (!is_array($value)) {
             throw self::invalidKeys();
         }
-
         foreach (['p256dh' => 65, 'auth' => 16] as $name => $length) {
             $key = $value[$name] ?? null;
             if (
@@ -70,10 +61,8 @@ final class WebPush
                 throw self::invalidKeys();
             }
         }
-
         return ['p256dh' => $value['p256dh'], 'auth' => $value['auth']];
     }
-
     private static function invalidKeys(): ApiError
     {
         return new ApiError(
@@ -82,7 +71,6 @@ final class WebPush
             'В подписке нет корректных ключей Web Push. Включите уведомления заново.'
         );
     }
-
     private static function encryptedSignal(array $keys, array $notice): string
     {
         $client = base64_decode(strtr($keys['p256dh'], '-_', '+/'), true);
@@ -90,20 +78,17 @@ final class WebPush
         if ($client[0] !== "\x04") {
             throw self::invalidKeys();
         }
-
         $spki = hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200') . $client;
         $peer = openssl_pkey_get_public("-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n");
         if (!$peer) {
             throw self::invalidKeys();
         }
-
         $private = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
         $ec = $private ? openssl_pkey_get_details($private)['ec'] ?? [] : [];
         $shared = $private ? openssl_pkey_derive($peer, $private, 32) : false;
         if ($shared === false || !isset($ec['x'], $ec['y'])) {
             throw new ApiError(503, 'PUSH_ENCRYPTION', 'PHP OpenSSL не смог зашифровать сигнал Web Push.');
         }
-
         $public = "\x04" . str_pad($ec['x'], 32, "\0", STR_PAD_LEFT) . str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
         $salt = random_bytes(16);
         $ikm = hash_hkdf('sha256', $shared, 32, "WebPush: info\0" . $client . $public, $auth);
@@ -118,13 +103,10 @@ final class WebPush
         if ($ciphertext === false) {
             throw new ApiError(503, 'PUSH_ENCRYPTION', 'Не удалось зашифровать сигнал Web Push.');
         }
-
         return $salt . pack('NC', 4096, strlen($public)) . $public . $ciphertext . $tag;
     }
-
-    public static function send(string $endpoint, array $keys = [], array $notice = []): int
+    private static function send(string $endpoint, array $keys, array $notice): int
     {
-        $endpoint = self::endpoint($endpoint);
         $host = strtolower(parse_url($endpoint, PHP_URL_HOST));
         $origin = 'https://' . $host;
         $apple = str_ends_with($host, '.push.apple.com');
@@ -135,7 +117,6 @@ final class WebPush
                 'Для отправки Web Push нужны расширения PHP curl и openssl.'
             );
         }
-
         $body = $keys ? self::encryptedSignal($keys, $notice) : '';
         if ($apple && $body === '') {
             throw new ApiError(
@@ -144,19 +125,11 @@ final class WebPush
                 'У старой подписки Apple нет ключей шифрования. Откройте StudPulse с экрана «Домой» и обновите подписку.'
             );
         }
-
         $headers = [
             'TTL: 1800',
             'Authorization: ' . self::authorization($origin),
             'Content-Length: ' . strlen($body),
         ];
-        $type = $notice['type'] ?? '';
-        if ($type === 'mpei_mail') {
-            $headers[] = 'Urgency: high';
-        }
-        if (!$apple && !isset($notice['id']) && $type !== 'push_test') {
-            $headers[] = $type === 'mpei_mail' ? 'Topic: studpulse-mail' : 'Topic: studpulse';
-        }
         $headers = [
             ...$headers,
             ...$body === '' ? ['Content-Type:'] : ['Content-Type: application/octet-stream', 'Content-Encoding: aes128gcm'],
@@ -165,7 +138,6 @@ final class WebPush
         if ($ch === false) {
             throw new ApiError(503, 'PUSH_NETWORK', 'Не удалось открыть соединение с сервисом Web Push.');
         }
-
         $response = '';
         $apnsId = null;
         curl_setopt_array(
@@ -188,7 +160,6 @@ final class WebPush
                 },
                 CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$response): int {
                     $response .= substr($chunk, 0, max(0, 2048 - strlen($response)));
-
                     return strlen($chunk);
                 },
             ]
@@ -262,10 +233,8 @@ final class WebPush
         }
         return $status;
     }
-
-    public static function deliver(array $device, ?array $entry = null, bool $mail = false): bool
+    private static function subscription(array $entry): array
     {
-        $keys = [$device['id'], $device['endpoint_ciphertext']];
         if (!extension_loaded('sodium')) {
             throw new ApiError(
                 503,
@@ -273,15 +242,13 @@ final class WebPush
                 'В PHP отсутствует расширение sodium для чтения подписки Web Push.'
             );
         }
-
         try {
-            $cipher = $device['endpoint_ciphertext'];
+            $cipher = $entry['endpoint_ciphertext'];
             if (!str_contains($cipher, '.')) {
                 throw new \RuntimeException('Invalid subscription envelope');
             }
-
             $endpoint = Crypto::decrypt($cipher);
-            $storedKeys = json_decode(Crypto::decrypt($device['keys_encrypted']), true, 8, JSON_THROW_ON_ERROR);
+            $storedKeys = json_decode(Crypto::decrypt($entry['keys_encrypted']), true, 8, JSON_THROW_ON_ERROR);
         } catch (\RuntimeException | \SodiumException | \JsonException) {
             throw new ApiError(
                 503,
@@ -289,48 +256,25 @@ final class WebPush
                 'Сервер не смог прочитать подписку Web Push. Проверьте настройки шифрования сайта и планировщика.'
             );
         }
-
-        $notice = $entry ? self::payload($entry) : self::testNotice();
-        if (
-            in_array(
-                self::send($endpoint, $storedKeys ? self::subscriptionKeys($storedKeys) : [], $notice),
-                [404, 410],
-                true
-            )
-        ) {
-            DB::run('DELETE FROM push_subscriptions WHERE id=? AND endpoint_ciphertext=?', $keys);
-
+        return [self::endpoint($endpoint), self::subscriptionKeys($storedKeys ?: null)];
+    }
+    private static function deliver(array $entry, array $subscription, array &$mailCounts): bool
+    {
+        [$endpoint, $keys] = $subscription;
+        $device = [$entry['device_id'], $entry['endpoint_ciphertext'], $entry['session_id']];
+        if (in_array(self::send($endpoint, $keys, self::payload($entry, $mailCounts)), [404, 410], true)) {
+            DB::run('DELETE FROM push_subscriptions WHERE id=? AND endpoint_ciphertext=? AND session_id=?', $device);
             return false;
         }
-        if ($entry !== null) {
-            DB::transaction(
-                static function () use ($entry, $device, $keys, $mail): void {
-                    $through = $entry['created_at'];
-                    $column = $mail ? 'last_mail_success_at' : 'last_success_at';
-                    if (!empty($entry['record_delivery'])) {
-                        DB::run(
-                            'INSERT IGNORE INTO push_deliveries(subscription_id,notification_id) SELECT id,? FROM push_subscriptions
-                    WHERE id=? AND endpoint_ciphertext=? AND session_id=? AND enabled=1',
-                            [$entry['id'], ...$keys, $device['session_id']]
-                        );
-                    }
-                    if (
-                        empty($entry['inline'])
-                        && (empty($entry['record_delivery']) || (int) $entry['same_time'] === 1)
-                    ) {
-                        DB::run(
-                            "UPDATE push_subscriptions SET $column=GREATEST(COALESCE($column,?),?)
-                    WHERE id=? AND endpoint_ciphertext=? AND session_id=? AND enabled=1",
-                            [$through, $through, ...$keys, $device['session_id']]
-                        );
-                    }
-                }
-            );
-        }
+        DB::run(
+            'INSERT IGNORE INTO push_deliveries(subscription_id,notification_id)
+            SELECT p.id,n.id FROM push_subscriptions p JOIN notifications n ON n.id=? AND n.recipient_user_id=p.user_id
+            WHERE p.id=? AND p.endpoint_ciphertext=? AND p.session_id=? AND p.enabled=1',
+            [$entry['id'], ...$device]
+        );
         return true;
     }
-
-    private static function payload(array $entry): array
+    private static function payload(array $entry, array &$mailCounts): array
     {
         $type = $entry['type'];
         $clean = static fn(string $value, int $max): string => mb_substr(trim(preg_replace('/[\x00-\x1f\x7f]/u', ' ', $value) ?? ''), 0, $max);
@@ -340,13 +284,16 @@ final class WebPush
             $sender = $clean($address ?: $entry['body'], 100) ?: 'Отправитель не указан';
             $mailCount = null;
             if (preg_match('/^mpei-mail:([a-f0-9]{64}):/D', $entry['dedupe_key'], $match)) {
-                $mailCount = MpeiMailCache::unread([$entry['recipient_user_id'], $match[1], 'inbox']);
+                $mailbox = $entry['recipient_user_id'] . ':' . $match[1];
+                if (!array_key_exists($mailbox, $mailCounts)) {
+                    $mailCounts[$mailbox] = MpeiMailCache::unread([$entry['recipient_user_id'], $match[1], 'inbox']);
+                }
+                $mailCount = $mailCounts[$mailbox];
                 if ($mailCount === null && !empty($entry['pending_count'])) {
                     $mailCount = (int) $entry['pending_count'];
                 }
             }
             $details = (bool) $entry['details_allowed'] ? ['title' => $sender, 'body' => $subject] : [];
-
             return ['type' => $type, 'id' => $entry['id'], 'mailCount' => $mailCount] + $details;
         }
         $bars = str_starts_with($type, 'bars_');
@@ -363,7 +310,7 @@ final class WebPush
             ],
             true
         ) ? ['section' => $entry['related_type']] : [];
-        if (preg_match('/^[a-f0-9-]{36}$/iD', (string) ($entry['related_id'] ?? ''))) {
+        if ($type !== 'push_test' && preg_match('/^[a-f0-9-]{36}$/iD', (string) ($entry['related_id'] ?? ''))) {
             $route['target'] = $entry['related_id'];
         }
         if ($type === 'market') {
@@ -372,10 +319,18 @@ final class WebPush
                 return ['type' => $type, 'id' => $entry['id'], 'title' => 'СтудМаркет'] + $route;
             }
         }
-        if ($bars && !(bool) $entry['details_allowed']) {
-            return ['type' => $type, 'id' => $entry['id']] + $route;
+        if ($type === 'control_reminder') {
+            $date = (string) ($entry['related_id'] ?? '');
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)) {
+                $route['target'] = $date;
+            }
+            if (!(bool) $entry['details_allowed']) {
+                return ['type' => $type, 'id' => $entry['id'], 'title' => 'Завтра контрольное мероприятие'] + $route;
+            }
         }
-
+        if (!(bool) $entry['details_allowed']) {
+            return ['type' => $type, 'id' => $entry['id']] + ($bars ? [] : ['title' => 'StudPulse']) + $route;
+        }
         return [
             'type' => $type,
             'id' => $entry['id'],
@@ -383,69 +338,60 @@ final class WebPush
             'body' => $clean($entry['body'], 160),
         ] + $route;
     }
-
-    public static function testNotice(): array
-    {
-        return [
-            'type' => 'push_test',
-            'title' => 'Проверка уведомлений',
-            'body' => 'Сообщу о новых оценках и пропусках',
-        ];
-    }
-
     /**
      * Обрабатывает ожидающие отправки после записи уведомлений. Итог доставки учитывает доступность
      * подписки и необходимость повторной попытки.
      */
-    public static function deliverPending(?string $publication = null): array
+    public static function deliverPending(): array
     {
-        $scheduled = $publication === null;
-        $standard = "((n.read_at IS NULL OR (LEFT(n.type,5)='bars_')) AND (n.type='market' OR p.last_success_at IS NULL OR n.created_at>p.last_success_at))";
-        $mail = "n.type='mpei_mail'";
         $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
-        $pending = "((NOT ($mail) AND $standard) OR ($mail AND (p.last_mail_success_at IS NULL OR n.created_at>p.last_mail_success_at)))";
-        $publicationFilter = $scheduled ? '' : ' AND n.dedupe_key=?';
-        $excludeDelivered = " AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.subscription_id=p.id AND d.notification_id=n.id)";
+        $materials = Notices::materialVisible('n', 'p.user_id');
+        $controls = Notices::controlVisible('n');
+        $preference = 'CASE n.type';
+        foreach (Notices::PREFERENCES as $type => $name) {
+            $preference .= " WHEN '$type' THEN '$.notifications.$name'";
+        }
+        $preference .= " ELSE '$.notifications.always' END";
         $eligible = "FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
             JOIN users u ON u.id=p.user_id AND u.status='active'
             LEFT JOIN user_preferences pref ON pref.user_id=u.id
             JOIN notifications n ON n.recipient_user_id=p.user_id AND n.created_at>=p.subscribed_at
             WHERE p.enabled=1 AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
             AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY)
-            AND n.type<>'push_test'
+            AND (n.type<>'push_test' OR (n.related_type='pushSubscription' AND n.related_id=p.id))
+            AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.subscription_id=p.id AND d.notification_id=n.id)
             AND (n.type<>'market' OR n.dedupe_key NOT LIKE 'market-new:%' OR pref.preferences->>'$.notifications.marketNewTasks'='true')
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,CASE n.type
-                WHEN 'bars_grade' THEN '$.notifications.newGrades'
-                WHEN 'bars_retake' THEN '$.notifications.retakes'
-                WHEN 'bars_grade_change' THEN '$.notifications.gradeChanges'
-                WHEN 'bars_absence' THEN '$.notifications.absences'
-                WHEN 'bars_assessment' THEN '$.notifications.assessments'
-                WHEN 'bars_thanks' THEN '$.notifications.barsThanks'
-                WHEN 'bars_order' THEN '$.notifications.barsOrders'
-                WHEN 'bars_discipline' THEN '$.notifications.barsDiscipline'
-                WHEN 'bars_event' THEN '$.notifications.barsEvents'
-                WHEN 'bars_status' THEN '$.notifications.barsStatus'
-                WHEN 'bars_other' THEN '$.notifications.barsOther'
-                WHEN 'mpei_mail' THEN '$.notifications.mail'
-                WHEN 'material' THEN '$.notifications.materials'
-                WHEN 'homework' THEN '$.notifications.homework'
-                WHEN 'announcement' THEN '$.notifications.announcements'
-                WHEN 'reminder' THEN '$.notifications.reminders'
-                WHEN 'schedule_change' THEN '$.notifications.scheduleChanges'
-                ELSE '$.notifications.always'
-            END)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true' AND $pending AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
+            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,$preference)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true'
+            AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
             AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
+            AND $materials AND $controls
+            AND (n.related_type<>'homework' OR n.related_type IS NULL OR EXISTS (
+                SELECT 1 FROM homework h WHERE h.id=n.related_id AND h.deleted_at IS NULL
+                    AND (n.type<>'deadline' OR (h.due_at>UTC_TIMESTAMP(6)
+                        AND n.dedupe_key=CONCAT('deadline:',h.id,':',h.revision,':',u.id)
+                        AND NOT EXISTS (SELECT 1 FROM homework_completions hc WHERE hc.homework_id=h.id AND hc.user_id=u.id)))
+                    AND (
+                    (h.group_id IS NULL AND h.term_id IS NULL AND h.author_user_id=u.id)
+                    OR EXISTS (SELECT 1 FROM group_memberships m WHERE m.user_id=u.id AND m.group_id=h.group_id
+                        AND m.term_id=h.term_id AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6))
+                )
+            ))
+            AND (n.type<>'announcement' OR EXISTS (
+                SELECT 1 FROM group_announcements a JOIN group_memberships m ON m.group_id=a.group_id AND m.term_id=a.term_id
+                WHERE a.id=n.related_id AND a.deleted_at IS NULL AND m.user_id=u.id
+                    AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
+            ))
             AND (n.type<>'journal' OR EXISTS(SELECT 1 FROM headman_class_drafts d JOIN group_memberships gm
                 ON gm.group_id=d.group_id AND gm.term_id=d.term_id AND gm.user_id=u.id
-                WHERE d.id=n.related_id AND gm.role IN ('headman','deputy') AND gm.valid_from<=UTC_TIMESTAMP(6) AND gm.valid_to>UTC_TIMESTAMP(6)))$excludeDelivered$publicationFilter";
-        $hasMail = $scheduled ? "MAX($mail)" : '0';
-        $params = $scheduled ? [] : [$publication];
+                WHERE d.id=n.related_id AND d.state='local_draft' AND gm.role IN ('headman','deputy')
+                AND gm.valid_from<=UTC_TIMESTAMP(6) AND gm.valid_to>UTC_TIMESTAMP(6)
+                AND NOT EXISTS (SELECT 1 FROM headman_attendance_drafts ad
+                    WHERE ad.class_draft_id=d.id AND ad.status IN ('recorded','submitted'))))";
         $devices = DB::all(
-            "SELECT p.id,$hasMail AS has_mail $eligible GROUP BY p.id
-            ORDER BY has_mail DESC,SHA2(CONCAT(p.id,FLOOR(UNIX_TIMESTAMP()/60)),256) LIMIT 100",
-            $params
+            "SELECT p.id,MAX(n.type='mpei_mail') AS has_mail $eligible GROUP BY p.id
+            ORDER BY SHA2(CONCAT(p.id,FLOOR(UNIX_TIMESTAMP()/60)),256) LIMIT 100"
         );
-        $deadline = microtime(true) + ($scheduled ? 20 : 7);
+        $deadline = microtime(true) + 20;
         $result = [
             'sent' => 0,
             'mailSent' => 0,
@@ -455,6 +401,7 @@ final class WebPush
             'mailCandidates' => array_sum(array_column($devices, 'has_mail')),
             'errors' => [],
         ];
+        $mailCounts = [];
         foreach ($devices as ['id' => $id, 'has_mail' => $hasMail]) {
             if (microtime(true) >= $deadline) {
                 break;
@@ -463,40 +410,28 @@ final class WebPush
             if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired']) {
                 continue;
             }
-
             try {
-                foreach ($hasMail ? [true, false] : [false] as $isMail) {
+                $mailCount = $hasMail ? ",SUM(n.type='mpei_mail' AND n.read_at IS NULL) OVER () AS pending_count" : '';
+                $entries = DB::all(
+                    "SELECT p.id AS device_id,p.session_id,p.endpoint_ciphertext,p.keys_encrypted,
+                    COALESCE(pref.preferences->>'$.notifications.pushDetails','true')='true' AS details_allowed,
+                    n.id,n.type,n.title,n.body,n.related_type,n.related_id,n.dedupe_key,n.recipient_user_id$mailCount
+                    $eligible AND p.id=? ORDER BY n.created_at,n.id LIMIT 8",
+                    [$id]
+                );
+                $subscription = null;
+                foreach ($entries as $entry) {
                     if (microtime(true) >= $deadline) {
                         break;
                     }
-                    $typeFilter = $isMail ? " AND $mail" : " AND NOT ($mail)";
-                    $device = DB::one(
-                        "SELECT p.id,p.session_id,p.endpoint_ciphertext,p.keys_encrypted,
-                        COALESCE(pref.preferences->>'$.notifications.pushDetails','true')='true' AS details_allowed,
-                        n.id AS notice_id,n.type,n.title,n.body,n.related_type,n.related_id,n.dedupe_key,n.created_at,n.recipient_user_id,
-                        SUM(n.read_at IS NULL) OVER () AS pending_count, COUNT(*) OVER (PARTITION BY n.created_at) AS same_time
-                        $eligible$typeFilter AND p.id=? ORDER BY n.created_at,n.id LIMIT 1",
-                        [...$params, $id]
-                    );
-                    if (!$device) {
-                        continue;
-                    }
-                    $entry = array_replace(
-                        $device,
-                        [
-                            'id' => $device['notice_id'],
-                            'inline' => !$scheduled,
-                            'record_delivery' => true,
-                        ]
-                    );
-
                     try {
-                        if (!self::deliver($device, $entry, $isMail)) {
+                        $subscription ??= self::subscription($entry);
+                        if (!self::deliver($entry, $subscription, $mailCounts)) {
                             $result['expired']++;
                             break;
                         }
                         $result['sent']++;
-                        if ($isMail) {
+                        if ($entry['type'] === 'mpei_mail') {
                             $result['mailSent']++;
                         }
                     } catch (ApiError $error) {
@@ -514,25 +449,33 @@ final class WebPush
                             )
                         );
                         $result['errors'][$key] = ($result['errors'][$key] ?? 0) + 1;
+                        if ($subscription === null || $error->errorCode === 'PUSH_QUOTA') {
+                            break;
+                        }
                     }
                 }
             } finally {
                 DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
             }
         }
-
         return $result;
     }
-
     public static function authorization(string $origin): string
     {
+        // Подпись VAPID общая для сервиса в пределах одного прохода cron.
+        // Шифрование сообщения по-прежнему выполняется отдельно для каждой подписки.
+        static $tokens = [];
+        $now = time();
+        if (($tokens[$origin]['until'] ?? 0) > $now) {
+            return $tokens[$origin]['header'];
+        }
         [$key, $public] = self::keys();
         $claim = self::encode('{"typ":"JWT","alg":"ES256"}') . '.'
             . self::encode(
                 json_encode(
                     [
                         'aud' => $origin,
-                        'exp' => time() + 3600,
+                        'exp' => $now + 3600,
                         'sub' => rtrim(Config::get('APP_BASE_URL'), '/'),
                     ],
                     JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES
@@ -541,12 +484,11 @@ final class WebPush
         if (!openssl_sign($claim, $der, $key, OPENSSL_ALGO_SHA256)) {
             throw new ApiError(503, 'PUSH_KEYS', 'Не удалось подписать запрос ключом Web Push.');
         }
-
         $signature = self::ecdsaSignature($der);
-
-        return 'vapid t=' . $claim . '.' . self::encode($signature) . ', k=' . $public;
+        $header = 'vapid t=' . $claim . '.' . self::encode($signature) . ', k=' . $public;
+        $tokens[$origin] = ['header' => $header, 'until' => $now + 300];
+        return $header;
     }
-
     private static function keys(): array
     {
         if (!extension_loaded('openssl')) {
@@ -555,7 +497,6 @@ final class WebPush
         if (self::$keys !== null) {
             return self::$keys;
         }
-
         $public = Config::get('WEB_PUSH_VAPID_PUBLIC_KEY');
         $private = Config::get('WEB_PUSH_VAPID_PRIVATE_KEY');
         if ($public !== '' || $private !== '') {
@@ -563,7 +504,6 @@ final class WebPush
             if ($raw === false || strlen($raw) !== 32 || $public === '') {
                 throw new ApiError(503, 'PUSH_KEYS', 'Пара ключей Web Push настроена некорректно.');
             }
-
             $sec1 = hex2bin('30310201010420') . $raw . hex2bin('a00a06082a8648ce3d030107');
             $key = openssl_pkey_get_private("-----BEGIN EC PRIVATE KEY-----\n" . chunk_split(base64_encode($sec1), 64, "\n") . "-----END EC PRIVATE KEY-----\n");
         } else {
@@ -574,7 +514,6 @@ final class WebPush
                     'В PHP отсутствует расширение sodium для чтения ключа Web Push.'
                 );
             }
-
             $key = self::installationKey();
         }
         $details = $key ? openssl_pkey_get_details($key) : false;
@@ -582,33 +521,27 @@ final class WebPush
         if (($ec['curve_name'] ?? '') !== 'prime256v1' || !isset($ec['x'], $ec['y'])) {
             throw new ApiError(503, 'PUSH_KEYS', 'Не удалось загрузить ключ Web Push.');
         }
-
         $derived = self::encode("\x04" . str_pad($ec['x'], 32, "\0", STR_PAD_LEFT) . str_pad($ec['y'], 32, "\0", STR_PAD_LEFT));
         if ($public !== '' && !hash_equals(rtrim($public, '='), $derived)) {
             throw new ApiError(503, 'PUSH_KEYS', 'Ключи Web Push не совпадают.');
         }
-
         return self::$keys = [$key, $derived];
     }
-
     private static function installationKey(): \OpenSSLAsymmetricKey
     {
         $dir = Config::storage() . '/push';
         if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw new ApiError(503, 'PUSH_STORAGE', 'Хранилище Web Push недоступно.');
         }
-
         $path = $dir . '/vapid.key';
         $file = @fopen($path, 'c+b');
         if (!$file) {
             throw new ApiError(503, 'PUSH_STORAGE', 'Хранилище Web Push недоступно.');
         }
-
         try {
             if (!flock($file, LOCK_EX)) {
                 throw new ApiError(503, 'PUSH_STORAGE', 'Ключ Web Push занят. Повторите попытку.');
             }
-
             $saved = stream_get_contents($file);
             if ($saved === false) {
                 throw new ApiError(503, 'PUSH_STORAGE', 'Не удалось прочитать хранилище ключа Web Push.');
@@ -618,7 +551,6 @@ final class WebPush
                 if (!$key || !openssl_pkey_export($key, $pem)) {
                     throw new ApiError(503, 'PUSH_KEYS', 'PHP OpenSSL не смог создать ключ Web Push.');
                 }
-
                 $encoded = Crypto::encrypt($pem);
                 chmod($path, 0600);
                 if (fwrite($file, $encoded) !== strlen($encoded) || !fflush($file)) {
@@ -627,12 +559,10 @@ final class WebPush
                 }
                 return $key;
             }
-
             try {
                 if (!str_contains($saved, '.')) {
                     throw new \RuntimeException('Invalid VAPID key envelope');
                 }
-
                 $key = openssl_pkey_get_private(Crypto::decrypt($saved));
             } catch (\RuntimeException | \SodiumException) {
                 throw new ApiError(
@@ -641,43 +571,35 @@ final class WebPush
                     'Не удалось прочитать ключ Web Push. Проверьте конфигурацию шифрования сайта и планировщика.'
                 );
             }
-
             if (!$key) {
                 throw new ApiError(503, 'PUSH_KEYS', 'PHP OpenSSL не смог загрузить ключ Web Push.');
             }
-
             return $key;
         } finally {
             fclose($file);
         }
     }
-
     private static function ecdsaSignature(string $der): string
     {
         if (strlen($der) < 8 || $der[0] !== "\x30" || ord($der[1]) !== strlen($der) - 2) {
             throw new ApiError(503, 'PUSH_KEYS', 'PHP OpenSSL вернул некорректную подпись Web Push.');
         }
-
         $offset = 2;
         $result = '';
         for ($i = 0; $i < 2; ++$i) {
             if (($der[$offset] ?? '') !== "\x02" || !isset($der[$offset + 1])) {
                 throw new ApiError(503, 'PUSH_KEYS', 'PHP OpenSSL вернул некорректную подпись Web Push.');
             }
-
             $length = ord($der[$offset + 1]);
             $integer = ltrim(substr($der, $offset + 2, $length), "\0");
             if ($length < 1 || $length > 33 || strlen($integer) > 32 || $offset + 2 + $length > strlen($der)) {
                 throw new ApiError(503, 'PUSH_KEYS', 'PHP OpenSSL вернул некорректную подпись Web Push.');
             }
-
             $result .= str_pad($integer, 32, "\0", STR_PAD_LEFT);
             $offset += 2 + $length;
         }
-
         return $result;
     }
-
     private static function encode(string $value): string
     {
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
