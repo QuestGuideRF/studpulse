@@ -1,11 +1,7 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Http\ApiError;
-
 /**
  * Связывает загруженный PDF с конкретным .draw и проверяет его перед отправкой в Google Drive.
  */
@@ -17,7 +13,6 @@ final class BackupPdf
             && !empty($book['sha256'])
             && ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true) !== null;
     }
-
     /**
      * Возвращает заблокированный поток, идентификатор загрузки и проверенный SHA-256.
      * Храним один временный файл до подтверждения Google. Повторы снова сверяют все байты.
@@ -33,7 +28,6 @@ final class BackupPdf
         if ($upload === null) {
             return null;
         }
-
         try {
             $file = ArchiveUploads::open($owner, $id, $upload, $stamp, $archiveSha, 'pdf', $sha256);
         } catch (ApiError $error) {
@@ -42,7 +36,6 @@ final class BackupPdf
             }
             throw $error;
         }
-
         $invalid = false;
         try {
             if (
@@ -62,7 +55,6 @@ final class BackupPdf
             throw $error;
         }
     }
-
     private static function pageDimensions($archive, array $book): array
     {
         $manifest = Archives::backupManifest($archive, $book);
@@ -79,14 +71,12 @@ final class BackupPdf
         }
         return $dimensions;
     }
-
     public static function discardConfirmed(string $owner, array $book, ?string $upload): void
     {
         $upload ??= ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true);
         if ($upload !== null) {
             ArchiveUploads::finish($owner, $upload, $book['id'], $book['stamp'], $book['sha256'], 'pdf');
         }
-
         // До перехода на проверку временных загрузок планировщик сохранял отдельный файл рядом с .draw.
         $directory = ArchiveFiles::directory($owner);
         if ($directory !== null && ArchiveFiles::validKey($book['archive_key'] ?? '')) {
@@ -96,7 +86,6 @@ final class BackupPdf
             }
         }
     }
-
     public static function runtime(): array
     {
         return [
