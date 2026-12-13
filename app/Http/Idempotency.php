@@ -1,14 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Integrations\MpeiMailConnections;
 use StudPulse\Security\Auth;
 use StudPulse\Security\Crypto;
-
 /**
  * Связывает ключ операции с владельцем, содержимым запроса и подтверждённым ответом.
  */
@@ -29,18 +25,16 @@ final class Idempotency
         if (!preg_match('/^[A-Za-z0-9_-]{16,100}$/', $key)) {
             throw new ApiError(400, 'IDEMPOTENCY_REQUIRED', 'Укажите Idempotency-Key (16–100 символов)');
         }
-
         $fileFingerprints = [];
         foreach (Request::uploadedFiles() as $upload) {
             $temporaryPath = $upload['tmp_name'] ?? null;
-            $checksum = is_string($temporaryPath) && is_uploaded_file($temporaryPath) ? hash_file('sha256', $temporaryPath) : null;
+            $checksum = is_string($temporaryPath) && is_uploaded_file($temporaryPath) ? Request::uploadHash($temporaryPath) : null;
             if (isset($_FILES['file'])) {
                 $fileFingerprints['file'] = $checksum;
             } else {
                 $fileFingerprints[] = [$upload['name'] ?? null, $checksum, $upload['error'] ?? null];
             }
         }
-
         $market = str_starts_with($r->path, '/api/v1/market/');
         $membership = $market ? null : $journal ?? $a->membership;
         $permissionContext = [
@@ -60,18 +54,18 @@ final class Idempotency
         $requestHash = $privateBrowserRequest ? Crypto::hash($a->session['id'] . ':' . $payload) : hash('sha256', $payload);
         $keyHash = hash('sha256', $key);
         $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash) {
-            DB::run(
+            $created = DB::run(
                 'INSERT IGNORE INTO idempotency_keys(user_id,key_hash,request_hash,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 DAY))',
                 [$a->user['id'], $keyHash, $requestHash]
-            );
-            $receipt = DB::one(
-                'SELECT * FROM idempotency_keys WHERE user_id=? AND key_hash=? FOR UPDATE',
+            )->rowCount();
+            $receipt = $created ? null : DB::one(
+                'SELECT request_hash,response_json FROM idempotency_keys WHERE user_id=? AND key_hash=? FOR UPDATE',
                 [$a->user['id'], $keyHash]
             );
-            if (!hash_equals($receipt['request_hash'], $requestHash)) {
+            if (!$created && (!$receipt || !hash_equals($receipt['request_hash'], $requestHash))) {
                 throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Этот ключ уже использован для другого запроса');
             }
-            if ($receipt['response_json'] !== null) {
+            if (isset($receipt['response_json'])) {
                 $cachedResponse = json_decode($receipt['response_json'], true, 32, JSON_THROW_ON_ERROR);
                 if (str_starts_with($r->path, '/api/v1/mail/drafts/') && isset($cachedResponse['sealed'])) {
                     $reply = json_decode(Crypto::decrypt($cachedResponse['sealed']), true, 32, JSON_THROW_ON_ERROR);
@@ -81,7 +75,6 @@ final class Idempotency
                     if (!MpeiMailConnections::find($a->session['id'])) {
                         throw new ApiError(403, 'MPEI_MAIL_CONNECT', 'Подключение к почте уже завершено.');
                     }
-
                     return $reply['result'];
                 }
                 return $cachedResponse;
@@ -120,21 +113,18 @@ final class Idempotency
                 $cachedResponse = ['sealed' => Crypto::encrypt(json_encode(['hash' => $keyHash, 'result' => $result], JSON_THROW_ON_ERROR))];
             }
             DB::run(
-                'UPDATE idempotency_keys SET response_json=?,response_status=200 WHERE user_id=? AND key_hash=?',
+                'UPDATE idempotency_keys SET response_json=? WHERE user_id=? AND key_hash=?',
                 [json_encode($cachedResponse, JSON_THROW_ON_ERROR), $a->user['id'], $keyHash]
             );
-
             return $result;
         };
         if (!$external && !$market) {
             return DB::transaction($executeOnce);
         }
-
         $lockName = 'idem:' . substr(hash('sha256', $a->user['id'] . $keyHash), 0, 59);
         if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lockName])['acquired']) {
             throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Запрос ещё выполняется');
         }
-
         try {
             return $external ? $executeOnce() : DB::transaction($executeOnce);
         } finally {
