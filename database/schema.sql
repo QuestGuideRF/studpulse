@@ -1091,7 +1091,7 @@ CREATE TABLE `draw_catalog` (
   CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-CREATE TABLE `market_settings` (
+CREATE TABLE `market_category_lock` (
   `id` int unsigned NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -1176,28 +1176,19 @@ CREATE TABLE `market_orders` (
   `subject` varchar(120) NOT NULL,
   `category` varchar(80) NOT NULL,
   `price` int unsigned NOT NULL,
-  `fee_bps` int unsigned NOT NULL,
-  `total` int unsigned NOT NULL,
-  `reward` int unsigned NOT NULL,
-  `cost` int unsigned NOT NULL,
   `due_at` datetime NOT NULL,
   `duration_days` smallint unsigned,
-  `status` enum('choosing','awaiting_payment','paid','in_progress','submitted','revision','disputed','completed','cancelled','refund','awaiting_acceptance','negotiating') NOT NULL,
-  `payment` enum('unpaid','pending','held','payable','released','refunding','refunded') NOT NULL DEFAULT 'unpaid',
-  `mode` enum('off','sandbox','test','live','direct') NOT NULL,
+  `status` enum('choosing','awaiting_acceptance','negotiating','in_progress','submitted','revision','disputed','completed','cancelled','archived') NOT NULL,
   `extension_by` char(36) DEFAULT NULL,
   `extension_at` datetime(6) DEFAULT NULL,
   `review_at` datetime(6) DEFAULT NULL,
   `accepted_at` datetime(6) DEFAULT NULL,
   `completed_at` datetime(6) DEFAULT NULL,
   `warranty_until` datetime(6) DEFAULT NULL,
-  `deal_expires` datetime(6) DEFAULT NULL,
   `support` tinyint NOT NULL DEFAULT 0,
   `version` int unsigned NOT NULL DEFAULT 1,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  `checkout_until` datetime(6) DEFAULT NULL,
-  `checkout_closed` tinyint NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `orders_response_id` (`response_id`),
   KEY `orders_listing_id_status` (`listing_id`,`status`),
@@ -1205,12 +1196,8 @@ CREATE TABLE `market_orders` (
   KEY `orders_performer_user_id_updated_at` (`performer_user_id`,`updated_at`),
   KEY `orders_status_review_at` (`status`,`review_at`),
   KEY `orders_status_due_at` (`status`,`due_at`),
-  KEY `orders_mode_created_at` (`mode`,`created_at`),
-  KEY `orders_mode_completed_at` (`mode`,`completed_at`),
-  KEY `orders_payment_mode` (`payment`,`mode`),
-  KEY `orders_checkout_deadline` (`status`,`checkout_closed`,`checkout_until`,`id`,`payment`),
+  KEY `orders_created_at` (`created_at`),
   CONSTRAINT `sp_orders_price` CHECK (price >= 100 AND price <= 10000000),
-  CONSTRAINT `sp_orders_reward` CHECK (reward > 0),
   CONSTRAINT `sp_orders_listing_id` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
   CONSTRAINT `sp_orders_response_id` FOREIGN KEY (`response_id`) REFERENCES `market_responses` (`id`),
   CONSTRAINT `sp_orders_customer_user_id` FOREIGN KEY (`customer_user_id`) REFERENCES `users` (`id`),
@@ -1407,12 +1394,12 @@ CREATE TRIGGER market_audit_no_delete BEFORE DELETE ON market_audit FOR EACH ROW
 SET @market_original_sql_mode = @@SESSION.sql_mode;
 SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES',@@SESSION.sql_mode), @@SESSION.sql_mode,
   CONCAT_WS(',',NULLIF(@@SESSION.sql_mode,''),'STRICT_ALL_TABLES'));
-CREATE TRIGGER market_orders_immutable_terms BEFORE UPDATE ON market_orders FOR EACH ROW SET NEW.price=IF(NEW.price=OLD.price AND NEW.total=OLD.total AND NEW.reward=OLD.reward AND NEW.cost=OLD.cost AND NEW.fee_bps=OLD.fee_bps AND NEW.mode=OLD.mode AND NEW.listing_id=OLD.listing_id AND NEW.customer_user_id=OLD.customer_user_id,OLD.price,NULL);
+CREATE TRIGGER market_orders_immutable_terms BEFORE UPDATE ON market_orders FOR EACH ROW SET NEW.price=IF(NEW.price=OLD.price AND NEW.listing_id=OLD.listing_id AND NEW.customer_user_id=OLD.customer_user_id AND NEW.kind=OLD.kind AND BINARY NEW.title=BINARY OLD.title AND BINARY NEW.description=BINARY OLD.description AND BINARY NEW.subject=BINARY OLD.subject AND BINARY NEW.category=BINARY OLD.category AND NEW.source_files=OLD.source_files AND (NEW.duration_days <=> OLD.duration_days),OLD.price,NULL);
 
 SET SESSION sql_mode = @market_original_sql_mode;
 
 
-INSERT INTO market_settings(id) VALUES(1);
+INSERT INTO market_category_lock(id) VALUES(1);
 INSERT INTO market_categories(id,name,slug,state) VALUES
 (UUID(),'Онлайн-помощь','онлайнпомощь','open'),
 (UUID(),'Помощь лично','помощьлично','open');

@@ -725,10 +725,11 @@ foreach (
                 'min' => ['type' => 'string'],
                 'max' => ['type' => 'string'],
                 'subject' => ['type' => 'string'],
-                'sort' => ['enum' => ['new', 'price-asc', 'price-desc']],
+                'sort' => ['enum' => ['new', 'price-asc', 'price-desc', 'due']],
                 'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500],
             ],
             'orders' => [
+                'chats' => ['enum' => ['1']],
                 'role' => ['enum' => ['customer', 'performer']],
                 'status' => ['type' => 'string'],
                 'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500],

@@ -405,7 +405,8 @@ final class MarketStorage
             if (!$allowed) {
                 $admin=MarketAdmin::level($user)>=2;
                 $allowed=DB::one("SELECT o.id FROM market_order_source_files f JOIN market_orders o ON o.id=f.order_id WHERE f.file_id=?
-                    AND ((customer_user_id=? AND (mode='direct' OR NOT(kind='service' AND payment IN ('unpaid','pending')))) OR (performer_user_id=? AND accepted_at IS NOT NULL)
+                    AND (customer_user_id=? OR (performer_user_id=? AND (kind='task' OR accepted_at IS NOT NULL OR (status='archived' AND EXISTS(
+                    SELECT 1 FROM market_readers r WHERE r.order_id=o.id AND r.user_id=o.performer_user_id))))
                     OR (?=1 AND (status='disputed' OR support=1))) LIMIT 1",[$id,$user,$user,(int)$admin]);
             }
             if (!$allowed) Market::unavailable();

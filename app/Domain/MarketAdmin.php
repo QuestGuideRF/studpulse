@@ -33,14 +33,14 @@ final class MarketAdmin
             COALESCE(SUM(status IN ('awaiting_acceptance','negotiating','in_progress','revision','submitted')),0) active_count,
             COALESCE(SUM(status='completed'),0) completed,COALESCE(SUM(status='cancelled'),0) cancelled,
             COALESCE(SUM(price),0) declared
-            FROM market_orders WHERE mode='direct' AND performer_user_id IS NOT NULL AND created_at>=? AND created_at<?",$range);
-        $stats+=DB::one("SELECT COUNT(DISTINCT e.order_id) disputes FROM market_order_events e JOIN market_orders o ON o.id=e.order_id
-            WHERE o.mode='direct' AND e.event='dispute' AND e.created_at>=? AND e.created_at<?",$range);
+            FROM market_orders WHERE status<>'archived' AND performer_user_id IS NOT NULL AND created_at>=? AND created_at<?",$range);
+        $stats+=DB::one("SELECT COUNT(DISTINCT e.order_id) disputes FROM market_order_events e
+            WHERE e.event='dispute' AND e.created_at>=? AND e.created_at<?",$range);
         $stats+=DB::one("SELECT COALESCE(SUM(t.state='sent'),0) unconfirmed,
             COALESCE(SUM(IF(t.state='confirmed' AND t.phase<>'refund',t.amount,0)),0) marked
             FROM market_direct_transfers t JOIN market_orders o ON o.id=t.order_id WHERE o.created_at>=? AND o.created_at<?",$range);
         $stats['categories']=DB::all("SELECT category,COUNT(*) orders_count FROM market_orders
-            WHERE mode='direct' AND performer_user_id IS NOT NULL AND created_at>=? AND created_at<?
+            WHERE status<>'archived' AND performer_user_id IS NOT NULL AND created_at>=? AND created_at<?
             GROUP BY category ORDER BY orders_count DESC,category LIMIT 5",$range);
         $stats['users_active']=DB::one('SELECT COUNT(*) n FROM market_members WHERE seen_at>=? AND seen_at<?',$range)['n'];
         return $stats;
@@ -60,7 +60,7 @@ final class MarketAdmin
             'queue','listings'=>"SELECT l.id,l.title,l.revision,l.state,l.price,c.name category,c.state category_state FROM market_listings l
                 JOIN market_categories c ON c.id=l.category_id WHERE ".($tab==='queue'?"l.state='pending'":"l.state<>'deleted'")." ORDER BY l.updated_at DESC,l.id",
             'categories'=>"SELECT id,state,name FROM market_categories WHERE state<>'merged' ORDER BY state,name",
-            'orders','disputes'=>"SELECT id,title,status,price,support,version,updated_at,mode FROM market_orders WHERE 1=1".
+            'orders','disputes'=>"SELECT id,title,status,price,support,version,updated_at FROM market_orders WHERE 1=1".
                 ($tab==='disputes'?" AND (status='disputed' OR support=1)":"")." ORDER BY updated_at DESC,id",
             'reviews'=>"SELECT r.*,u.display_name name FROM market_reviews r JOIN users u ON u.id=r.author_user_id ORDER BY r.created_at DESC,r.id",
             'reports'=>"SELECT p.*,r.comment,r.published,l.title,(SELECT COUNT(DISTINCT x.user_id) FROM market_reports x WHERE x.kind=p.kind AND x.target=p.target AND x.created_at>=NOW()-INTERVAL 7 DAY) reports_count FROM market_reports p LEFT JOIN market_reviews r ON p.kind='review' AND r.id=p.target
@@ -132,7 +132,7 @@ final class MarketAdmin
                 break;
             case 'categoryState':
             case 'merge':
-                DB::one('SELECT id FROM market_settings WHERE id=1 FOR UPDATE');
+                DB::one('SELECT id FROM market_category_lock WHERE id=1 FOR UPDATE');
                 $cat=DB::one("SELECT * FROM market_categories WHERE id=? AND state<>'merged' FOR UPDATE",[$id])??Market::unavailable();
                 if ($a==='merge') {
                     $target=strtolower(Input::id($value)??'');
@@ -173,7 +173,7 @@ final class MarketAdmin
                         'negotiating'=>'Продолжить согласование',default=>Market::invalid('Выберите решение.')};
                     if ($value==='completed') DB::run('UPDATE market_orders SET completed_at=NOW(6),warranty_until=NOW(6)+INTERVAL 48 HOUR WHERE id=?',[$id]);
                     if ($value==='cancelled') DB::run('DELETE FROM market_order_shares WHERE order_id=?',[$id]);
-                    if ($value==='negotiating' && $o['mode']==='direct') {
+                    if ($value==='negotiating') {
                         DB::run('UPDATE market_direct_terms SET disputed=0 WHERE order_id=? AND refund_agreed IS NULL',[$id]);
                     }
                     MarketOrders::move($o,$user,'resolve',$value,"$label. $reason");

@@ -11,8 +11,9 @@ final class MarketPayments
 
     public static function details(array $order,?string $user): ?array
     {
-        if ($order['mode']!=='direct' || !$order['performer_user_id']) return null;
+        if (!$order['performer_user_id'] || $order['status']==='archived') return null;
         $terms=DB::one('SELECT * FROM market_direct_terms WHERE order_id=?',[$order['id']]);
+        if (!$terms && in_array($order['status'],['cancelled','completed'],true)) return null;
         if ($terms && $terms['proposal']!==null) $terms['proposal']=json_decode($terms['proposal'],true,8,JSON_THROW_ON_ERROR);
         $transfers=array_column(DB::all('SELECT phase,amount,state,sent_at,confirmed_at FROM market_direct_transfers WHERE order_id=?
             ORDER BY sent_at',[$order['id']]),null,'phase');
@@ -93,9 +94,10 @@ final class MarketPayments
     public static function action(string $user,string $id,array $body): array
     {
         $o=MarketOrders::get($id,true);
-        if (!$o['performer_user_id'] || $o['mode']!=='direct' || !MarketOrders::participant($o,$user)) Market::unavailable();
+        if (!$o['performer_user_id'] || !MarketOrders::participant($o,$user)) Market::unavailable();
         if ($o['version']!==filter_var($body['version']??null,FILTER_VALIDATE_INT)) Market::changed('Заказ изменился. Обновите страницу.');
         $details=self::details($o,$user);
+        if (!$details) Market::changed('В этом заказе нет согласуемых расчётов.');
         $terms=$details['terms'];
         $action=Input::text($body,'action',30);
         $allowed=$details['actions'][$action]??null;

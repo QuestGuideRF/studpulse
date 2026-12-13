@@ -126,10 +126,12 @@ final class Market
         $slug=preg_replace('/[^\p{L}\p{N}]/u','',str_replace('ё','е',mb_strtolower($name)));
         if ($slug==='' || mb_strlen($name)>80) self::invalid('Проверьте название категории.');
         // Сериализуем проверку похожих написаний и создание. Скрытые названия тоже заняты.
-        DB::one('SELECT id FROM market_settings WHERE id=1 FOR UPDATE');
+        DB::one('SELECT id FROM market_category_lock WHERE id=1 FOR UPDATE');
         $similar=false;
         $length=mb_strlen($slug);
-        foreach (DB::all('SELECT id,slug,state,merged_into FROM market_categories FOR SHARE') as $row) {
+        $distance=$length>=5?1:0;
+        foreach (DB::all('SELECT id,slug,state,merged_into FROM market_categories WHERE CHAR_LENGTH(slug) BETWEEN ? AND ? FOR SHARE',
+            [$length-$distance,$length+$distance]) as $row) {
             if ($row['id']===$rename) continue;
             $other=$row['slug'];
             if ($slug===$other) {

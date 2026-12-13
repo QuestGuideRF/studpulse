@@ -9,7 +9,7 @@ final class MarketChat
     public static function send(string $user,string $id,array $body): array
     {
         // Блокировка заказа обеспечивает выдачу курсоров в порядке фиксации транзакций.
-        $o=MarketOrders::record($user,$id,true);
+        $o=MarketOrders::record($user,$id,true,forChat:true);
         MarketOrders::requireChat($o);
         if (!MarketOrders::participant($o,$user)) Market::unavailable();
         $text=Input::text($body,'comment',6000,false);
@@ -25,7 +25,7 @@ final class MarketChat
 
     public static function presence(string $user,string $id,array $body): array
     {
-        $o=MarketOrders::record($user,$id);
+        $o=MarketOrders::record($user,$id,forChat:true);
         if (!MarketOrders::participant($o,$user)) Market::unavailable();
         MarketOrders::requireChat($o);
         $seq=max(0,(int)($body['seen']??0));
@@ -38,7 +38,7 @@ final class MarketChat
 
     public static function messages(string $user,string $id,array $q): array
     {
-        $o=MarketOrders::record($user,$id);
+        $o=MarketOrders::record($user,$id,forChat:true);
         MarketOrders::requireChat($o);
         $admin=!MarketOrders::participant($o,$user);
         $forward=isset($q['after']);

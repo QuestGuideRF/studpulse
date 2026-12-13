@@ -21,8 +21,8 @@ final class MarketProfiles
     public static function requireCapacity(string ...$users): void
     {
         $users=array_values(array_unique($users));
-        $ids=implode(',',array_fill(0,count($users),'?'));
         if (!$users) return;
+        $ids=implode(',',array_fill(0,count($users),'?'));
         $ready=DB::all("SELECT user_id FROM market_contact_profiles WHERE user_id IN ($ids) AND capable=1 ORDER BY user_id FOR SHARE",$users);
         if (count($ready)!==count($users)) {
             throw new ApiError(409,'MARKET_CAPACITY','Для оформления заказа обе стороны должны заявить о полной дееспособности.');
@@ -126,7 +126,7 @@ final class MarketProfiles
             MarketOrders::event($order,$user,'contact_share','Доступ к контактным данным отозван.');
             return ['ok'=>true];
         }
-        if ($order['status']==='cancelled') Market::changed();
+        if (in_array($order['status'],['cancelled','archived'],true)) Market::changed();
         $profile=DB::one('SELECT contacts,allow_sharing FROM market_contact_profiles WHERE user_id=? FOR SHARE',[$user]);
         if (!$profile || !$profile['allow_sharing']) Market::changed('Разрешите передачу данных в настройках СтудМаркета.');
         $contacts=self::decrypt($profile['contacts'],$user);
@@ -161,7 +161,7 @@ final class MarketProfiles
 
     private static function assertParticipant(array $order,string $user): void
     {
-        if ($order['mode']!=='direct' || !MarketOrders::participant($order,$user) || !$order['performer_user_id']) Market::unavailable();
+        if (!MarketOrders::participant($order,$user) || !$order['performer_user_id']) Market::unavailable();
         MarketOrders::requireChat($order);
     }
 }

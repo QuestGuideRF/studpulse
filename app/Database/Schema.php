@@ -8,11 +8,6 @@ final class Schema
 {
     // Миграция сохраняет старые необязательные поля, если в них есть уникальные данные.
     private const RETAINED_COLUMNS = [
-        'market_settings.fee_bps' => ['smallint unsigned', false, '500'],
-        'market_members.eligible_until' => ['datetime(6)', true, null],
-        'market_members.payout_cipher' => ['text', true, null],
-        'market_members.payout_mode' => ['varchar(12)', true, null],
-        'market_members.payout_shop' => ['varchar(64)', true, null],
         'idempotency_keys.response_status' => ['smallint', true, null],
         'push_subscriptions.last_success_at' => ['datetime(6)', true, null],
         'push_subscriptions.last_mail_success_at' => ['datetime(6)', true, null],
@@ -23,14 +18,16 @@ final class Schema
         $actualColumns = $actualTables = [];
         foreach (
             DB::all(
-                'SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
-            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()'
+                "SELECT c.TABLE_NAME,c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN_DEFAULT
+                 FROM information_schema.COLUMNS c JOIN information_schema.TABLES t
+                 ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
+                 WHERE c.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE'"
             ) as $column
         ) {
             if (preg_match('/^legacy_market_(contacts|listings|responses|orders|order_events|files)$/D', $column['TABLE_NAME'])) {
                 continue;
             }
-            if (in_array($column['TABLE_NAME'],['market_ledger','market_operations','market_report_checks','market_accounts','market_provider_health'],true)) continue;
+            if (in_array($column['TABLE_NAME'],['market_ledger','market_operations','market_report_checks','market_accounts','market_provider_health','market_order_archive'],true)) continue;
             $actualTables[$column['TABLE_NAME']] = true;
             $actualColumns[$column['TABLE_NAME'] . '.' . $column['COLUMN_NAME']] = [
                 self::columnType($column['COLUMN_TYPE']),

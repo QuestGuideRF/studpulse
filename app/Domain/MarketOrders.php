@@ -15,10 +15,10 @@ final class MarketOrders
         $files=json_encode($fileIds,JSON_THROW_ON_ERROR);
         $id=$key??DB::id();
         DB::run("INSERT INTO market_orders(id,listing_id,kind,customer_user_id,performer_user_id,source_files,title,description,subject,
-            category,price,fee_bps,total,reward,cost,due_at,duration_days,status,mode)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,0,?,?,?,'direct')",
+            category,price,due_at,duration_days,status)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [$id,$l['id'],$l['kind'],$buyer,$seller,$files,$l['title'],$l['description'],$l['subject'],$category,$price,
-            $price,$price,$l['due_at']??gmdate('Y-m-d H:i:s',time()+86400*$l['duration_days']),
+            $l['due_at']??gmdate('Y-m-d H:i:s',time()+86400*$l['duration_days']),
             $l['duration_days'],$seller?'awaiting_acceptance':'choosing']);
         DB::insertRows('INSERT INTO market_order_source_files(file_id,order_id)',array_map(
             static fn(string $file):array=>[$file,$id],$fileIds));
@@ -44,10 +44,6 @@ final class MarketOrders
     public static function assign(array $l,array $o,string $seller,?string $response): array
     {
         MarketProfiles::requireCapacity($o['customer_user_id'],$seller);
-        if ($o['mode']!=='direct') {
-            self::move($o,null,'cancel','cancelled','Черновик прежней схемы закрыт при назначении исполнителя.');
-            $o=self::create($l,$o['customer_user_id']);
-        }
         if ($o['status']!=='choosing'||$seller===$o['customer_user_id']) Market::changed();
         if (!DB::run("UPDATE market_listings SET state='assigned' WHERE id=? AND state='open'",[$l['id']])->rowCount()) Market::changed();
         DB::run("UPDATE market_responses SET state=IF(id=?,'selected','closed') WHERE listing_id=? AND state='active'",[$response,$l['id']]);
@@ -81,32 +77,40 @@ final class MarketOrders
         DB::insertRows('INSERT IGNORE INTO market_readers(order_id,user_id)',[[$o['id'],$o['customer_user_id']],[$o['id'],$o['performer_user_id']]]);
     }
 
-    public static function get(string $id,bool $lock=false): array
+    public static function get(string $id,bool $lock=false,bool $forChat=false): array
     {
-        return DB::one('SELECT * FROM market_orders WHERE id=?'.($lock?' FOR UPDATE':''),[$id])??Market::unavailable();
+        $columns=$forChat?'id,kind,status,customer_user_id,performer_user_id,accepted_at,support,version':'*';
+        return DB::one("SELECT $columns FROM market_orders WHERE id=?".($lock?' FOR UPDATE':''),[$id])??Market::unavailable();
     }
 
     public static function participant(array $o,string $user): bool
     {
-        return $user===$o['customer_user_id'] || ($user===$o['performer_user_id'] && ($o['mode']==='direct' || !self::draft($o)));
+        return $user===$o['customer_user_id'] || ($user===$o['performer_user_id'] && ($o['status']!=='archived' || !self::draft($o)));
     }
 
     private static function draft(array $o): bool
     {
-        return $o['kind']==='service' && ($o['mode']==='direct'?$o['accepted_at']===null:in_array($o['payment'],['pending','unpaid'],true));
+        if ($o['kind']!=='service' || $o['accepted_at']!==null) return false;
+        return $o['status']!=='archived' || !DB::one('SELECT 1 FROM market_readers WHERE order_id=? AND user_id=?',
+            [$o['id'],$o['performer_user_id']]);
     }
 
-    public static function record(string $user,string $id,bool $lock=false): array
+    public static function record(string $user,string $id,bool $lock=false,bool $forChat=false): array
     {
-        $o=self::get($id,$lock);
+        $o=self::get($id,$lock,$forChat);
         if (!self::participant($o,$user) && (!(($o['status']==='disputed'||$o['support']) && MarketAdmin::level($user)>=2)
             || in_array($user,[$o['customer_user_id'],$o['performer_user_id']],true))) Market::unavailable();
         return $o;
     }
 
+    public static function hasChat(array $o): bool
+    {
+        return $o['performer_user_id']!==null && !self::draft($o);
+    }
+
     public static function requireChat(array $o): void
     {
-        if (!$o['performer_user_id'] || self::draft($o)) Market::unavailable();
+        if (!self::hasChat($o)) Market::unavailable();
     }
 
     public static function list(string $user,array $q): array
@@ -114,10 +118,11 @@ final class MarketOrders
         $chat=!empty($q['chats']);
         $role=$q['role']??'';
         $args=[$user,$user];
-        $where="(o.customer_user_id=? OR (o.performer_user_id=? AND (o.mode='direct' OR NOT(o.kind='service' AND o.payment IN ('unpaid','pending')))))";
+        $where="(o.customer_user_id=? OR (o.performer_user_id=? AND (o.status<>'archived' OR o.kind='task' OR o.accepted_at IS NOT NULL
+            OR EXISTS(SELECT 1 FROM market_readers r WHERE r.order_id=o.id AND r.user_id=o.performer_user_id))))";
         if (in_array($role,['customer','performer'],true)) { $where.=" AND o.{$role}_user_id=?"; $args[]=$user; }
         if (!empty($q['status'])) { $where.=' AND o.status=?'; $args[]=Input::text($q,'status',32); }
-        $fields="o.id,o.listing_id,o.kind,o.title,o.status,IF(o.mode='direct',NULL,o.payment) payment,o.price,o.due_at,o.review_at,
+        $fields="o.id,o.listing_id,o.kind,o.title,o.status,o.price,o.due_at,o.review_at,
             o.customer_user_id,o.performer_user_id,b.display_name buyer,s.display_name seller";
         $from="FROM market_orders o JOIN users b ON b.id=o.customer_user_id LEFT JOIN users s ON s.id=o.performer_user_id";
         if (!$chat) return Market::paginate("SELECT $fields $from WHERE $where ORDER BY o.updated_at DESC,o.id",$args,$q);
@@ -130,7 +135,7 @@ final class MarketOrders
                 ORDER BY x.seq DESC LIMIT 1
             ) e ON TRUE WHERE $where ORDER BY e.seq DESC,o.id";
         return Market::paginate($page,$args,$q,static fn(string $sql):string=>
-            "SELECT p.id,p.listing_id,p.kind,p.title,p.status,p.payment,p.price,p.due_at,p.review_at,p.customer_user_id,
+            "SELECT p.id,p.listing_id,p.kind,p.title,p.status,p.price,p.due_at,p.review_at,p.customer_user_id,
             p.performer_user_id,p.buyer,p.seller,p.last_message,p.last_at,
             (SELECT COUNT(*) FROM market_order_events x WHERE x.order_id=p.id AND x.seq>p.seen_seq
                 AND NOT(x.actor_user_id <=> p.reader) AND (x.recipient IS NULL OR x.recipient=p.reader)) unread
@@ -147,9 +152,6 @@ final class MarketOrders
             if (!DB::one('SELECT id FROM market_reviews WHERE order_id=? AND author_user_id=?',[$o['id'],$user])) $actions[]='review';
             if (!$o['support'] && $o['warranty_until']>gmdate('Y-m-d H:i:s')) $actions[]='support';
             return $actions;
-        }
-        if ($o['mode']!=='direct') {
-            return $s==='awaiting_payment' && $o['payment']==='unpaid' && $buyer?['cancel']:[];
         }
         if ($s==='awaiting_acceptance') return $buyer?['cancel']:['accept','decline'];
         if (!in_array($s,['negotiating','in_progress','revision','submitted'],true)) return [];
@@ -169,15 +171,14 @@ final class MarketOrders
         $o=self::record($user,$id);
         $admin=!self::participant($o,$user);
         $o['actions']=self::actions($o,$user);
-        $o['chat']=$o['performer_user_id'] && !self::draft($o);
+        $o['chat']=self::hasChat($o);
         $people=Market::people(array_filter([$o['customer_user_id'],$o['performer_user_id']]));
         $o['buyer']=$people[$o['customer_user_id']]??[];
         $o['seller']=$people[$o['performer_user_id']]??null;
-        $o['files']=!self::draft($o) && ($admin||$user===$o['customer_user_id']||$o['accepted_at'])?
+        $o['files']=($o['kind']==='task' || $o['chat']) && ($admin||$user===$o['customer_user_id']||$o['accepted_at']||$o['status']==='archived')?
             MarketStorage::snapshotFiles(json_decode($o['source_files'],true,8,JSON_THROW_ON_ERROR)):[];
         $o['settlement']=MarketPayments::details($o,$admin?null:$user);
-        unset($o['source_files'],$o['fee_bps'],$o['total'],$o['reward'],$o['cost'],$o['checkout_until'],$o['checkout_closed'],$o['deal_expires']);
-        if ($o['mode']==='direct') unset($o['payment']);
+        unset($o['source_files']);
         if ($admin) {
             $o['events']=DB::all("SELECT event,comment,status,actor_user_id,created_at FROM market_order_events WHERE order_id=? AND event<>'message' ORDER BY seq DESC LIMIT 100",[$id]);
         }
@@ -217,10 +218,8 @@ final class MarketOrders
     {
         $allowed=match($o['status']){
             'choosing'=>['negotiating','cancelled'],
-            'awaiting_payment'=>['cancelled'],
             'awaiting_acceptance'=>['negotiating','cancelled'],
             'negotiating'=>['in_progress','disputed','cancelled'],
-            'paid'=>['in_progress','disputed'],
             'in_progress','revision'=>['submitted','disputed'],
             'submitted'=>['revision','completed','disputed'],
             'disputed'=>['completed','revision','cancelled','negotiating'],
@@ -297,22 +296,21 @@ final class MarketOrders
     /** Вызывается при удалении аккаунта внутри транзакции с заблокированной записью пользователя. */
     public static function eraseMember(string $user): void
     {
-        $orders=DB::all("SELECT o.id,o.listing_id,o.mode,o.kind,o.status,o.version,o.customer_user_id,o.performer_user_id,o.support,
+        $orders=DB::all("SELECT o.id,o.listing_id,o.kind,o.status,o.version,o.customer_user_id,o.performer_user_id,o.support,
             t.agreed_at,t.refund_agreed,
             EXISTS(SELECT 1 FROM market_direct_transfers x WHERE x.order_id=o.id) has_transfers,
             (SELECT COALESCE(SUM(x.amount),0) FROM market_direct_transfers x
                 WHERE x.order_id=o.id AND x.phase<>'refund' AND x.state='confirmed') received,
             EXISTS(SELECT 1 FROM market_direct_transfers x WHERE x.order_id=o.id AND x.phase='refund' AND x.state='confirmed') returned,
             o.price FROM market_orders o LEFT JOIN market_direct_terms t ON t.order_id=o.id
-            WHERE (o.customer_user_id=? OR o.performer_user_id=?) AND (
-              (o.mode='direct' AND o.status IN ('choosing','awaiting_acceptance','negotiating','in_progress','revision','submitted','disputed','completed','cancelled'))
-              OR (o.mode<>'direct' AND o.status IN ('choosing','awaiting_payment') AND o.payment='unpaid'))
+            WHERE (o.customer_user_id=? OR o.performer_user_id=?)
+              AND o.status IN ('choosing','awaiting_acceptance','negotiating','in_progress','revision','submitted','disputed','completed','cancelled')
             ORDER BY o.id FOR UPDATE OF o",[$user,$user]);
         foreach ($orders as $order) {
             $id=$order['id'];
             $status=$order['status'];
             $reason='Один из участников удалил аккаунт.';
-            if (in_array($status,['choosing','awaiting_acceptance','awaiting_payment'],true)
+            if (in_array($status,['choosing','awaiting_acceptance'],true)
                 || ($status==='negotiating' && !$order['has_transfers'])) {
                 self::cancel($order,$user,$reason);
             } elseif (in_array($status,['negotiating','in_progress','revision','submitted'],true)) {
@@ -351,19 +349,19 @@ final class MarketOrders
     public static function tick(): void
     {
         $stop=microtime(true)+4;
-        $batch=DB::all("SELECT id FROM market_orders WHERE mode='direct' AND status='submitted' AND review_at<=NOW(6) ORDER BY review_at,id LIMIT 40");
+        $batch=DB::all("SELECT id FROM market_orders WHERE status='submitted' AND review_at<=NOW(6) ORDER BY review_at,id LIMIT 40");
         foreach ($batch as ['id'=>$last]) {
             if (microtime(true)>=$stop) break;
             DB::transaction(static function() use ($last) {
                 $o=self::get($last,true);
-                if ($o['mode']==='direct' && $o['status']==='submitted' && strtotime($o['review_at'].' UTC')<=time()) self::finish($o,null);
+                if ($o['status']==='submitted' && strtotime($o['review_at'].' UTC')<=time()) self::finish($o,null);
             });
         }
         foreach (['customer_user_id','performer_user_id'] as $field) {
             DB::run("INSERT IGNORE INTO notifications(id,recipient_user_id,type,title,body,related_type,related_id,dedupe_key)
                 SELECT UUID(),$field,'market',IF(due_at<=NOW(),'Срок заказа истёк','До срока заказа меньше трёх часов'),
                 'Откройте заказ в СтудМаркете','marketOrder',id,CONCAT('market-due:',id,':',due_at,':',due_at<=NOW())
-                FROM market_orders o WHERE mode='direct' AND status IN ('in_progress','revision') AND due_at<=NOW()+INTERVAL 3 HOUR
+                FROM market_orders o WHERE status IN ('in_progress','revision') AND due_at<=NOW()+INTERVAL 3 HOUR
                 AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.recipient_user_id=o.$field
                     AND n.dedupe_key=CONCAT('market-due:',o.id,':',o.due_at,':',o.due_at<=NOW()))
                 ORDER BY o.due_at,o.id LIMIT 100");

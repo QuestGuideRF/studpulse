@@ -26,7 +26,7 @@
 *.pfx
 **/secrets/
 **/backups/
-!/database/migrations/2026-12-13-market-direct.sql
+!/database/migrations/2026-12-13-market-cleanup.sql
 /logs/
 /backup/
 /tmp/

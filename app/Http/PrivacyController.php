@@ -73,7 +73,8 @@ final class PrivacyController
             'marketReviews' => DB::all('SELECT rating,comment,created_at FROM market_reviews WHERE author_user_id=?',[$user]),
             'marketOrders' => DB::all(
                 'SELECT id,listing_id,title,description,price,due_at,status,accepted_at,created_at,updated_at
-            FROM market_orders WHERE customer_user_id=? OR (performer_user_id=? AND (mode=\'direct\' OR NOT(kind=\'service\' AND payment IN (\'unpaid\',\'pending\'))))',
+            FROM market_orders o WHERE customer_user_id=? OR (performer_user_id=? AND (status<>\'archived\' OR kind=\'task\' OR accepted_at IS NOT NULL
+                OR EXISTS(SELECT 1 FROM market_readers r WHERE r.order_id=o.id AND r.user_id=o.performer_user_id)))',
                 [$user, $user]
             ),
             'marketContacts' => MarketProfiles::export($user),
@@ -114,13 +115,6 @@ final class PrivacyController
             ],
         ];
     }
-    private static function requireSettled(string $user): void
-    {
-        if (DB::one("SELECT id FROM market_orders WHERE (customer_user_id=? OR performer_user_id=?)
-            AND mode='live' AND payment IN ('pending','held','payable','refunding') LIMIT 1 FOR UPDATE",[$user,$user])) {
-            throw new ApiError(409,'MARKET_UNSETTLED','Сначала завершите расчёты в СтудМаркете или обратитесь в поддержку.');
-        }
-    }
 
     public function erase(Auth $a, Request $r): array
     {
@@ -138,7 +132,6 @@ final class PrivacyController
             foreach (DB::all('SELECT id FROM drive_sync_roots WHERE user_id=? ORDER BY id', [$user]) as $root) {
                 self::lock('drive-sync:' . $root['id'], $locks);
             }
-            self::requireSettled($user);
             $drive = (new GoogleDrive())->disconnect($a, eraseAccount: true);
             DB::transaction(
                 static function () use ($user): void {
@@ -147,7 +140,6 @@ final class PrivacyController
                     status='deleted',university_verified_at=NULL WHERE id=?",
                         [$user]
                     );
-                    self::requireSettled($user);
                     GroupRating::erase($user);
                     UserAvatar::erase($user);
                     MpeiMailCache::erase($user);
