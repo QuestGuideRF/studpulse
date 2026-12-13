@@ -101,8 +101,35 @@ try {
             throw new ApiError(403, 'FORBIDDEN', 'Защищённая проверка готовности');
         }
 
-        StudPulse\Database\DB::run('SELECT 1');
-        Router::respond(['database' => 'ready', 'productionReady' => false], $request);
+        $checks = ['configuration' => 'ready', 'database' => 'ready', 'schema' => 'ready', 'storage' => 'ready'];
+        try {
+            Config::validate();
+        } catch (\RuntimeException) {
+            $checks['configuration'] = 'invalid';
+        }
+        $storage = Config::storage();
+        if (!is_dir($storage) || !is_readable($storage) || !is_writable($storage)) {
+            $checks['storage'] = 'unavailable';
+        }
+        try {
+            if (StudPulse\Database\Schema::differences()) {
+                $checks['schema'] = 'mismatch';
+            }
+        } catch (\PDOException) {
+            $checks['database'] = 'unavailable';
+            $checks['schema'] = 'not_checked';
+        } catch (\RuntimeException) {
+            $checks['schema'] = 'unavailable';
+        }
+        $ready = !array_diff($checks, ['ready']);
+        Router::respond([
+            'status' => $ready ? 'ready' : 'not_ready',
+            'database' => $checks['database'],
+            'checks' => $checks,
+            // This endpoint only checks local prerequisites. External services require their own verification.
+            'productionReady' => false,
+            'externalServices' => 'not_checked',
+        ], $request, $ready ? 200 : 503);
     }
     if (str_starts_with($path, '/api/')) {
         Router::respond((new Router())->dispatch($request), $request);
