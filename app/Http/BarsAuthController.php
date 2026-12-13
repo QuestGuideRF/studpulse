@@ -1,16 +1,12 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Bars\{BarsClient, BarsGroupCode};
 use StudPulse\Config;
 use StudPulse\Integrations\{MpeiMailbox, MpeiMailConnections};
 use StudPulse\Database\DB;
 use StudPulse\Domain\BarsMembership;
 use StudPulse\Security\{Auth, Crypto, LoginPassword, RateLimit};
-
 /**
  * Обслуживает вход через БАРС и продолжение многоэтапной проверки в той же браузерной сессии.
  */
@@ -30,7 +26,6 @@ final class BarsAuthController
             ]
         );
     }
-
     public function handle(#[\SensitiveParameter] Request $r, string $action): array
     {
         Auth::origin($r);
@@ -40,7 +35,6 @@ final class BarsAuthController
         if ($action === 'login') {
             return $this->login($r);
         }
-
         $token = $r->body['flowToken'] ?? '';
         $browser = $_COOKIE['sp_bars_flow'] ?? '';
         if (
@@ -51,7 +45,6 @@ final class BarsAuthController
         ) {
             throw new ApiError(410, 'BARS_FLOW_EXPIRED', 'Начните вход заново.');
         }
-
         RateLimit::check('bars-flow:' . $token . ':' . $action, $action === 'code' ? 5 : 20, 600);
         $result = DB::transaction(
             function () use ($r, $action, $token, $browser): array|ApiError {
@@ -69,7 +62,6 @@ final class BarsAuthController
                 if ($action === 'cancel') {
                     DB::run('DELETE FROM bars_auth_flows WHERE token_hash=?', [Crypto::hash($token)]);
                     self::cookie('', time() - 3600);
-
                     return ['cancelled' => true];
                 }
                 $state = json_decode(Crypto::decrypt($flow['ciphertext']), true, 32, JSON_THROW_ON_ERROR);
@@ -80,9 +72,7 @@ final class BarsAuthController
                         'Форма входа обновилась. Введите логин и пароль ещё раз.'
                     );
                 }
-
                 $client = new BarsClient($state['cookies']);
-
                 try {
                     if ($action === 'send-code' && $state['stage'] === 'two_factor') {
                         $provider = $r->body['provider'] ?? '';
@@ -100,14 +90,12 @@ final class BarsAuthController
                                 ['retryAfter' => $state['resendAt'] - time()]
                             );
                         }
-
                         $this->sendCode($state, $client, $provider, $token);
                     } elseif ($action === 'code' && $state['stage'] === 'two_factor') {
                         $code = $r->body['code'] ?? '';
                         if (!is_string($code) || !preg_match('/^[0-9]{4,12}$/D', trim($code))) {
                             throw new ApiError(422, 'VALIDATION', 'Введите код подтверждения.');
                         }
-
                         $state['profiles'] = $client->submitCode($state['login'], trim($code));
                         $state['stage'] = 'profiles';
                         if (count($state['profiles']) === 1) {
@@ -117,7 +105,6 @@ final class BarsAuthController
                                 [Crypto::hash($token)]
                             );
                             self::cookie('', time() - 3600);
-
                             return $result;
                         }
                     } elseif ($action === 'profile' && $state['stage'] === 'profiles') {
@@ -134,14 +121,12 @@ final class BarsAuthController
                         if (!$selected) {
                             throw new ApiError(403, 'BARS_PROFILE', 'Профиль недоступен в этой учётной записи.');
                         }
-
                         $result = $this->finish($selected, $client->cookies(), $state);
                         DB::run(
                             'DELETE FROM bars_auth_flows WHERE token_hash=?',
                             [Crypto::hash($token)]
                         );
                         self::cookie('', time() - 3600);
-
                         return $result;
                     } else {
                         throw new ApiError(409, 'BARS_FLOW_STAGE', 'Шаг входа уже изменился. Начните вход заново.');
@@ -150,7 +135,6 @@ final class BarsAuthController
                 } catch (ApiError $e) {
                     $error = $e;
                 }
-
                 $state['cookies'] = $client->cookies();
                 DB::run(
                     'UPDATE bars_auth_flows SET ciphertext=? WHERE token_hash=?',
@@ -159,17 +143,14 @@ final class BarsAuthController
                         Crypto::hash($token),
                     ]
                 );
-
                 return $error ?? $this->view($state, $token);
             }
         );
         if ($result instanceof ApiError) {
             throw $result;
         }
-
         return $result;
     }
-
     private function login(#[\SensitiveParameter] Request $r): array
     {
         $login = $r->body['login'] ?? '';
@@ -183,7 +164,6 @@ final class BarsAuthController
         ) {
             throw new ApiError(422, 'VALIDATION', 'Введите имя абонента и пароль МЭИ.');
         }
-
         $login = trim($login);
         RateLimit::check('bars-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 10, 900);
         RateLimit::check('bars-login-account:' . strtolower($login), 5, 900);
@@ -217,12 +197,10 @@ final class BarsAuthController
                 function () use ($state, $client): array {
                     $result = $this->finish($state['profiles'][0], $client->cookies(), $state);
                     $this->clearPending();
-
                     return $result;
                 }
             );
         }
-
         $token = Crypto::token();
         $browser = Crypto::token();
         if ($state['stage'] === 'two_factor') {
@@ -252,17 +230,14 @@ final class BarsAuthController
             }
         );
         self::cookie($browser, time() + 600);
-
         return $this->view($state, $token);
     }
-
     private function sendCode(array &$state, BarsClient $client, string $provider, string $token): void
     {
         $state['codeSent'] = false;
         $state['provider'] = $provider;
         $state['resendAt'] = time() + 30;
         unset($state['sendError'], $state['sendErrorCode']);
-
         try {
             RateLimit::check('bars-send:' . $token, 1, 30);
             $state['provider'] = $client->sendCode($provider);
@@ -271,10 +246,8 @@ final class BarsAuthController
             $state['sendError'] = $e->getMessage();
             $state['sendErrorCode'] = $e->errorCode;
         }
-
         $state['resendAt'] = time() + 30;
     }
-
     private function restore(array $account, bool $remember, #[\SensitiveParameter] string $password): ?array
     {
         $result = DB::transaction(
@@ -283,7 +256,6 @@ final class BarsAuthController
                 if (!$user || $user['status'] !== 'active' || $user['provider'] !== 'bars') {
                     return null;
                 }
-
                 $connection = DB::one(
                     "SELECT * FROM provider_connections WHERE user_id=? AND provider='bars' FOR UPDATE",
                     [$user['id']]
@@ -291,7 +263,6 @@ final class BarsAuthController
                 if (!$connection || $connection['connection_status'] !== 'connected') {
                     return null;
                 }
-
                 $credential = DB::one(
                     'SELECT * FROM provider_credentials WHERE connection_id=? AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',
                     [$connection['id']]
@@ -308,14 +279,11 @@ final class BarsAuthController
                 ) {
                     return null;
                 }
-
                 $data = json_decode(Crypto::decrypt($credential['ciphertext']), true, 32, JSON_THROW_ON_ERROR);
                 if (($data['loginKey'] ?? '') !== $account['login_key']) {
                     return null;
                 }
-
                 $client = new BarsClient($data['cookies']);
-
                 try {
                     $profile = null;
                     foreach ($client->profiles() as $candidate) {
@@ -324,7 +292,6 @@ final class BarsAuthController
                             break;
                         }
                     }
-
                     if (!$profile) {
                         throw new ApiError(
                             401,
@@ -339,12 +306,10 @@ final class BarsAuthController
                             "UPDATE provider_connections SET connection_status='expired' WHERE id=?",
                             [$connection['id']]
                         );
-
                         return null;
                     }
                     return $e;
                 }
-
                 $state = [
                     'login' => $current['login'],
                     'loginKey' => $current['login_key'],
@@ -357,17 +322,14 @@ final class BarsAuthController
                 }
                 $result = $this->finish($profile, $client->cookies(), $state);
                 $this->clearPending();
-
                 return [...$result, 'restored' => true];
             }
         );
         if ($result instanceof ApiError) {
             throw $result;
         }
-
         return $result;
     }
-
     private function clearPending(): void
     {
         $browser = $_COOKIE['sp_bars_flow'] ?? '';
@@ -376,11 +338,9 @@ final class BarsAuthController
         }
         self::cookie('', time() - 3600);
     }
-
     private function view(array $state, string $token): array
     {
         $labels = ['1' => 'Telegram', '2' => 'ВКонтакте', '3' => 'MAX'];
-
         return [
             'stage' => $state['stage'],
             'flowToken' => $token,
@@ -394,13 +354,11 @@ final class BarsAuthController
             'resendAfter' => max(0, ($state['resendAt'] ?? 0) - time()),
         ];
     }
-
     private function finish(array $profile, array $cookies, #[\SensitiveParameter] array $state): array
     {
         $profile['group'] = BarsGroupCode::from($profile['group'] ?? '');
         if ($profile['group'] === '') {
             $client = new BarsClient($cookies, microtime(true) + 6);
-
             try {
                 $details = $client->navigation($profile['id']);
                 $profile['group'] = BarsGroupCode::from($details['profile']['group'] ?? '');
@@ -420,7 +378,6 @@ final class BarsAuthController
         if (!$user || $user['status'] !== 'active') {
             throw new ApiError(403, 'ACCOUNT_DISABLED', 'Аккаунт недоступен.');
         }
-
         DB::run('INSERT IGNORE INTO user_profiles(user_id) VALUES(?)', [$user['id']]);
         DB::run(
             "INSERT INTO provider_connections(id,user_id,provider,external_id,connection_status,scopes,last_verified_at) VALUES(?,?,'bars',?,'connected',?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE external_id=VALUES(external_id),connection_status='connected',scopes=VALUES(scopes),last_verified_at=UTC_TIMESTAMP(6)",
