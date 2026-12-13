@@ -11,15 +11,19 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=121">
-  <?php if (($path ?? '') === '/login') : ?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=120">
-  <link rel="modulepreload" href="/assets/js/api.js?v=120">
+  <link rel="stylesheet" href="/assets/css/app.css?v=123">
+  <link rel="modulepreload" href="/assets/js/api.js?v=123">
   <link rel="modulepreload" href="/runtime-config.js">
+  <link rel="modulepreload" href="/assets/js/offline.js?v=119">
+  <?php if (($path ?? '') === '/login') : ?>
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=130">
   <?php else : ?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=122">
+  <?php if (in_array($path ?? '', ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=136">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=131"></script>
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=133">
+  <?php endif; ?>
+  <script type="module" src="/assets/js/app.js?v=148"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
