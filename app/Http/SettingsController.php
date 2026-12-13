@@ -227,7 +227,7 @@ final class SettingsController
     {
         $a->browserOnly();
         DB::run(
-            'UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=?',
+            'UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6),widget_key_ciphertext=NULL WHERE id=? AND user_id=?',
             [$id, $a->user['id']]
         );
         return ['revoked' => true];
