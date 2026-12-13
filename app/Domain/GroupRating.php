@@ -113,9 +113,24 @@ final class GroupRating
         $rows = self::rows($scope, $report, $catalog, includeStudyRating: true);
         [$subjects] = self::subjectData($scope, $rows, $catalog);
         return [
-            'items' => self::ranked($scope, $rows, null),
+            'items' => self::ranked($scope, $rows, null, places: $report['places'] ?? []),
             'subjects' => array_values($subjects),
         ];
+    }
+    public static function places(array $scope, array $report): array
+    {
+        $places = [];
+        foreach (self::standings(self::rows($scope, $report, []), 'average_score') as $row) {
+            if ($row['position'] !== null) {
+                $places[self::standingKey($row)] = $row['position'];
+            }
+        }
+        return $places;
+    }
+    private static function standingKey(array $row): string
+    {
+        $external = GroupRatingReport::externalKey($row['external_subject'] ?? null);
+        return $external === null ? 'user:' . $row['user_id'] : 'bars:' . $external;
     }
     public static function subjectBoard(array $scope, string $subject, ?array $report): ?array
     {
@@ -275,7 +290,7 @@ final class GroupRating
         );
         return [$subjects, $scores, $grades];
     }
-    private static function ranked(array $scope, array $rows, ?string $target, ?array $ownSubjects = null, array $catalog = []): array
+    private static function ranked(array $scope, array $rows, ?string $target, ?array $ownSubjects = null, array $catalog = [], array $places = []): array
     {
         $subjectIds = $target !== null ? GroupRatingReport::subjectIds($catalog) : [];
         $cohort = [];
@@ -311,6 +326,12 @@ final class GroupRating
                 $profile['subjects'] = GroupRatingGrades::subjectPlaces($subjects, [$target => $subjects] + $cohort);
                 $count = isset($row['absences']) ? (int) $row['absences'] : null;
                 $profile['attendance'] = self::decode($row['attendance_json'] ?? null) ?: ($count === null ? null : ['total' => $count, 'subjects' => []]);
+            } else {
+                $saved = $places[self::standingKey($row)] ?? [];
+                $previous = $saved[1] ?? null;
+                if ($previous !== null && ($saved[0] ?? null) === $row['position'] && $previous !== $row['position']) {
+                    $profile['positionChange'] = $previous - $row['position'];
+                }
             }
             $items[] = $profile;
         }
