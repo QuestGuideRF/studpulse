@@ -1,27 +1,21 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Bars\{BarsGroupCode, BarsJournal};
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Хранит подтверждённую связь студента с учебной группой по данным БАРС.
  */
 final class BarsMembership
 {
     public const UNLIMITED = '9999-12-31 23:59:59.999999';
-
     public static function record(string $userId, string $code): void
     {
         $code = BarsGroupCode::from($code);
         if ($code === '') {
             return;
         }
-
         $scopes = array_values(
             array_filter(
                 DB::all(
