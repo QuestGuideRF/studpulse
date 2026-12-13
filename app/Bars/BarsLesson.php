@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DOMXPath;
 use StudPulse\Http\ApiError;
-
 /**
  * Идентифицирует занятия в журнале БАРС и сопоставляет их реквизиты с данными расписания.
  */
@@ -15,7 +11,6 @@ final class BarsLesson
     public const BASE = '/bars_web/SG/Lesson/';
     public const LIST = self::BASE . '_PartialListTrainingJournal_Lessons';
     public const EMPLOYEES = '/bars_web/Journal/JSON/JSON_Employee';
-
     public static function journalId(string $url): string
     {
         parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
@@ -25,7 +20,6 @@ final class BarsLesson
         }
         return $id;
     }
-
     public static function listing(
         DOMXPath $page,
         string $journal,
@@ -93,7 +87,6 @@ final class BarsLesson
                     }
                 }
             }
-
             $lessons[$id] = [
                 'id' => $id,
                 'date' => $day,
@@ -103,81 +96,90 @@ final class BarsLesson
                 'type' => trim($type),
                 'teacher' => trim($teacher),
                 'status' => $status,
+                'agreement' => match (true) {
+                    self::titleKey($status) === 'согласовано' => 'agreed',
+                    self::isUnderReview($status) => 'pending',
+                    default => null,
+                },
                 'editable' => !$closed && isset($operations['EditLesson']),
                 'deletable' => !$closed && isset($operations['DeleteLesson']),
-                'attendanceCount' => self::attendanceCount($page, $row),
             ];
-            if ($withAbsences) {
-                $lessons[$id]['absences'] = self::absences($page, $row);
-            }
+            $lessons[$id] += self::attendanceList($page, $row, $withAbsences);
         }
-
         $pager = $page->query('//*[@id="TrainingJournal_Lessons__Pager"]')->item(0);
         $next = $pager ? $page->query('.//a[@rel="next"]', $pager)->item(0)?->getAttribute('href') : null;
         $total = $pager && preg_match('/из\s+(\d+)/u', BarsHtml::text($pager), $match) ? (int) $match[1] : null;
-
         return ['items' => array_values($lessons), 'next' => $next, 'total' => $total];
     }
-
     private static function isClosed(string $status): bool
     {
         return in_array(self::titleKey($status), ['согласовано', 'закрыто'], true);
     }
-
-    private static function attendanceCount(DOMXPath $page, \DOMNode $row): ?array
+    public static function isUnderReview(string $status): bool
     {
-        $summary = [];
-        foreach ($page->query('./td[1]//*[contains(concat(" ", normalize-space(@class), " "), " ls-header ")]', $row) as $node) {
-            $summary[] = BarsHtml::text($node);
-        }
-
-        $summary = implode(' ', $summary);
+        return self::titleKey($status) === 'на рассмотрении';
+    }
+    private static function attendanceCount(string $summary): ?array
+    {
         if (!preg_match('/присутств\p{L}*\s*[:—-]?\s*(\d+)\s*(?:чел|студент)/ui', $summary, $present)) {
             return null;
         }
         if (preg_match('/(?:отсутств|пропуск)\p{L}*\s*[:—-]?\s*(\d+)\s*(?:чел|студент)/ui', $summary, $absent)) {
             $missing = (int) $absent[1];
-        } elseif (preg_match('/нет пропусков/ui', $summary)) {
+        } elseif (preg_match('/нет пропусков|отсутствующих нет|все присутствовали/ui', $summary)) {
             $missing = 0;
         } else {
             return null;
         }
         $presentCount = (int) $present[1];
-
-        return ['present' => $presentCount, 'total' => $presentCount + $missing];
+        return ['present' => $presentCount, 'absent' => $missing, 'total' => $presentCount + $missing];
     }
-
-    private static function absences(DOMXPath $page, \DOMNode $row): array
+    private static function attendanceList(DOMXPath $page, \DOMNode $row, bool $withNames): array
     {
-        $items = [];
-        $count = null;
-        $section = false;
-        foreach (
-            $page->query(
-                './td[1]//*[contains(concat(" ", normalize-space(@class), " "), " ls-header ") or contains(concat(" ", normalize-space(@class), " "), " ls-item ")]',
-                $row
-            ) as $node
-        ) {
-            $label = BarsHtml::text($node);
+        $headers = $absences = $marks = [];
+        $status = '';
+        $names = $withNames ? ' or ((self::span or self::a) and contains(concat(" ", normalize-space(@class), " "), " ls-item "))' : '';
+        foreach ($page->query('./td[1]//*[contains(concat(" ", normalize-space(@class), " "), " ls-header ")' . $names . ']', $row) as $node) {
+            $label = trim(preg_replace('/[\p{Z}\s]+/u', ' ', BarsHtml::text($node)));
             if (preg_match('/(?:^|\s)ls-header(?:\s|$)/', $node->getAttribute('class'))) {
-                $section = preg_match('/^(?:отсутств|пропуск)/ui', $label) === 1;
-                if (preg_match('/нет пропусков|(?:отсутств[^\s]*|пропуск[^\s]*)\s*[:—-]?\s*0\b/ui', $label)) {
-                    return ['complete' => true, 'items' => []];
-                }
-                if ($section && preg_match('/\b(\d+)\s*(?:чел|студент)/ui', $label, $match)) {
-                    $count = (int) $match[1];
-                }
-            } elseif ($section && preg_match('/^\p{L}[\p{L}\s.\-‐‑–—]{3,119}$/uD', $label)) {
-                $items[$label] = ['name' => $label, 'reasonId' => null];
+                $headers[] = $label;
+                $status = match (true) {
+                    preg_match('/(?:^|[,;])\s*(?:отсутств|пропуск)/ui', $label) === 1 => 'Отсутствовал',
+                    preg_match('/^присутств/ui', $label) === 1 => 'Присутствовал',
+                    default => '',
+                };
+                continue;
             }
+            $name = rtrim($label, ' ;,.');
+            if ($status === '' || !preg_match('/^\p{L}[\p{L}\s.\-‐‑–—]{3,119}$/uD', $name)) {
+                continue;
+            }
+            $absent = $status === 'Отсутствовал';
+            $reason = trim($node->getAttribute('data-reason'));
+            if ($absent) {
+                $absences[$name] = ['name' => $name, 'reasonId' => null] + ($reason === '' ? [] : ['status' => $reason]);
+            }
+            $marks[$status . ':' . $name] = [
+                'name' => $name, 'absent' => $absent, 'status' => $reason ?: $status,
+            ];
         }
-
-        return [
-            'complete' => $count !== null && $count === count($items),
-            'items' => array_values($items),
-        ];
+        $summary = implode(' ', $headers);
+        $count = self::attendanceCount($summary);
+        $result = ['attendanceCount' => $count];
+        if ($withNames) {
+            $expected = $count['absent'] ?? null;
+            if ($expected === null && preg_match('/(?:отсутств|пропуск)\p{L}*\s*[:—-]?\s*(\d+)\s*(?:чел|студент)/ui', $summary, $match)) {
+                $expected = (int) $match[1];
+            } elseif ($expected === null && preg_match('/нет пропусков|отсутствующих нет|все присутствовали/ui', $summary)) {
+                $expected = 0;
+            }
+            $result += [
+                'absences' => ['complete' => $expected === count($absences), 'items' => array_values($absences)],
+                'attendanceNames' => array_values($marks),
+            ];
+        }
+        return $result;
     }
-
     private static function actionQuery(string $action, string $operation): ?array
     {
         $url = parse_url($action);
@@ -193,12 +195,9 @@ final class BarsLesson
         ) {
             return null;
         }
-
         parse_str($url['query'] ?? '', $query);
-
         return array_change_key_case($query, CASE_LOWER);
     }
-
     public static function deletion(DOMXPath $page, string $lesson, string $journal): array
     {
         foreach ($page->query('//form[translate(@method,"POST","post")="post" and .//input[@name="__RequestVerificationToken"]]') as $form) {
@@ -225,18 +224,14 @@ final class BarsLesson
                     continue 2;
                 }
             }
-
             $actionQuery = parse_url($action, PHP_URL_QUERY);
-
             return [
                 'path' => self::BASE . 'DeleteLesson' . ($actionQuery ? '?' . $actionQuery : ''),
                 'fields' => $fields,
             ];
         }
-
         throw new ApiError(502, 'BARS_DELETE_FORM', 'БАРС не открыл форму удаления для этой пары.');
     }
-
     public static function form(DOMXPath $page, string $path, string $journal): array
     {
         $form = $page->query('//form[.//*[@name="LessonTimeID"] and .//input[@name="__RequestVerificationToken"]]')->item(0);
@@ -290,14 +285,12 @@ final class BarsLesson
                     }
                 }
             }
-
             $choices[$name] ??= [];
             $selected[$name] ??= [];
             if ($name !== 'Lesson_EmployeeID' && !$selected[$name]) {
                 $selected[$name] = isset($hidden[$name]) ? [$hidden[$name]] : array_slice(array_keys($choices[$name]), 0, 1);
             }
         }
-
         $theme = $page->query('.//input[@name="Theme"]', $form)->item(0)?->getAttribute('value') ?? '';
         $date = $page->query('.//input[@name="Date"]', $form)->item(0)?->getAttribute('value') ?? '';
         $initial = json_decode($hidden['AttendanceSheetLessonStudentListSerialized'] ?? '', true);
@@ -305,10 +298,8 @@ final class BarsLesson
         $statusOption = $page->query('.//select[@name="LessonInfoStatusID"]//option[@selected]', $form)->item(0);
         $status = $statusOption ? BarsHtml::text($statusOption) : $choices['LessonInfoStatusID'][$selected['LessonInfoStatusID'][0] ?? ''] ?? '';
         $closed = self::isClosed($status);
-
         return compact('choices', 'selected', 'hidden', 'theme', 'date', 'initial', 'closed');
     }
-
     private static function hiddenFields(DOMXPath $page, \DOMNode $form): array
     {
         $hidden = [];
@@ -318,10 +309,8 @@ final class BarsLesson
                 $hidden[$name] = $field->getAttribute('value');
             }
         }
-
         return $hidden;
     }
-
     public static function roster(array $source, string $sheet, string $group): array
     {
         $groups = $source['AttendanceSheetLessonStudents'] ?? null;
@@ -334,7 +323,7 @@ final class BarsLesson
             if (
                 !self::number($row['AttendanceSheetID'] ?? null)
                 || !is_string($rowGroup)
-                || BarsJournal::groupKey($rowGroup) !== BarsJournal::groupKey($group)
+                || BarsGroupCode::key($rowGroup) !== BarsGroupCode::key($group)
                 || !is_array($row['Students'] ?? null)
             ) {
                 self::invalid();
@@ -354,14 +343,12 @@ final class BarsLesson
                 }
                 $students[$id] = ['name' => $name, 'reason' => $reason];
             }
-
             $result[] = [
                 'sheet' => (string) $row['AttendanceSheetID'],
                 'show' => (string) ($row['Show'] ?? 's'),
                 'students' => $students,
             ];
         }
-
         if (!in_array($sheet, array_column($result, 'sheet'), true)) {
             self::invalid();
         }
@@ -370,7 +357,6 @@ final class BarsLesson
         }
         return $result;
     }
-
     public static function teachers(array $options): array
     {
         $items = [];
@@ -410,19 +396,15 @@ final class BarsLesson
                 $items += self::teachers($option);
             }
         }
-
         return $items;
     }
-
     public static function teacherSearch(array $labels, string $query): array
     {
         $normalize = static function (string $text): array {
             preg_match_all('/[\p{L}\p{N}_-]+/u', str_replace('ё', 'е', mb_strtolower($text)), $words);
-
             return $words[0];
         };
         $words = $normalize($query);
-
         return $words ? array_filter(
             $labels,
             static function (string $label) use ($words, $normalize): bool {
@@ -432,23 +414,18 @@ final class BarsLesson
                         return false;
                     }
                 }
-
                 return true;
             }
         ) : [];
     }
-
     public static function titleKey(string $title): string
     {
         $title = preg_replace('/\s*\((?:зач[её]т|экзамен|защита).*$/ui', '', $title);
-
         return str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/\s+/u', ' ', $title), ' .')));
     }
-
     public static function subjectKey(string $title): string
     {
         $key = self::titleKey($title);
-
         return match (true) {
             in_array(
                 $key,
@@ -473,29 +450,23 @@ final class BarsLesson
             default => $key,
         };
     }
-
     public static function isSharedJournalSubject(string $key): bool
     {
         return in_array($key, ['спортивные секции', 'основы фундаментальных знаний'], true);
     }
-
     public static function isTrainingPractice(string $title): bool
     {
         $key = self::subjectKey($title);
-
         return $key === 'ознакомительная практика' || preg_match('/^учебная практика(?:$|[: (])/u', $key) === 1;
     }
-
     public static function number(mixed $id): bool
     {
         return (is_string($id) || is_int($id)) && preg_match('/^[1-9]\d{0,12}$/D', (string) $id) === 1;
     }
-
     public static function guid(mixed $id): bool
     {
         return is_string($id) && preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', $id) === 1;
     }
-
     public static function invalid(): never
     {
         throw new ApiError(
