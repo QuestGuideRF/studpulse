@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 /**
  * Преобразует данные учебной статистики БАРС в показатели, которые использует интерфейс.
  */
@@ -55,7 +52,6 @@ final class BarsStatistics
                         ];
                     }
                 }
-
                 continue;
             }
             foreach (array_slice($rows, 0, 8, true) as $i => $head) {
@@ -68,7 +64,6 @@ final class BarsStatistics
                             $absences[] = $absence;
                         }
                     }
-
                     break;
                 }
                 $date = self::column($headers, '/^дата(?: занятия| пропуска| и время|\/время)?$/uD');
@@ -129,11 +124,9 @@ final class BarsStatistics
                         'slot' => $slot !== null ? self::count($row[$slot] ?? '') : (isset($pair[1]) ? (int) $pair[1] : null),
                     ];
                 }
-
                 break;
             }
         }
-
         $summaryFromTotals = $subjects !== [];
         $detailsFound = $detailsFound || $absences !== [];
         if ($summaryFromTotals) {
@@ -153,7 +146,6 @@ final class BarsStatistics
             $absences,
             static fn(array $a, array $b): int => [$b['date'], $b['time']] <=> [$a['date'], $a['time']]
         );
-
         return [
             'summaryAvailable' => $summaryFromTotals || $detailsFound,
             'summaryFromTotals' => $summaryFromTotals,
@@ -166,7 +158,6 @@ final class BarsStatistics
             'absences' => $absences,
         ];
     }
-
     private static function packedAbsence(string $text, string $mark): ?array
     {
         $description = preg_split('/\s+(?:Запись занятия создана|Последнее изменение)\s*:/ui', $text, 2)[0];
@@ -193,7 +184,6 @@ final class BarsStatistics
         ) {
             return null;
         }
-
         [
             ,
             $date,
@@ -210,7 +200,6 @@ final class BarsStatistics
             $subject
         );
         $title = self::attendanceTitle($subject);
-
         return $day === null || $title === '' ? null : [
             'date' => $day,
             'title' => $title,
@@ -221,23 +210,19 @@ final class BarsStatistics
             'slot' => (int) $slot,
         ];
     }
-
     private static function absenceReason(string $status): ?bool
     {
         $status = trim(preg_replace('/^пропуск\s+/u', '', self::label($status)), ' ()');
-
         return match ($status) {
             'без уп', 'без уважительной причины', 'по неуважительной причине', 'неуважительная' => false,
             'уп', 'уважительная', 'уважительная причина', 'по уважительной причине' => true,
             default => null,
         };
     }
-
     private static function attendanceTitle(string $text): string
     {
         return trim(preg_replace('/\s*\((?:зач[её]т|экзамен|защита)\b.*\)\s*$/ui', '', $text));
     }
-
     private static function resolveAbsenceReasons(array &$absences, array $subjects): void
     {
         $known = [];
@@ -270,7 +255,6 @@ final class BarsStatistics
             }
         }
     }
-
     public static function attendanceSummaryColumns(array $rows): ?array
     {
         foreach (array_slice($rows, 0, 8, true) as $index => $row) {
@@ -293,7 +277,6 @@ final class BarsStatistics
             }
             $shift = $subject === null && in_array(0, $lessons, true) ? 1 : 0;
             $planned = count($lessons) > 1 ? end($lessons) + $shift : null;
-
             return [
                 $index,
                 $subject ?? 0,
@@ -302,10 +285,8 @@ final class BarsStatistics
                 $planned,
             ];
         }
-
         return null;
     }
-
     public static function rating(ProviderResult $source): array
     {
         $labels = [
@@ -324,13 +305,11 @@ final class BarsStatistics
                 $keys[self::label($alias)] = $id;
             }
         }
-
         $metrics = [];
         $add = static function (mixed $label, mixed $score) use (&$metrics, $keys, $labels): void {
             if (!is_string($label)) {
                 return;
             }
-
             $id = $keys[self::label($label)] ?? null;
             if ($id && ($value = self::ratingValue($score)) !== null) {
                 $metrics[$id] ??= ['id' => $id, 'label' => $labels[$id][0], 'value' => $value];
@@ -342,7 +321,6 @@ final class BarsStatistics
             }
             $add($item['label'] ?? '', $item['value'] ?? null);
         }
-
         $semester = $source->details['semester'] ?? '';
         $text = is_string($semester) ? [$semester] : [];
         $blocks = $source->details['blocks'] ?? [];
@@ -374,7 +352,6 @@ final class BarsStatistics
                 }
             }
         }
-
         $joined = implode("\n", $text);
         $names = array_map(static fn(string $name): string => preg_quote($name, '~'), array_keys($keys));
         preg_match_all(
@@ -386,15 +363,12 @@ final class BarsStatistics
         foreach ($pairs as [, $label, $value]) {
             $add($label, $value);
         }
-
         $semester = self::semesterKey($source->details['semester'] ?? '') ?: self::semesterKey($joined);
-
         return [
             'metrics' => array_values(array_replace(array_intersect_key($labels, $metrics), $metrics)),
             'semester' => $semester,
         ];
     }
-
     private static function column(array $headers, string $pattern): ?int
     {
         foreach ($headers as $i => $label) {
@@ -402,47 +376,43 @@ final class BarsStatistics
                 return $i;
             }
         }
-
         return null;
     }
-
     private static function date(string $text): ?string
     {
         if (!preg_match('/\b(\d{2}\.\d{2}\.(?:\d{4}|\d{2}))\b/', $text, $match)) {
             return null;
         }
-
         $format = strlen($match[1]) === 8 ? 'd.m.y' : 'd.m.Y';
         $date = \DateTimeImmutable::createFromFormat('!' . $format, $match[1]);
-
         return $date && $date->format($format) === $match[1] ? $date->format('Y-m-d') : null;
     }
-
     private static function count(string $value): ?int
     {
         return preg_match('/^\d{1,6}$/D', $value) ? (int) $value : null;
     }
-
     public static function ratingValue(mixed $score): ?string
     {
         if (!is_string($score) && !is_int($score) && !is_float($score)) {
             return null;
         }
-
         $value = trim((string) $score);
-
         return preg_match('/^-?\d{1,8}(?:[,.]\d{1,6})?$/D', $value) ? str_replace(',', '.', $value) : null;
     }
-
     public static function semesterKey(mixed $text): string
     {
-        if (!is_string($text) || !preg_match(BarsHtml::SEMESTER_PATTERN, $text, $term)) {
+        if (!is_string($text)) {
             return '';
         }
-
-        return $term[1] . '/' . $term[2] . ', ' . (str_starts_with(mb_strtolower($term[3]), 'ос') ? 'осень' : 'весна');
+        if (preg_match(BarsHtml::SEMESTER_PATTERN, $text, $term)) {
+            [, $first, $last, $season] = $term;
+        } elseif (preg_match(BarsHtml::SEMESTER_REVERSED_PATTERN, $text, $term)) {
+            [, $season, $first, $last] = $term;
+        } else {
+            return '';
+        }
+        return $first . '/' . $last . ', ' . (str_starts_with(mb_strtolower($season), 'ос') ? 'осень' : 'весна');
     }
-
     private static function label(string $value): string
     {
         return str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/[\s\p{Z}]+/u', ' ', $value) ?? '')));
