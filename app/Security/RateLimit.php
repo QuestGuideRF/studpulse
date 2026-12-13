@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Security;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Применяет серверные ограничения частоты запросов по ключу и временному окну.
  */
@@ -19,13 +15,14 @@ final class RateLimit
     public static function check(string $bucket, int $max, int $seconds = 60): void
     {
         $window = intdiv(time(), $seconds) * $seconds;
-        $key = Crypto::hash($bucket);
+        // MySQL возвращает счётчик именно этой операции в ответе на INSERT, включая ветку UPDATE.
         DB::run(
-            'INSERT INTO rate_limits(bucket,window_start,hits) VALUES(?,?,1) ON DUPLICATE KEY UPDATE hits=hits+1',
-            [$key, $window]
+            'INSERT INTO rate_limits(bucket,window_start,hits) VALUES(?,?,LAST_INSERT_ID(1))
+             ON DUPLICATE KEY UPDATE hits=LAST_INSERT_ID(hits+1)',
+            [Crypto::hash($bucket), $window]
         );
-        $row = DB::one('SELECT hits FROM rate_limits WHERE bucket=? AND window_start=?', [$key, $window]);
-        if ((int) $row['hits'] > $max) {
+        $hits = (int) DB::connection()->lastInsertId();
+        if ($hits < 1 || $hits > $max) {
             throw new ApiError(
                 429,
                 'RATE_LIMITED',
