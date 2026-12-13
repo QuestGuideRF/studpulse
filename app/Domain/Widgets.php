@@ -1,24 +1,18 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Http\ApiError;
-
 /**
  * Управляет виджетами StudPulse и выдачей разрешённых данных по ключам доступа.
  */
 final class Widgets
 {
     public const RENDERER = 2;
-
     public static function design(): array
     {
         static $design;
         return $design ??= json_decode(file_get_contents(ROOT . '/config/widget-fields.json'), true, 32, JSON_THROW_ON_ERROR);
     }
-
     public static function defaults(): array
     {
         $design = self::design();
@@ -28,27 +22,23 @@ final class Widgets
                 $fields[$type] = array_map(static fn(array $field) => $field[1], $settings['fields']);
             }
         }
-
         return [
             ...$design['defaults'],
             'colors' => array_fill_keys(array_keys($design['colors']), null),
             'fields' => $fields,
         ];
     }
-
     public static function validate(mixed $input, ?array $previous = null): array
     {
         if (!is_array($input) || $input !== [] && array_is_list($input)) {
             throw new ApiError(422, 'WIDGET_CONFIG', 'Проверьте настройки виджета.');
         }
-
         unset($input['showBrand'], $input['showLogo']);
         $defaults = self::defaults();
         $base = $previous ?? $defaults;
         if (array_diff_key($input, $defaults)) {
             throw new ApiError(422, 'WIDGET_CONFIG', 'В настройках есть неподдерживаемые поля.');
         }
-
         $raw = array_replace($base, $input);
         $design = self::design();
         $types = $design['types'];
@@ -74,12 +64,10 @@ final class Widgets
         ) {
             throw new ApiError(422, 'WIDGET_NAME', 'Название должно содержать от 1 до 80 символов.');
         }
-
         $raw['name'] = trim($name);
         if (!is_int($raw['fontSize']) || $raw['fontSize'] < 10 || $raw['fontSize'] > 22) {
             throw new ApiError(422, 'WIDGET_CONFIG', 'Размер текста должен быть от 10 до 22.');
         }
-
         $raw['colors'] = self::colors($raw['colors'], $base['colors']);
         $raw['fields'] = self::fields($raw['fields'], $base['fields']);
         if (
@@ -90,17 +78,13 @@ final class Widgets
         ) {
             throw new ApiError(422, 'WIDGET_BLOCKS', 'Проверьте порядок блоков виджета.');
         }
-
         $raw['blocks'] = $raw['type'] === 'combined' ? array_values(array_unique($raw['blocks'])) : [$raw['type']];
         if (!$raw['blocks']) {
             throw new ApiError(422, 'WIDGET_BLOCKS', 'Добавьте хотя бы один блок.');
         }
-
         $raw['background'] = self::background($raw['background']);
-
         return $raw;
     }
-
     private static function colors(mixed $colors, array $base): array
     {
         if (
@@ -109,13 +93,11 @@ final class Widgets
         ) {
             throw new ApiError(422, 'WIDGET_CONFIG', 'Проверьте цвета виджета.');
         }
-
         foreach ($colors as $color) {
             if ($color !== null && (!is_string($color) || !preg_match('/^#[0-9a-f]{6}$/iD', $color))) {
                 throw new ApiError(422, 'WIDGET_COLOR', 'Проверьте выбранный цвет.');
             }
         }
-
         if (isset($colors['accent']) && strtolower($colors['primary'] ?? '#536dfe') === '#536dfe') {
             $colors['primary'] = $colors['accent'];
         }
@@ -134,13 +116,11 @@ final class Widgets
             array_replace($base, array_intersect_key($colors, $base))
         );
     }
-
     private static function fields(mixed $input, array $base): array
     {
         if (!is_array($input)) {
             throw new ApiError(422, 'WIDGET_FIELDS', 'Проверьте отображаемые сведения.');
         }
-
         $types = self::design()['types'];
         $legacy = [];
         foreach ($types as $type => $settings) {
@@ -169,10 +149,8 @@ final class Widgets
                 $base[$type] = array_replace($base[$type], $flags);
             }
         }
-
         return $base;
     }
-
     public static function legacyConfig(array $config): array
     {
         $fields = [];
@@ -184,7 +162,6 @@ final class Widgets
                 }
             }
         }
-
         $config['fields'] = $fields + [
             'time' => false,
             'room' => false,
@@ -204,10 +181,8 @@ final class Widgets
             'muted' => $colors['text'] ?? '#a6adc3',
             'background' => $colors['background'] ?? '#171a25',
         ];
-
         return $config;
     }
-
     private static function background(mixed $image): ?array
     {
         if ($image === null) {
@@ -249,21 +224,16 @@ final class Widgets
         ) {
             throw new ApiError(422, 'WIDGET_BACKGROUND', 'Проверьте параметры фотографии.');
         }
-
         foreach (['focusX', 'focusY', 'overlay'] as $key) {
             $image[$key] = (float) $image[$key];
         }
-
         return $image;
     }
-
     public static function imagePath(string $user, string $widget, ?string $version = null): string
     {
         $suffix = $version !== null && preg_match('/^[a-f0-9-]{36}$/iD', $version) ? '-' . $version : '';
-
         return \StudPulse\Config::storage() . '/widgets/' . $user . '/' . $widget . $suffix . '.img';
     }
-
     public static function removeImage(string $user, string $widget, ?array $background = null): void
     {
         $path = self::imagePath($user, $widget, $background['version'] ?? null);
@@ -271,18 +241,15 @@ final class Widgets
             @unlink($path);
         }
     }
-
     public static function purgeUserFiles(string $user): bool
     {
         if (!preg_match('/^[a-f0-9-]{36}$/iD', $user)) {
             return false;
         }
-
         $directory = \StudPulse\Config::storage() . '/widgets/' . $user;
         if (!is_dir($directory)) {
             return true;
         }
-
         foreach (glob($directory . '/*', GLOB_NOSORT) ?: [] as $path) {
             if (is_dir($path) && !is_link($path)) {
                 return false;
@@ -291,7 +258,6 @@ final class Widgets
                 return false;
             }
         }
-
         return @rmdir($directory) || !is_dir($directory);
     }
 }
