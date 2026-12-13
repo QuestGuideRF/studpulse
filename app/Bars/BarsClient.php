@@ -1,11 +1,7 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use StudPulse\Http\ApiError;
-
 /**
  * HTTP-клиент БАРС. Ведёт cookie-сессию, обрабатывает вход и получает данные в формате, который отдаёт
  * университетская система.
@@ -14,13 +10,11 @@ final class BarsClient
 {
     private const ORIGIN = 'https://bars.mpei.ru';
     private \CurlHandle $curl;
-
     public function __construct(array $cookies = [], private ?float $deadline = null)
     {
         if (!extension_loaded('curl') || !extension_loaded('dom')) {
             throw new ApiError(503, 'BARS_CONFIGURATION', 'На сервере нужны расширения PHP curl и dom.');
         }
-
         $this->curl = curl_init();
         curl_setopt_array(
             $this->curl,
@@ -43,12 +37,10 @@ final class BarsClient
             }
         }
     }
-
     public function cookies(): array
     {
         return curl_getinfo($this->curl, CURLINFO_COOKIELIST) ?: [];
     }
-
     /**
      * Начинает вход и сохраняет состояние, необходимое для следующих шагов БАРС, включая подтверждение
      * через внешний способ входа.
@@ -60,10 +52,8 @@ final class BarsClient
         if ($state['stage'] === 'password') {
             throw new ApiError(401, 'BARS_CREDENTIALS', 'Проверьте логин и пароль МЭИ.');
         }
-
         return $this->resolveLogin($response, $state);
     }
-
     private function resolveLogin(array $response, array $state): array
     {
         if ($state['stage'] === 'two_factor') {
@@ -72,7 +62,6 @@ final class BarsClient
         if ($state['stage'] === 'profiles') {
             return ['stage' => 'profiles', 'profiles' => BarsHtml::profiles($response['html'])];
         }
-
         $response = $this->request('/bars_web/ST/Student/ListStudent');
         $state = BarsHtml::authState($response['html']);
         if ($state['stage'] === 'two_factor') {
@@ -88,31 +77,25 @@ final class BarsClient
                 'БАРС вернул страницу логина после проверки пароля. Университетская сессия не создана.'
             );
         }
-
         throw new ApiError(502, 'BARS_AUTH_FORMAT', 'Не удалось распознать следующий шаг входа БАРС.');
     }
-
     private function challenge(array $state): array
     {
         if ($state['provider'] !== null) {
             return $state;
         }
-
         $page = $this->request('/bars_web/');
         $full = BarsHtml::authState($page['html']);
         if ($full['stage'] === 'two_factor' && $full['provider'] !== null) {
             return $full;
         }
-
         return $state;
     }
-
     public function sendCode(string $provider): string
     {
         if (!in_array($provider, ['1', '2', '3'], true)) {
             throw new ApiError(422, 'BARS_PROVIDER', 'Неизвестный способ получения кода.');
         }
-
         $response = $this->request('/bars_web/Auth/JSON_SendAF2_Code?tid=' . rawurlencode($provider) . '&_=' . (int) (microtime(true) * 1000));
         $data = json_decode($response['html'], true);
         $success = is_array($data) && (array_change_key_case($data, CASE_LOWER)['success'] ?? null) === true;
@@ -123,13 +106,10 @@ final class BarsClient
                 'БАРС не подтвердил отправку кода. Повторите попытку через 30 секунд.'
             );
         }
-
         $lower = array_change_key_case($data, CASE_LOWER);
         $actual = $lower['tid'] ?? $lower['providerid'] ?? $provider;
-
         return is_scalar($actual) && in_array((string) $actual, ['1', '2', '3'], true) ? (string) $actual : $provider;
     }
-
     public function submitCode(string $login, #[\SensitiveParameter] string $code): array
     {
         $response = $this->request(
@@ -139,7 +119,6 @@ final class BarsClient
         if (mb_stripos($response['html'], 'Некорректный код подтверждения') !== false) {
             throw new ApiError(422, 'BARS_CODE_INVALID', 'Неверный код подтверждения.');
         }
-
         $state = BarsHtml::authState($response['html']);
         if ($state['stage'] === 'password') {
             throw new ApiError(410, 'BARS_LOGIN_EXPIRED', 'Время входа истекло. Введите логин и пароль ещё раз.');
@@ -147,7 +126,6 @@ final class BarsClient
         if (mb_stripos($response['html'], 'запрещён') !== false) {
             throw new ApiError(403, 'BARS_ACCESS_DENIED', 'БАРС отклонил вход.');
         }
-
         $result = $this->resolveLogin($response, $state);
         if ($result['stage'] === 'two_factor') {
             throw new ApiError(
@@ -156,10 +134,8 @@ final class BarsClient
                 'БАРС пока не подтвердил код. Проверьте код или запросите новый.'
             );
         }
-
         return $result['profiles'];
     }
-
     public function profiles(): array
     {
         $response = $this->request('/bars_web/ST/Student/ListStudent');
@@ -167,10 +143,8 @@ final class BarsClient
         if (in_array($state['stage'], ['password', 'two_factor'], true)) {
             throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Подтвердите вход в БАРС заново.');
         }
-
         return BarsHtml::profiles($response['html']);
     }
-
     public function registerAttendanceQr(#[\SensitiveParameter] array $link): array
     {
         $response = $this->request($link['path'], timeout: 8);
@@ -185,38 +159,30 @@ final class BarsClient
                 'БАРС не подтвердил участие. Проверьте раздел «QR-регистрации» в профиле БАРС.'
             );
         }
-
         return $confirmation;
     }
-
     public function gradebook(string $studentId): array
     {
         $xpath = $this->studyPage($studentId);
         $result = BarsHtml::gradebook($xpath, $studentId);
         $result['links'] = BarsSections::links($xpath, $studentId);
-
         return $result;
     }
-
     public function navigation(string $studentId): array
     {
         $xpath = $this->studyPage($studentId);
-
         return [
             'links' => BarsSections::links($xpath, $studentId),
             'profile' => BarsHtml::profileFields($xpath),
         ];
     }
-
     private function studyPage(string $studentId): \DOMXPath
     {
         return BarsHtml::document($this->studentPage('/bars_web/ST_Study/Main/Main?studentID=' . rawurlencode($studentId), $studentId));
     }
-
     public function section(string $path, string $studentId, bool $gradeHints = false): array
     {
         $xpath = BarsHtml::document($this->studentPage($path, $studentId));
-
         return [
             'blocks' => BarsSections::blocks($xpath, $gradeHints),
             'links' => BarsSections::links($xpath, $studentId),
@@ -224,7 +190,6 @@ final class BarsClient
             'semester' => BarsHtml::semester($xpath),
         ];
     }
-
     public function journalAccess(string $code, string $login, array $period): array
     {
         try {
@@ -232,7 +197,6 @@ final class BarsClient
             if ($group === null) {
                 return [];
             }
-
             $query = '?sgID=' . rawurlencode($group);
             $groupPage = $this->journalPage(BarsJournal::GROUP . $query);
             $headman = BarsJournal::headmanName($groupPage, $code);
@@ -243,7 +207,6 @@ final class BarsClient
             if ($role === null) {
                 return [];
             }
-
             $list = $this->journalPage(BarsJournal::JOURNALS . $query);
             $journals = [
                 'autumn' => BarsJournal::term($list, $period['academic_year'], 'autumn'),
@@ -253,13 +216,11 @@ final class BarsClient
             if ($journal === null) {
                 return [];
             }
-
             $path = BarsJournal::JOURNAL . '?tjID=' . rawurlencode($journal);
             $page = $this->journalPage($path);
             if (!$page->query('//*[@id="Lessons"] | //a[@href="#Lessons" or substring(@href, string-length(@href) - 7) = "#Lessons"]')->length) {
                 return [];
             }
-
             return [
                 'role' => $role,
                 'code' => $code,
@@ -275,21 +236,9 @@ final class BarsClient
             ) {
                 return [];
             }
-
             throw $error;
         }
     }
-
-    public function groupRoster(string $code): array
-    {
-        $group = BarsJournal::group($this->journalPage(BarsJournal::GROUPS), $code);
-        if ($group === null) {
-            throw new ApiError(403, 'BARS_GROUP_REPORT_ACCESS', 'БАРС не открыл список участников этой группы.');
-        }
-
-        return $this->journalRoster($group, includeExternalId: true);
-    }
-
     public function journalRoster(string $group, bool $includeExternalId = false): array
     {
         return BarsJournal::roster(
@@ -298,18 +247,17 @@ final class BarsClient
             $includeExternalId
         );
     }
-
-    public function groupGradeReport(array $scope, array $roster): ?array
+    public function groupGradeReport(array $scope, array $roster, ?array &$snapshot = null): ?array
     {
         $page = BarsGroupGradeReport::PATH . '?sgName=' . rawurlencode($scope['canonical_code']);
-
-        return $this->fetchGroupReport(
+        $snapshot = $this->fetchGroupReport(
             $page,
             $scope,
-            static fn(array $rows): ?array => BarsGroupGradeReport::scores($rows, $roster)
+            static fn(array $rows): ?array => BarsGroupGradeReport::snapshot($rows, $roster),
+            preferComplete: true
         );
+        return $snapshot['scores'] ?? null;
     }
-
     public function groupAttendanceReport(array $scope, array $roster): ?array
     {
         return $this->fetchGroupReport(
@@ -318,12 +266,11 @@ final class BarsClient
             static fn(array $rows): ?array => BarsGroupAttendanceReport::summaries($rows, $roster, $scope['canonical_code'])
         );
     }
-
     /**
      * Подбирает форму ведомости для проверенной группы и передаёт её ответ парсеру конкретного типа
      * отчёта.
      */
-    private function fetchGroupReport(string $pagePath, array $scope, callable $parse): ?array
+    private function fetchGroupReport(string $pagePath, array $scope, callable $parse, bool $preferComplete = false): ?array
     {
         $group = $scope['canonical_code'];
         $reportPage = (string) parse_url($pagePath, PHP_URL_PATH);
@@ -347,6 +294,7 @@ final class BarsClient
         if ($next === null && $body !== '' && !str_starts_with($body, "PK\x03\x04")) {
             $next = BarsGroupGradeReport::downloadLink(BarsHtml::document($body), $group, $reportPage);
         }
+        $downloaded = null;
         if ($next !== null) {
             try {
                 $download = $this->request(
@@ -356,9 +304,9 @@ final class BarsClient
                     reportGroup: $group,
                     reportPage: $reportPage
                 );
-                $items = $parse(BarsGroupGradeReport::reportRows($download['html']));
-                if ($items !== null) {
-                    return $items;
+                $downloaded = $parse(BarsGroupGradeReport::reportRows($download['html']));
+                if ($downloaded !== null && (!$preferComplete || empty($downloaded['incomplete']))) {
+                    return $downloaded;
                 }
             } catch (ApiError $error) {
                 if ($error->errorCode === 'BARS_LOGIN_REQUIRED' || $body === '') {
@@ -366,9 +314,9 @@ final class BarsClient
                 }
             }
         }
-        return $body === '' ? null : $parse(BarsGroupGradeReport::reportRows($body));
+        $inline = $body === '' ? null : $parse(BarsGroupGradeReport::reportRows($body));
+        return $downloaded !== null && ($inline === null || !empty($inline['incomplete'])) ? $downloaded : $inline;
     }
-
     public function journalPage(string $path, ?string $referer = null): \DOMXPath
     {
         $response = $this->request($path, timeout: 8, referer: $referer);
@@ -392,10 +340,8 @@ final class BarsClient
         ) {
             throw new ApiError(403, 'BARS_JOURNAL_ACCESS', 'БАРС не открыл журнал для этой сессии.');
         }
-
         return $page;
     }
-
     public function journalJson(string $path, string $referer): array
     {
         $response = $this->request($path, timeout: 8, referer: $referer);
@@ -405,12 +351,10 @@ final class BarsClient
             if ($auth['stage'] === 'password' || $auth['stage'] === 'two_factor' && !empty($auth['codeInput'])) {
                 throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Сессия БАРС истекла. Войдите заново.');
             }
-
             BarsLesson::invalid();
         }
         return $data;
     }
-
     /**
      * Отправляет форму журнала с реквизитами, выданными БАРС для текущего занятия. Параметр $deleting
      * задаёт режим удаления.
@@ -426,7 +370,6 @@ final class BarsClient
             'BARS_WRITE_UNCONFIRMED',
             'БАРС не подтвердил сохранение. Обновите журнал и проверьте пару перед повтором.'
         );
-
         try {
             $response = $this->request($path, $fields, timeout: $deleting ? 10 : 15, referer: $referer, multipart: true);
         } catch (ApiError $error) {
@@ -437,10 +380,8 @@ final class BarsClient
                     'БАРС отклонил доступ к записи. Проверьте права и войдите заново.'
                 );
             }
-
             throw $unconfirmed;
         }
-
         $data = json_decode(ltrim($response['html'], "\xEF\xBB\xBF \t\r\n"), true);
         if (($data['success'] ?? null) === false) {
             throw new ApiError(
@@ -449,7 +390,6 @@ final class BarsClient
                 $deleting ? 'БАРС отклонил удаление пары.' : 'БАРС отклонил сохранение. Проверьте данные пары и статус согласования.'
             );
         }
-
         $url = is_string($data['url'] ?? null) ? parse_url($data['url']) : false;
         $query = [];
         if ($url) {
@@ -470,14 +410,12 @@ final class BarsClient
             throw $unconfirmed;
         }
     }
-
     private function studentPage(string $href, string $studentId): string
     {
         $path = BarsSections::path($href, $studentId);
         if ($path === null) {
             throw new ApiError(403, 'BARS_SECTION_SCOPE', 'БАРС не предоставил ссылку для открытого профиля.');
         }
-
         $response = $this->request($path, null, $studentId);
         $auth = BarsHtml::authState($response['html']);
         if (
@@ -486,10 +424,8 @@ final class BarsClient
         ) {
             throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Сессия БАРС истекла. Войдите заново.');
         }
-
         return $response['html'];
     }
-
     /**
      * Выполняет запрос в пределах бюджета времени и проверяет адрес каждого перенаправления. Cookie
      * остаются в сессии БАРС, а ограничения внешнего сервиса передаются как штатные ошибки API.
@@ -517,7 +453,6 @@ final class BarsClient
                     $payload .= "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n";
                 }
             }
-
             $payload .= "--$boundary--\r\n";
         } elseif ($body !== null) {
             $payload = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -527,7 +462,6 @@ final class BarsClient
             if ($remaining <= 0) {
                 throw new ApiError(502, 'BARS_UNREACHABLE', 'Не удалось подключиться к БАРС. Попробуйте позже.');
             }
-
             $parts = parse_url($url);
             if (
                 $reportGroup !== null
@@ -536,7 +470,6 @@ final class BarsClient
                 if (preg_match('~^/bars_web(?:/?|/Auth/(?:Login|LoginCode)/?)$~iD', $parts['path'] ?? '')) {
                     throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Сессия БАРС истекла. Войдите заново.');
                 }
-
                 throw new ApiError(502, 'BARS_GROUP_REPORT_ACCESS', 'БАРС перенаправил за пределы отчёта группы.');
             }
             if (
@@ -579,9 +512,7 @@ final class BarsClient
                         if (strlen($html) + strlen($chunk) > 4194304) {
                             return 0;
                         }
-
                         $html .= $chunk;
-
                         return strlen($chunk);
                     },
                     CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$location, &$retryAfter): int {
@@ -603,7 +534,6 @@ final class BarsClient
             if (curl_exec($this->curl) === false) {
                 throw new ApiError(502, 'BARS_UNREACHABLE', 'Не удалось подключиться к БАРС. Попробуйте позже.');
             }
-
             $status = curl_getinfo($this->curl, CURLINFO_RESPONSE_CODE);
             if (
                 in_array(
@@ -622,7 +552,6 @@ final class BarsClient
                 if ($body !== null && ($multipart || in_array($status, [307, 308], true))) {
                     throw new ApiError(502, 'BARS_REDIRECT', 'БАРС изменил адрес формы входа.');
                 }
-
                 $url = str_starts_with($location, '//') ? 'https:' . $location : (str_starts_with($location, '/') ? self::ORIGIN . $location : (str_starts_with($location, 'https://') ? $location : preg_replace('~/[^/]*$~', '/', $url) . $location));
                 $body = null;
                 continue;
@@ -644,10 +573,8 @@ final class BarsClient
                     ['upstreamStatus' => $status]
                 );
             }
-
             return ['html' => $html, 'url' => $url];
         }
-
         throw new ApiError(502, 'BARS_REDIRECT', 'Слишком много перенаправлений БАРС.');
     }
 }
