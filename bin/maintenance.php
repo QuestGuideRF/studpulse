@@ -3,7 +3,7 @@ declare(strict_types=1);
 // Обслуживание приватного хранилища и базы. Просроченные записи удаляются порциями в пределах времени прохода.
 use StudPulse\Config;
 use StudPulse\Database\DB;
-use StudPulse\Domain\MaterialStorage;
+use StudPulse\Domain\{MaterialStorage, Widgets};
 use StudPulse\Draw\ArchiveCleanup;
 use StudPulse\Draw\ArchiveUploads;
 use StudPulse\Integrations\{MpeiMailCache, MpeiSchedule};
@@ -113,6 +113,9 @@ try {
         }
     }
     $complete = !$jobs;
+    $scanned = false;
+    $widgets = Widgets::collectImages($deadline, $scanned);
+    $complete = $complete && $scanned;
     if (microtime(true) < $deadline) {
         do {
             $mail += $batch = MpeiMailCache::expireBodies();
@@ -175,7 +178,7 @@ try {
     }
     $schedule = MpeiSchedule::collectExpired($deadline);
     printf(
-        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d · RUZ cache: %d\n",
+        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d · RUZ cache: %d · widget backgrounds: %d\n",
         $removed,
         $mail,
         $draw,
@@ -183,7 +186,8 @@ try {
         $files,
         $logs,
         $market,
-        $schedule
+        $schedule,
+        $widgets
     );
     if (!$complete || microtime(true) >= $deadline) {
         $result = 75;
