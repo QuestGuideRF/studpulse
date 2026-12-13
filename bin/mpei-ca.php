@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 // CLI-вход для работы с цепочкой доверия TLS университетской почты.
-
 if (PHP_SAPI !== 'cli') {
     exit(1);
 }
@@ -54,7 +51,6 @@ foreach ($certificates as $pem) {
     $validated[$fingerprint] = $canonical;
     $objects[$fingerprint] = $cert;
 }
-
 if (count($validated) !== count($expected)) {
     exit(1);
 }
