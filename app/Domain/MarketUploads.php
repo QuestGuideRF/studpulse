@@ -1,11 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Http\{ApiError, Request};
-
+use StudPulse\Storage\UploadPart;
 /**
  * Принимает временные вложения СтудМаркета по частям и проверяет готовность набора перед сохранением
  * заказа.
@@ -15,7 +12,6 @@ final class MarketUploads
     public const CHUNK_BYTES = 524288;
     private const RESERVE_BYTES = 134217728;
     private const LIFETIME = 86400;
-
     private static function uuid(mixed $id): string
     {
         if (!is_string($id) || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $id)) {
@@ -23,12 +19,10 @@ final class MarketUploads
         }
         return $id;
     }
-
     private static function folder(string $root, string $user, mixed $batch): string
     {
         return $root . '/.upload-' . hash('sha256', $user . ':' . self::uuid($batch));
     }
-
     private static function locked(string $root, callable $operation): mixed
     {
         $path = $root . '/.upload.lock';
@@ -36,7 +30,6 @@ final class MarketUploads
         if (!$lock) {
             self::storageError();
         }
-
         try {
             if (!flock($lock, LOCK_EX)) {
                 self::storageError();
@@ -46,29 +39,23 @@ final class MarketUploads
             fclose($lock);
         }
     }
-
     private static function checkSpace(string $root, int $bytes): void
     {
-        $free = @disk_free_space($root);
-        if ($free === false || $free - self::RESERVE_BYTES < $bytes) {
+        if (!UploadPart::hasSpace($root, $bytes, self::RESERVE_BYTES)) {
             self::storageError();
         }
     }
-
     private static function storageError(): never
     {
         throw new ApiError(507, 'MARKET_UPLOAD_STORAGE', 'Недостаточно места или хранилище вложений недоступно.');
     }
-
     private static function metadata(string $path): ?array
     {
         if (is_link($path) || !is_file($path)) {
             return null;
         }
-
         return json_decode((string) file_get_contents($path, false, null, 0, 4096), true, 8, JSON_THROW_ON_ERROR);
     }
-
     public static function begin(string $root, string $user, array $body): array
     {
         $folder = self::folder($root, $user, $body['batch'] ?? null);
@@ -87,7 +74,6 @@ final class MarketUploads
             Market::invalid('Некорректные параметры вложения.');
         }
         $name = MarketStorage::filename($original);
-
         return self::locked(
             $root,
             static function () use ($root, $folder, $id, $size, $sha, $name): array {
@@ -115,12 +101,10 @@ final class MarketUploads
                 touch($folder);
                 clearstatcache(true, $path . '.part');
                 $received = is_file($path . '.part') && !is_link($path . '.part') ? filesize($path . '.part') : 0;
-
                 return ['receivedBytes' => $received, 'chunkBytes' => self::CHUNK_BYTES];
             }
         );
     }
-
     /**
      * Сериализует запись частей в хранилище и проверяет остаток диска. Повтор диапазона допустим, только
      * если присланные байты совпадают с сохранёнными.
@@ -131,21 +115,23 @@ final class MarketUploads
         $path = $folder . '/' . self::uuid($id);
         $chunk = $request->raw;
         $size = strlen($chunk);
+        $sha256 = $request->header('X-Chunk-SHA256');
+        $range = UploadPart::range($request->header('Content-Range'));
         if (
             $size < 1
             || $size > self::CHUNK_BYTES
-            || !hash_equals(hash('sha256', $chunk), $request->header('X-Chunk-SHA256'))
-            || !preg_match('/^bytes (\d+)-(\d+)\/(\d+)$/D', $request->header('Content-Range'), $range)
+            || $range === null
+            || !hash_equals(hash('sha256', $chunk), $sha256)
         ) {
             Market::invalid('Часть вложения повреждена или имеет неверный размер.');
         }
-        [$start, $end, $total] = [(int) $range[1], (int) $range[2], (int) $range[3]];
+        [$start, $end, $total] = $range;
         if ($start > $end || $end >= $total || $end - $start + 1 !== $size) {
             Market::invalid('Некорректный диапазон вложения.');
         }
         return self::locked(
             $root,
-            static function () use ($root, $folder, $path, $total, $start, $end, $size, $chunk): array {
+            static function () use ($root, $folder, $path, $total, $start, $end, $size, $chunk, $sha256): array {
                 $meta = is_link($folder) ? null : self::metadata($path . '.json');
                 if (!$meta) {
                     throw new ApiError(404, 'MARKET_UPLOAD_MISSING', 'Временная загрузка вложения не найдена.');
@@ -157,28 +143,23 @@ final class MarketUploads
                 if (!$file) {
                     self::storageError();
                 }
-
                 try {
                     $offset = fstat($file)['size'];
                     if (
                         $start < $offset
                         && $end < $offset
-                        && fseek($file, $start) === 0
-                        && hash_equals($chunk, (string) stream_get_contents($file, $size))
+                        && UploadPart::matches($file, $start, $size, $sha256)
                     ) {
                         return ['receivedBytes' => $offset];
                     }
-                    if ($start !== $offset || fseek($file, $offset) !== 0) {
+                    if ($start !== $offset) {
                         throw new ApiError(409, 'MARKET_UPLOAD_OFFSET', 'Смещение загрузки вложения изменилось.');
                     }
-
                     self::checkSpace($root, $size);
-                    if (@fwrite($file, $chunk) !== $size || !fflush($file) || !fsync($file)) {
-                        @ftruncate($file, $offset);
+                    if (!UploadPart::append($file, $offset, $chunk)) {
                         self::storageError();
                     }
                     touch($folder);
-
                     return ['receivedBytes' => $end + 1];
                 } finally {
                     fclose($file);
@@ -186,7 +167,6 @@ final class MarketUploads
             }
         );
     }
-
     /**
      * Подтверждает количество и SHA‑256 завершённых файлов в пакете текущего пользователя перед переносом
      * в постоянное хранилище.
@@ -204,9 +184,7 @@ final class MarketUploads
                 if ($entries === false || count($entries) !== $count) {
                     throw new ApiError(409, 'MARKET_UPLOAD_INCOMPLETE', 'Загружены не все вложения.');
                 }
-
                 touch($folder);
-
                 return $entries;
             }
         );
@@ -217,12 +195,10 @@ final class MarketUploads
             if (!$meta || is_link($path) || !is_file($path) || filesize($path) !== $meta['size']) {
                 throw new ApiError(409, 'MARKET_UPLOAD_INCOMPLETE', 'Вложение загружено не полностью.');
             }
-
             $sha = hash_file('sha256', $path);
             if (!$sha || !hash_equals($meta['sha256'], $sha)) {
                 throw new ApiError(422, 'MARKET_UPLOAD_HASH', 'Контрольная сумма вложения не совпала.');
             }
-
             yield [
                 basename($base),
                 $path,
@@ -232,15 +208,16 @@ final class MarketUploads
             ];
         }
     }
-
-    public static function collect(string $root, float $deadline): int
+    public static function collect(string $root, float $deadline, ?bool &$complete = null): int
     {
+        $complete = true;
         return self::locked(
             $root,
-            static function () use ($root, $deadline): int {
+            static function () use ($root, $deadline, &$complete): int {
                 $count = 0;
                 foreach (new \FilesystemIterator($root) as $folder) {
                     if (microtime(true) >= $deadline) {
+                        $complete = false;
                         break;
                     }
                     if (
@@ -253,18 +230,17 @@ final class MarketUploads
                     }
                     foreach (new \FilesystemIterator($folder->getPathname()) as $file) {
                         if (microtime(true) >= $deadline) {
+                            $complete = false;
                             return $count;
                         }
                         if (!$file->isDir() || $file->isLink()) {
                             @unlink($file->getPathname());
                         }
                     }
-
                     if (@rmdir($folder->getPathname())) {
                         ++$count;
                     }
                 }
-
                 return $count;
             }
         );
