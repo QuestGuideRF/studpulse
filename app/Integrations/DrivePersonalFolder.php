@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Обслуживает удаление принадлежащих аккаунту служебных папок Google Drive с проверкой владельца.
  */
@@ -25,7 +21,6 @@ final class DrivePersonalFolder
         ) {
             return 'shared';
         }
-
         $url = DriveHttp::API . 'files/' . rawurlencode($id) . '?fields=id,mimeType,ownedByMe,appProperties,trashed';
         $reply = $request('GET', $url);
         if (in_array($reply['status'], [404, 410], true)) {
@@ -38,7 +33,6 @@ final class DrivePersonalFolder
                 'Google не подтвердил данные папки StudPulse. Повторите отключение.'
             );
         }
-
         $folder = $reply['json'];
         if (
             ($folder['id'] ?? null) !== $id
@@ -70,7 +64,6 @@ final class DrivePersonalFolder
             [$user, $account]
         );
         DB::run('DELETE FROM google_drive_folders WHERE user_id=? AND account_key=?', [$user, $account]);
-
         return 'trashed';
     }
 }
