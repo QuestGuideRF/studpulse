@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
-use StudPulse\Bars\{BarsLesson, ProviderResult};
+use StudPulse\Bars\{BarsGroupCode, BarsLesson, ProviderResult};
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\{Auth, Crypto};
-use StudPulse\Integrations\{MpeiSchedule, ScheduleSubgroups};
-
+use StudPulse\Integrations\{ScheduleSubgroups};
 /**
  * Находит материалы библиотеки, относящиеся к конкретному занятию или предмету.
  */
@@ -20,13 +16,13 @@ final class LessonLibrary
         $m = self::scope($auth);
         if (
             !$m
-            || MpeiSchedule::groupKey($schedule->details['group'] ?? '') !== MpeiSchedule::groupKey($m['canonical_code'])
+            || BarsGroupCode::key($schedule->details['group'] ?? '') !== BarsGroupCode::key($m['canonical_code'])
         ) {
             return $schedule;
         }
-
         $tracks = ScheduleSubgroups::lessonTracks($schedule);
-        $expires = time() + 86400;
+        // За один интервал актуальности расписания подписанные ссылки одинаковы для ETag.
+        $expires = intdiv(time(), 300) * 300 + 86400;
         $items = [];
         foreach ($schedule->items as $lesson) {
             if (!ScheduleSubgroups::hasTeacher($lesson['teacher_name'] ?? '')) {
@@ -54,26 +50,20 @@ final class LessonLibrary
             }
             $items[] = $lesson;
         }
-
         return new ProviderResult($items, $schedule->source, $schedule->observedAt, $schedule->details);
     }
-
     public static function scope(Auth $auth): ?array
     {
         if ($auth->membership) {
             return $auth->membership;
         }
-
         $group = LibraryGroup::selected($auth->user['id']);
         if (!$group) {
             return null;
         }
-
         $scope = LibraryGroup::scope($group);
-
         return $scope['term_id'] ? [...$scope, 'canonical_code' => $scope['code']] : null;
     }
-
     public static function resolve(Auth $auth, string $reference, bool $create = false): array
     {
         $m = self::scope($auth) ?? throw new ApiError(403, 'GROUP_UNVERIFIED', 'Группа расписания не найдена в каталоге StudPulse');
@@ -82,12 +72,10 @@ final class LessonLibrary
             if ($create && $meeting['status'] === 'cancelled') {
                 throw new ApiError(422, 'LESSON_CANCELLED', 'Занятие отменено');
             }
-
             $subject = DB::one(
                 'SELECT id,title FROM subjects WHERE id=? AND group_id=? AND term_id=?',
                 [$meeting['subject_id'], $m['group_id'], $m['term_id']]
             ) ?? throw new ApiError(404, 'NOT_FOUND', 'Предмет не найден');
-
             return [
                 'id' => $meeting['id'],
                 'subject_id' => $subject['id'],
@@ -103,7 +91,6 @@ final class LessonLibrary
         ) {
             throw new ApiError(404, 'LESSON_REFERENCE', 'Обновите расписание и выберите занятие снова');
         }
-
         $data = json_decode(base64_decode(strtr($parts[0], '-_', '+/'), true), true, 8, JSON_THROW_ON_ERROR);
         [
             $group,
@@ -119,12 +106,10 @@ final class LessonLibrary
         if ($group !== $m['group_id'] || $term !== $m['term_id'] || $expires < time()) {
             throw new ApiError(404, 'LESSON_REFERENCE', 'Занятие недоступно в текущей группе или семестре');
         }
-
         $date = (new \DateTimeImmutable($start, new \DateTimeZone('UTC')))->setTimezone(new \DateTimeZone('Europe/Moscow'))->format('Y-m-d');
         if (!DB::one('SELECT id FROM terms WHERE id=? AND ? BETWEEN begins_at AND ends_at', [$term, $date])) {
             throw new ApiError(404, 'LESSON_REFERENCE', 'Занятие вне текущего семестра');
         }
-
         $subgroup = null;
         if ($track && !LibraryTracks::canUse($auth->user['id'], $m['canonical_code'], $track)) {
             throw new ApiError(403, 'LESSON_SUBGROUP', 'Эта пара относится к другой подгруппе');
@@ -142,7 +127,6 @@ final class LessonLibrary
                     'Для материалов этой пары нужно подтверждённое членство в подгруппе'
                 );
             }
-
             $subgroup = $matches[0]['id'];
         }
         $key = BarsLesson::subjectKey($title);
@@ -154,7 +138,6 @@ final class LessonLibrary
         if (count($matches) > 1) {
             throw new ApiError(409, 'LESSON_SUBJECT', 'В каталоге найдено несколько подходящих предметов');
         }
-
         $external = hash(
             'sha256',
             json_encode(
