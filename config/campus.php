@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 // Описывает объекты карты кампуса и хранит источники сведений об адресах и расположении.
-
 $source = 'https://www.mpei.ru/AboutUniverse/Contact/Pages/Sheme.aspx';
 $plan = 'https://mpei.ru/AboutUniverse/OficialInfo/Orders2022/MPEI-22-505.pdf';
 $addresses = 'https://mpei.ru/Structure/achh/legald/dplr/Documents/table.pdf';
@@ -93,7 +90,6 @@ $department = static function (string $id, string $name, string $address, string
         ['detail' => $location, 'label' => $label, 'source' => $departments]
     );
 };
-
 return [
     $building(
         'a',
