@@ -453,16 +453,24 @@ final class WidgetsController
             $refreshAt = PHP_INT_MAX;
             foreach ($intervals as $section => $interval) {
                 $at = $checked[$section] ?? 0;
-                if (!is_int($at) || $at < 1 || $at > $now || $now - $at >= $interval) {
+                if (!is_int($at) || $at < 1 || $at > $now) {
+                    $at = 0;
+                }
+                if ($now - $at >= $interval) {
                     $due[] = $section;
-                    $at = $now;
                 }
                 $dataChecked[$section] = $at;
-                $refreshAt = min($refreshAt, $at + $interval);
             }
             if ($due) {
                 $data = $this->dataFor($auth, $config, sections: $due);
             }
+            foreach ($intervals as $section => $interval) {
+                if ($data !== null && array_key_exists($section, $data)) {
+                    $dataChecked[$section] = $now;
+                }
+                $refreshAt = min($refreshAt, max($now + min(60, $interval), $dataChecked[$section] + $interval));
+            }
+            $data = $data ?: null;
             $checkedAt = min($dataChecked);
         } elseif ($now >= $refreshAt) {
             try {
@@ -538,7 +546,7 @@ final class WidgetsController
                 }
             }
             try {
-                $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']), $preferences);
+                $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']), $preferences, $preview);
             } catch (ApiError $error) {
                 if (!$preview && $sections === null) {
                     throw $error;
@@ -579,7 +587,7 @@ final class WidgetsController
         }
         return array_intersect_key($data, array_fill_keys($sections, true));
     }
-    private function schedule(Auth $auth, array $fields, bool $lessonColors, ?array &$preferences): array
+    private function schedule(Auth $auth, array $fields, bool $lessonColors, ?array &$preferences, bool $allowStale): array
     {
         $zone = new \DateTimeZone('Europe/Moscow');
         $utc = new \DateTimeZone('UTC');
@@ -593,6 +601,9 @@ final class WidgetsController
             $result = ScheduleSubgroups::filter($result, $preferences['subgroups'] ?? []);
         } else {
             $result = $provider->getMySchedule($from, $to);
+        }
+        if (!$allowStale && (!empty($result->details['stale']) || $result->observedTime() === null)) {
+            throw new ApiError(503, 'WIDGET_SCHEDULE_STALE', 'Свежие данные расписания пока недоступны.');
         }
         if ($lessonColors) {
             $preferences ??= $this->preferences($auth);

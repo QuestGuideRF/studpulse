@@ -225,6 +225,12 @@ final class GroupRating
     }
     private static function standings(array $rows, string $field): array
     {
+        if ($field === 'average_score') {
+            foreach ($rows as &$row) {
+                $row[$field] = GroupRatingGrades::current($row[$field] ?? null);
+            }
+            unset($row);
+        }
         usort(
             $rows,
             static fn(array $left, array $right): int =>
@@ -295,7 +301,6 @@ final class GroupRating
         $subjectIds = $target !== null ? GroupRatingReport::subjectIds($catalog) : [];
         $cohort = [];
         foreach ($rows as &$row) {
-            $row['average_score'] = GroupRatingGrades::current($row['average_score'] ?? null);
             if ($target !== null) {
                 $subjects = $row['subjects'] ?? self::decode($row['subjects_json'] ?? null);
                 $row['subjects'] = GroupRatingReport::bindSubjectIds($subjects, $subjectIds);

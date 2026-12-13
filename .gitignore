@@ -26,3 +26,9 @@
 *.pfx
 **/secrets/
 **/backups/
+!/database/migrations/2026-12-13-market-direct.sql
+/logs/
+/backup/
+/tmp/
+/.local/
+__pycache__/
