@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 /**
  * Формирует данные календарной интеграции из учебного расписания.
  */
@@ -29,7 +26,6 @@ final class Calendar
             $s
         );
     }
-
     private static function fold(string $line): string
     {
         $out = '';
@@ -40,7 +36,6 @@ final class Calendar
         }
         return $out . $line;
     }
-
     public static function export(array $meetings, array $homework = []): string
     {
         $lines = [
@@ -95,9 +90,7 @@ final class Calendar
                 'END:VTODO'
             );
         }
-
         $lines[] = 'END:VCALENDAR';
-
         return implode("\r\n", array_map(self::fold(...), $lines)) . "\r\n";
     }
 }
