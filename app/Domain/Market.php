@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use DateTimeImmutable;
 use DateTimeZone;
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\{Auth, Crypto};
-
 /**
  * Ведёт каталог СтудМаркета, объявления, контакты и отклики. Проверяет доступ подтверждённых студентов.
  */
@@ -33,7 +29,6 @@ final class Market
          AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at ORDER BY m.verified_at DESC,m.id DESC LIMIT 1) AS owner_group,
         (SELECT COUNT(*) FROM market_files f WHERE f.listing_id=l.id) AS file_count,
         (SELECT COUNT(*) FROM market_responses r WHERE r.listing_id=l.id AND r.state IN (\'active\',\'selected\')) AS response_count';
-
     public static function student(Auth $auth, bool $write = false): string
     {
         $auth->browserOnly();
@@ -46,25 +41,20 @@ final class Market
                 'СтудМаркет доступен студентам с подтверждённым аккаунтом МЭИ.'
             );
         }
-
         return $id;
     }
-
     public static function contact(string $user): ?array
     {
         $row = DB::one(
             "SELECT c.ciphertext FROM market_contacts c JOIN users u ON u.id=c.user_id AND u.status='active' WHERE c.user_id=?",
             [$user]
         );
-
         return $row ? json_decode(Crypto::decrypt($row['ciphertext']), true, 8, JSON_THROW_ON_ERROR) : null;
     }
-
     public static function requireContact(string $user, bool $own = true): array
     {
         return self::contact($user) ?? throw $own ? new ApiError(422, 'MARKET_CONTACT_REQUIRED', 'Укажите контактный телефон для участия в заказе.') : new ApiError(409, 'MARKET_CONTACT_UNAVAILABLE', 'Контакт второй стороны недоступен.');
     }
-
     public static function saveContact(string $user, array $body): array
     {
         $phone = Input::text($body, 'phone', 32);
@@ -97,7 +87,6 @@ final class Market
         }
         return $value;
     }
-
     public static function person(string $id): array
     {
         return DB::one(
@@ -110,7 +99,6 @@ final class Market
             [$id]
         ) ?? [];
     }
-
     public static function price(mixed $value, bool $zero = false): string
     {
         if (
@@ -125,7 +113,6 @@ final class Market
         }
         return $price;
     }
-
     /**
      * Принимает дату со смещением и приводит её к UTC для MySQL. При необходимости отклоняет уже истёкший
      * срок.
@@ -142,22 +129,18 @@ final class Market
         }
         return $instant->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
-
     public static function invalid(string $message): never
     {
         throw new ApiError(422, 'MARKET_VALIDATION', $message);
     }
-
     public static function unavailable(): never
     {
         throw new ApiError(404, 'MARKET_NOT_FOUND', 'Объявление, отклик или заказ недоступны.');
     }
-
     public static function changed(string $message = 'Действие недоступно в текущем состоянии.'): never
     {
         throw new ApiError(409, 'MARKET_STATE', $message);
     }
-
     private static function fields(array $body, string $kind): array
     {
         $title = Input::text($body, 'title');
@@ -177,7 +160,6 @@ final class Market
                 null,
             ];
         }
-
         $days = filter_var(
             $body['durationDays'] ?? null,
             FILTER_VALIDATE_INT,
@@ -195,7 +177,6 @@ final class Market
             $days,
         ];
     }
-
     public static function paginate(string $sql, array $params, array $input): array
     {
         $page = filter_var(
@@ -214,7 +195,6 @@ final class Market
         }
         return ['items' => $items, 'nextPage' => $more && $page < 500 ? $page + 1 : null];
     }
-
     public static function catalog(string $user, array $query): array
     {
         $kind = $query['kind'] ?? 'task';
@@ -275,7 +255,6 @@ final class Market
             'l.id,l.kind,l.owner_user_id,l.title,LEFT(l.description,280) AS description,l.category,l.price,l.due_at,l.duration_days,l.state,l.created_at',
             self::LISTING_COLUMNS
         );
-
         return self::paginate(
             'SELECT ' . $columns . ' FROM market_listings l JOIN users u ON u.id=l.owner_user_id WHERE '
                 . implode(' AND ', $where)
@@ -286,12 +265,10 @@ final class Market
             $query
         ) + ['categories' => self::CATEGORIES];
     }
-
     public static function listing(string $id, bool $lock = false): array
     {
         return DB::one('SELECT * FROM market_listings WHERE id=?' . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? self::unavailable();
     }
-
     /**
      * Вызывается под блокировкой объявления, которую также берёт создание отклика. Это сохраняет
      * условия и исходные файлы задания, на которые уже согласились откликнувшиеся.
@@ -305,7 +282,6 @@ final class Market
             self::changed('У задания есть активные отклики. Условия и вложения изменить нельзя.');
         }
     }
-
     public static function participantOrder(string $user, string $listing, bool $accepted = false): ?array
     {
         return DB::one(
@@ -315,7 +291,6 @@ final class Market
             [$listing, $user, $user]
         );
     }
-
     public static function detail(string $user, string $id): array
     {
         $listing = DB::one(
@@ -345,10 +320,8 @@ final class Market
         $listing['categories'] = self::CATEGORIES;
         $listing['files'] = $owner || $public && $listing['kind'] === 'service' ? MarketStorage::listingFiles($id) : ($order ? MarketStorage::snapshotFiles(json_decode(MarketOrders::record($user, $order['id'])['source_files'], true, 8, JSON_THROW_ON_ERROR)) : []);
         $listing['myOrderId'] = $order['id'] ?? null;
-
         return $listing;
     }
-
     public static function create(string $user, array $body): array
     {
         self::requireContact($user);
@@ -368,7 +341,6 @@ final class Market
         }
         return ['id' => $id];
     }
-
     public static function modify(string $user, string $id, array $body, ?string $command = null): array
     {
         $listing = self::listing($id, true);
@@ -429,10 +401,8 @@ final class Market
             'UPDATE market_listings SET title=?,description=?,category=?,price=?,due_at=?,duration_days=? WHERE id=?',
             [...$fields, $id]
         );
-
         return ['id' => $id];
     }
-
     public static function listingAttachments(string $user, string $id, array $body = []): array
     {
         $listing = self::listing($id, true);
@@ -446,7 +416,6 @@ final class Market
         }
         return ['files' => $files];
     }
-
     public static function removeAttachment(string $user, string $id): array
     {
         $file = DB::one('SELECT listing_id,owner_user_id FROM market_files WHERE id=?', [$id]);
@@ -462,10 +431,8 @@ final class Market
         }
         self::requireEditableTerms($listing);
         DB::run('DELETE FROM market_files WHERE id=?', [$id]);
-
         return ['deleted' => true];
     }
-
     /**
      * Проверяет состояние задания и участника, сохраняет отклик и уведомляет владельца. Выбор отклика и
      * создание заказа происходят отдельной операцией.
@@ -509,10 +476,8 @@ final class Market
             ]
         );
         Notices::market($listing['owner_user_id'], 'Новый отклик на задание', 'marketListing', $id, DB::id());
-
         return ['id' => $rid];
     }
-
     public static function responses(string $user, ?string $id, array $query): array
     {
         if ($id !== null && self::listing($id)['owner_user_id'] !== $user) {
@@ -533,7 +498,6 @@ final class Market
         }
         return $result;
     }
-
     public static function withdraw(string $user, string $id): array
     {
         $response = DB::one(
@@ -554,7 +518,6 @@ final class Market
         }
         return ['withdrawn' => true];
     }
-
     public static function report(string $user, string $id, string $reason): array
     {
         $listing = self::listing($id, true);
@@ -568,13 +531,11 @@ final class Market
         if ($existing) {
             return ['id' => $existing['id'], 'message' => 'Обращение уже зарегистрировано'];
         }
-
         $report = DB::id();
         DB::run(
             "INSERT INTO content_reports(id,user_id,target_type,target_id,reason) VALUES(?,?,'market',?,?)",
             [$report, $user, $id, $reason]
         );
-
         return ['id' => $report, 'message' => 'Обращение сохранено для оператора проекта'];
     }
 }
