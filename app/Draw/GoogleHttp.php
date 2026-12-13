@@ -1,23 +1,18 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Http\ApiError as HttpError;
-
+use StudPulse\Storage\CurlUpload;
 /**
  * Ограничивает HTTP-обращения фоновых заданий Draw к Google временем, доступным текущему проходу.
  */
 final class GoogleHttp
 {
     private static ?float $deadline = null;
-
     public static function setDeadline(?float $deadline): void
     {
         self::$deadline = $deadline;
     }
-
     public static function call(
         string $method,
         string $url,
@@ -30,7 +25,6 @@ final class GoogleHttp
         if ($timeout < 100) {
             throw new HttpError(503, 'DRAW_DEADLINE', 'Отправка продолжится в следующем проходе планировщика.');
         }
-
         $handle = curl_init($url);
         curl_setopt_array(
             $handle,
@@ -44,35 +38,31 @@ final class GoogleHttp
                 CURLOPT_RETURNTRANSFER => !$download,
             ]
         );
-        if (is_resource($body)) {
-            rewind($body);
-            curl_setopt($handle, CURLOPT_UPLOAD, true);
-            curl_setopt($handle, CURLOPT_INFILE, $body);
-            curl_setopt($handle, CURLOPT_INFILESIZE, fstat($body)['size']);
+        if ($body instanceof CurlUpload) {
+            if (!$body->configure($handle)) {
+                throw new HttpError(503, 'DRAW_DRIVE_READ', 'Не удалось прочитать файл Draw.');
+            }
         } elseif (is_string($body)) {
             curl_setopt($handle, CURLOPT_POSTFIELDS, $body);
         }
         $output = null;
         $receivedHeaders = [];
-        {
-            curl_setopt(
-                $handle,
-                CURLOPT_HEADERFUNCTION,
-                static function ($handle, string $line) use (&$receivedHeaders): int {
-                    if (str_contains($line, ':')) {
-                        [$key, $value] = explode(':', $line, 2);
-                        $receivedHeaders[strtolower(trim($key))] = trim($value);
-                    }
-                    return strlen($line);
+        curl_setopt(
+            $handle,
+            CURLOPT_HEADERFUNCTION,
+            static function ($handle, string $line) use (&$receivedHeaders): int {
+                if (str_contains($line, ':')) {
+                    [$key, $value] = explode(':', $line, 2);
+                    $receivedHeaders[strtolower(trim($key))] = trim($value);
                 }
-            );
-        }
+                return strlen($line);
+            }
+        );
         if ($download) {
             $output = tmpfile();
             if (!$output) {
                 throw new HttpError(503, 'storage', 'Не удалось создать временный файл.');
             }
-
             $bytes = 0;
             $full = false;
             $free = disk_free_space(sys_get_temp_dir());
@@ -84,7 +74,6 @@ final class GoogleHttp
                     $bytes += strlen($chunk);
                     if ($bytes > $budget) {
                         $full = true;
-
                         return 0;
                     }
                     $written = fwrite($output, $chunk);
@@ -98,6 +87,9 @@ final class GoogleHttp
         $result = curl_exec($handle);
         $code = curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         curl_close($handle);
+        if ($body instanceof CurlUpload && $body->failed()) {
+            throw new HttpError(503, 'DRAW_DRIVE_READ', 'Не удалось прочитать файл Draw.');
+        }
         if ($responseHeaders && $code === 308 && $result !== false) {
             return ['status' => 308, 'data' => [], 'headers' => $receivedHeaders];
         }
@@ -108,7 +100,6 @@ final class GoogleHttp
             if ($full ?? false) {
                 throw new HttpError(507, 'storage', 'Недостаточно места для загрузки файла Google Диска.');
             }
-
             $status = match ($code) {
                 401 => 401,
                 404 => 404,
@@ -121,26 +112,13 @@ final class GoogleHttp
                 $status,
                 'google_request',
                 'Google Диск отклонил запрос' . ($code ? ' (' . $code . ')' : '') . '.',
-                self::retryAfter($receivedHeaders['retry-after'] ?? '')
+                HttpError::retryAfter($receivedHeaders['retry-after'] ?? '')
             );
         }
         if ($download) {
             return $output;
         }
-
         $data = $result === '' ? [] : json_decode($result, true, 128, JSON_THROW_ON_ERROR);
-
         return $responseHeaders ? ['status' => $code, 'data' => $data, 'headers' => $receivedHeaders] : $data;
-    }
-
-    private static function retryAfter(string $value): array
-    {
-        if ($value === '') {
-            return [];
-        }
-
-        $seconds = ctype_digit($value) ? (int) $value : (int) strtotime($value) - time();
-
-        return $seconds > 0 ? ['retryAfter' => $seconds] : [];
     }
 }
