@@ -77,7 +77,7 @@ function clearPrivateCache() {
   }
 }
 
-function headers(revision, dataRevision, fetchedAt) {
+function headers(revision, dataRevision, fetchedAt, checked) {
   let token = EMBEDDED_TOKEN;
   try {
     if (Keychain.contains(TOKEN_KEY) && Keychain.contains(VERSION_KEY) &&
@@ -92,12 +92,13 @@ function headers(revision, dataRevision, fetchedAt) {
   if (revision) result["X-Widget-Revision"] = String(revision);
   if (dataRevision) result["X-Widget-Data-Revision"] = String(dataRevision);
   if (fetchedAt) result["X-Widget-Data-Fetched-At"] = String(Math.floor(fetchedAt / 1000));
+  if (checked) result["X-Widget-Data-Checked"] = JSON.stringify(checked);
   return result;
 }
 
-async function getJSON(url, revision, dataRevision, fetchedAt) {
+async function getJSON(url, revision, dataRevision, fetchedAt, checked) {
   const request = new Request(url);
-  request.headers = headers(revision, dataRevision, fetchedAt);
+  request.headers = headers(revision, dataRevision, fetchedAt, checked);
   request.timeoutInterval = 12;
   const status = () => Number(request.response && request.response.statusCode || request.statusCode || 0);
   let result;
@@ -167,26 +168,33 @@ async function getBackground(info, previousVersion) {
 function readDataCache() {
   const meta = readJSON(paths.meta) || {};
   const value = path => { const item = readJSON(path); return item ? item.value : null; };
-  return { fetchedAt: meta.fetchedAt || null, dataRevision: meta.dataRevision || null,
+  return { fetchedAt: meta.fetchedAt || null, dataRevision: meta.dataRevision || null, checked: meta.checked || {},
     data: { schedule: value(paths.schedule) || [], rating: value(paths.rating),
       mail: value(paths.mail), mailUpdatedAt: meta.mailUpdatedAt || null, notifications: value(paths.notifications) || [] } };
 }
 
-function saveDataCache(data, revision, fetchedAt) {
-  writeAtomic(paths.schedule, { value: Array.isArray(data.schedule) ? data.schedule : [] });
-  writeAtomic(paths.rating, { value: data.rating ?? null });
-  writeAtomic(paths.mail, { value: data.mail ?? null });
-  writeAtomic(paths.notifications, { value: Array.isArray(data.notifications) ? data.notifications : [] });
-  writeAtomic(paths.meta, { dataRevision: revision, fetchedAt: fetchedAt, mailUpdatedAt: data.mailUpdatedAt || null });
+function saveDataCache(info, previous) {
+  const changed = previous.dataRevision !== info.dataRevision;
+  const data = info.data || {};
+  for (const section of ["schedule", "rating", "mail", "notifications"]) {
+    if (changed || Object.prototype.hasOwnProperty.call(data, section)) {
+      writeAtomic(paths[section], { value: data[section] ?? null });
+    }
+  }
+  const mailUpdatedAt = changed || Object.prototype.hasOwnProperty.call(data, "mailUpdatedAt")
+    ? data.mailUpdatedAt || null : previous.data.mailUpdatedAt;
+  writeAtomic(paths.meta, { dataRevision: info.dataRevision, checked: info.dataChecked || {},
+    fetchedAt: Number(info.dataCheckedAt || 0) * 1000, mailUpdatedAt });
 }
 
 async function refresh() {
   let savedConfig = readJSON(paths.config);
   let savedData = readDataCache();
+  let refreshAt;
   const previousImage = savedConfig && savedConfig.backgroundVersion;
   try {
     const info = await getJSON(API_BASE + "/widgets/data/" + WIDGET_ID,
-      savedConfig && savedConfig.revision, savedData.dataRevision, savedData.fetchedAt);
+      savedConfig && savedConfig.revision, savedData.dataRevision, savedData.fetchedAt, savedData.checked);
     if (info.revoked) return { revoked: true };
     if (info.config) {
       savedConfig = { revision: info.configRevision, config: info.config,
@@ -196,9 +204,10 @@ async function refresh() {
       savedConfig.backgroundUrl = info.backgroundUrl || null;
     }
     if (info.dataFetched && info.data) {
-      saveDataCache(info.data, info.dataRevision, Number(info.dataCheckedAt || 0) * 1000 || Date.now());
+      saveDataCache(info, savedData);
       savedData = readDataCache();
     }
+    refreshAt = Number(info.refreshAt) * 1000;
     if (!savedConfig || !savedConfig.config) throw new Error("configuration");
     const actualFamily = config.widgetFamily || savedConfig.config.family || "";
     const accessory = String(actualFamily).indexOf("accessory") === 0;
@@ -208,7 +217,7 @@ async function refresh() {
   } catch (_) {
     // A temporary network failure keeps the last complete snapshot.
   }
-  return { config: savedConfig && savedConfig.config, data: savedData && savedData.data,
+  return { config: savedConfig && savedConfig.config, data: savedData && savedData.data, refreshAt,
     backgroundVersion: savedConfig && savedConfig.backgroundVersion };
 }
 
@@ -324,7 +333,7 @@ async function main() {
   nextDate.setUTCDate(nextDate.getUTCDate() + 1);
   const midnight = new Date(moscowDay(nextDate) + "T00:01:00" + dateText(nextDate, "ZZZZZ"));
   const refreshAt = Number.isFinite(change) && change > now ? Math.min(change, midnight.getTime()) : midnight.getTime();
-  widget.refreshAfterDate = new Date(Math.max(now + 60000, refreshAt));
+  widget.refreshAfterDate = new Date(Math.max(now + 60000, Math.min(refreshAt, cached.refreshAt || now + 300000)));
   Script.setWidget(widget);
   if (config.runsInApp && !config.widgetFamily) {
     const preview = cached.config.family || "medium";
