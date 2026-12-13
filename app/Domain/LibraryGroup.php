@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 /**
  * Определяет выбранную группу библиотеки и её представление в условиях доступа к материалам.
  */
@@ -20,7 +16,6 @@ final class LibraryGroup
             [$userId]
         )['group_id'] ?? null;
     }
-
     public static function preference(string $alias, string $user = 'u.id'): string
     {
         return "COALESCE((SELECT gm.group_id FROM group_memberships gm JOIN academic_groups g ON g.id=gm.group_id AND g.archived_at IS NULL
@@ -29,12 +24,10 @@ final class LibraryGroup
             ORDER BY (gm.role IN ('headman','deputy')) DESC,gm.verified_at DESC,gm.id DESC LIMIT 1),
             NULLIF($alias.preferences->>'$.libraryGroupId',''))";
     }
-
     public static function catalog(): array
     {
         return DB::all('SELECT g.id,g.canonical_code AS code,g.academic_year FROM academic_groups g WHERE g.archived_at IS NULL ORDER BY g.canonical_code,g.academic_year DESC');
     }
-
     public static function scope(string $id): array
     {
         return DB::one(
