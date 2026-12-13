@@ -339,7 +339,7 @@ final class MpeiMailController
         $scope = [$auth->user['id'], MpeiMailConnections::mailboxKey($login)];
         $this->checkPostSize();
         $removed = $request->body['removed'] ?? [];
-        if (!is_array($removed) || !array_is_list($removed) || count($removed) > 10) {
+        if (!is_array($removed) || !array_is_list($removed)) {
             throw new ApiError(422, 'VALIDATION', 'Проверьте вложения черновика.');
         }
         $id = $this->draftId($id);
@@ -600,9 +600,6 @@ final class MpeiMailController
     {
         $files = Request::uploadedFiles();
         $result = [];
-        if (count($files) > 10) {
-            throw new ApiError(422, 'VALIDATION', 'К одному письму можно прикрепить до 10 файлов.');
-        }
         foreach ($files as $file) {
             if (($file['error'] ?? null) === UPLOAD_ERR_NO_FILE) {
                 continue;
