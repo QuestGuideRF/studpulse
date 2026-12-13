@@ -1,11 +1,7 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Draw;
-
 use StudPulse\Http\ApiError as HttpError;
-
 /**
  * Проверяет параметры запросов и двоичные загрузки, относящиеся к архивам и каталогу Draw.
  */
@@ -22,10 +18,8 @@ final class Input
         ) {
             throw new HttpError(400, 'invalid_parameter', 'Некорректный параметр ' . $key . '.');
         }
-
         return trim($value);
     }
-
     public static function id(string $key, bool $nullable = false, ?array $params = null): string
     {
         $value = self::value($key, 36, params: $params);
@@ -35,10 +29,8 @@ final class Input
         if (!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/Di', $value)) {
             throw new HttpError(400, 'invalid_id', 'Некорректный идентификатор.');
         }
-
         return strtolower($value);
     }
-
     public static function file(string $mime, string $field = 'file')
     {
         $length = (int) ($_FILES[$field]['size'] ?? 0);
@@ -59,7 +51,6 @@ final class Input
         if ($error !== UPLOAD_ERR_OK || !is_uploaded_file($_FILES[$field]['tmp_name'])) {
             throw new HttpError(415, 'wrong_content_type', 'Неподдерживаемый тип данных.');
         }
-
         $stream = fopen($_FILES[$field]['tmp_name'], 'rb');
         if (!$stream) {
             throw new HttpError(503, 'storage', 'Временное хранилище недоступно.');
@@ -68,17 +59,14 @@ final class Input
             fclose($stream);
             throw new HttpError(400, 'invalid_body', 'Загруженный файл пуст или обрезан.');
         }
-
         try {
             self::checkFileFormat($stream, $mime);
-
             return $stream;
         } catch (\Throwable $error) {
             fclose($stream);
             throw $error;
         }
     }
-
     public static function checkFileFormat($stream, string $mime): void
     {
         rewind($stream);
@@ -94,7 +82,6 @@ final class Input
         if (!$valid) {
             throw new HttpError(400, 'invalid_file', 'Содержимое файла не соответствует его формату.');
         }
-
         rewind($stream);
     }
 }
