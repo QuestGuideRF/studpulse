@@ -1,20 +1,22 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 /**
  * Нормализует входящий HTTP-запрос и применяет ограничения чтения тела до запуска контроллера.
  */
 final class Request
 {
+    /** Временный файл PHP неизменен до переноса в хранилище в пределах запроса. */
+    public static function uploadHash(string $path): string|false
+    {
+        static $hashes = [];
+        return $hashes[$path] ??= hash_file('sha256', $path);
+    }
     public readonly string $method;
     public readonly string $path;
     public readonly string $raw;
     public readonly array $body;
     public readonly string $correlationId;
-
     /**
      * Читает путь, ограничивает объём тела и выбирает разбор JSON или полей формы. Для двоичных частей
      * действуют их собственные ограничения.
@@ -37,7 +39,6 @@ final class Request
                 $drawChunk ? 'Часть архива Draw превышает допустимый размер.' : 'Слишком большой запрос.'
             );
         }
-
         $stream = @fopen('php://input', 'rb');
         $raw = $stream ? stream_get_contents($stream, $limit + 1) : false;
         if ($stream) {
@@ -57,24 +58,19 @@ final class Request
             } catch (\JsonException) {
                 throw new ApiError(400, 'INVALID_JSON', 'Некорректный JSON');
             }
-
             if (!is_array($data) || !str_starts_with(ltrim($this->raw), '{')) {
                 throw new ApiError(400, 'INVALID_JSON', 'Ожидается JSON object');
             }
-
             $this->body = $data;
         } else {
             $this->body = $_POST;
         }
     }
-
     public function header(string $name): string
     {
         $key = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
-
         return $_SERVER[$key] ?? ($key === 'HTTP_AUTHORIZATION' ? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '' : '');
     }
-
     /**
      * Приводит одиночное поле `file` и повторяющиеся поля `files[]` к одному списку для проверок и
      * хранения.
@@ -84,12 +80,10 @@ final class Request
         if (isset($_FILES['file'])) {
             return [$_FILES['file']];
         }
-
         $batch = $_FILES['files'] ?? [];
         if (!is_array($batch['name'] ?? null)) {
             return [];
         }
-
         $files = [];
         foreach ($batch['name'] as $index => $name) {
             $files[] = [
@@ -98,7 +92,6 @@ final class Request
                 'error' => $batch['error'][$index] ?? null,
             ];
         }
-
         return $files;
     }
 }
