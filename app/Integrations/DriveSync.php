@@ -1,9 +1,6 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Integrations;
-
 use StudPulse\Database\DB;
 use StudPulse\Domain\Input;
 use StudPulse\Bars\BarsOfficialAdapter;
@@ -11,7 +8,6 @@ use StudPulse\Config;
 use StudPulse\Domain\JournalScope;
 use StudPulse\Http\{ApiError, Request};
 use StudPulse\Security\Auth;
-
 /**
  * Управляет подключением общей папки, очередью синхронизации, восстановлением и разрешением конфликтов.
  */
@@ -20,71 +16,57 @@ final class DriveSync
     public const DELETE_REVIEW = ['DRIVE_DELETE_UNCONFIRMED', 'DRIVE_DELETE_ACCESS', 'DRIVE_DELETE_MOVED'];
     public const FOLDER = 'application/vnd.google-apps.folder';
     public const FIELDS = 'id,name,description,mimeType,parents,trashed,ownedByMe,version,headRevisionId,modifiedTime,size,sha256Checksum,appProperties,capabilities(canEdit,canAddChildren,canDownload)';
-
     public static function manager(Auth $auth): array
     {
         $auth->browserOnly();
         if (in_array($auth->membership['role'] ?? '', ['headman', 'deputy'], true)) {
             return $auth->membership;
         }
-
         try {
             $grant = $auth->journal();
         } catch (ApiError $error) {
             if (!in_array($error->errorCode, ['JOURNAL_ROLE_REQUIRED', 'BARS_LOGIN_REQUIRED'], true)) {
                 throw $error;
             }
-
             $grant = [];
         }
-
         if (in_array($grant['role'] ?? '', ['headman', 'deputy'], true)) {
             return $grant;
         }
-
         throw new ApiError(403, 'DRIVE_SYNC_ROLE', 'Нужна подтверждённая роль старосты или заместителя');
     }
-
     public static function manages(string $user, array $scope): bool
     {
-        $row = DB::one("SELECT * FROM users WHERE id=? AND status='active'", [$user]);
-        if (!$row) {
-            return false;
+        $row = DB::one(
+            "SELECT u.*,EXISTS(
+                SELECT 1 FROM group_memberships m WHERE m.user_id=u.id AND m.group_id=? AND m.term_id=?
+                AND m.role IN ('headman','deputy') AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
+            ) AS manages_group FROM users u WHERE u.id=? AND u.status='active'",
+            [$scope['group_id'], $scope['term_id'], $user]
+        );
+        if (!$row || $row['manages_group']) {
+            return $row !== null;
         }
-        if (
-            DB::one(
-                "SELECT id FROM group_memberships WHERE user_id=? AND group_id=? AND term_id=? AND role IN ('headman','deputy')
-            AND valid_from<=UTC_TIMESTAMP(6) AND valid_to>UTC_TIMESTAMP(6)",
-                [$user, $scope['group_id'], $scope['term_id']]
-            )
-        ) {
-            return true;
-        }
+        unset($row['manages_group']);
         if (Config::get('BARS_PROVIDER_MODE') !== 'official' || $row['provider'] !== 'bars') {
             return false;
         }
-
         $auth = new Auth(new Request(), false);
         $auth->user = $row;
-
         try {
             $grant = (new BarsOfficialAdapter($auth, microtime(true) + 10))->verifiedJournal();
             if (!$grant || !in_array($grant['role'] ?? '', ['headman', 'deputy'], true)) {
                 return false;
             }
-
             $group = JournalScope::resolve($grant);
-
             return $group['group_id'] === $scope['group_id'] && $group['term_id'] === $scope['term_id'];
         } catch (ApiError $error) {
             if ($error->status >= 500 || $error->errorCode === 'BARS_LOGIN_REQUIRED') {
                 throw $error;
             }
-
             return false;
         }
     }
-
     public static function groupRoot(array $scope): ?array
     {
         return DB::one(
@@ -92,14 +74,11 @@ final class DriveSync
             [$scope['group_id'], $scope['term_id']]
         );
     }
-
     private static function rootAccount(array $root): ?array
     {
         $account = self::account($root['user_id']);
-
         return ($account['google_subject'] ?? null) === $root['account_key'] ? $account : null;
     }
-
     public static function account(string $user): ?array
     {
         return DB::one(
@@ -107,21 +86,17 @@ final class DriveSync
             [$user]
         );
     }
-
     public static function hasScope(?array $account): bool
     {
         return $account && in_array(GoogleDrive::SYNC_SCOPE, json_decode($account['scopes'], true) ?: [], true);
     }
-
     public static function id(mixed $id): string
     {
         if (!is_string($id) || !preg_match('/^[A-Za-z0-9_-]{1,160}$/D', $id)) {
             throw new ApiError(422, 'DRIVE_FOLDER_ID', 'Некорректный идентификатор Google Drive');
         }
-
         return $id;
     }
-
     public static function request(string $auth, string $method, string $path, array $query = [], ?array $body = null): array
     {
         return DriveHttp::request(
@@ -131,7 +106,6 @@ final class DriveSync
             $body === null ? null : json_encode($body, JSON_THROW_ON_ERROR)
         );
     }
-
     public function folders(Auth $auth): array
     {
         $scope = self::manager($auth);
@@ -142,13 +116,11 @@ final class DriveSync
                 'nextPageToken' => null,
             ];
         }
-
         $user = $auth->user['id'];
         $account = self::account($user);
         if (!self::hasScope($account)) {
             throw new ApiError(403, 'DRIVE_SYNC_SCOPE', 'Разрешите доступ для синхронизации папки');
         }
-
         $parent = self::id($_GET['parent'] ?? 'root');
         $token = Input::text($_GET, 'pageToken', 2000, false);
         $guard = ['user_id' => $user, 'account_key' => $account['google_subject']];
@@ -157,7 +129,6 @@ final class DriveSync
         if ($parent !== 'root' && !DriveLibraryTree::remoteAllowed($guard, $metadata($parent) ?? [], $metadata)) {
             throw new ApiError(404, 'DRIVE_FOLDER_MISSING', 'Папка недоступна в библиотеке.');
         }
-
         do {
             $reply = self::request(
                 $bearer,
@@ -182,12 +153,10 @@ final class DriveSync
             if ($next === $token) {
                 throw new ApiError(502, 'DRIVE_METADATA', 'Google Drive не подтвердил следующую страницу.');
             }
-
             $token = $next ?? '';
         } while (!$items && $token !== '');
         return ['items' => $items, 'nextPageToken' => $next];
     }
-
     /**
      * Проверяет право управления группой и доступ к выбранной папке. Служебные папки Draw исключаются до
      * регистрации общего корня.
@@ -201,14 +170,12 @@ final class DriveSync
             if ($root['folder_id'] !== $folder) {
                 throw new ApiError(409, 'DRIVE_GROUP_FOLDER', 'У группы уже подключена другая папка');
             }
-
             return ['id' => $root['id'], 'updated' => true];
         }
         $account = self::account($user);
         if (!self::hasScope($account)) {
             throw new ApiError(403, 'DRIVE_SYNC_SCOPE', 'Разрешите доступ для синхронизации папки');
         }
-
         $bearer = (new GoogleDrive())->bearerFor($user, $account['google_subject']);
         $meta = self::request($bearer, 'GET', 'files/' . $folder, ['fields' => self::FIELDS])['json'];
         $myDrive = self::request($bearer, 'GET', 'files/root', ['fields' => 'id'])['json']['id'] ?? null;
@@ -247,14 +214,12 @@ final class DriveSync
                 'Подтвердите публикацию содержимого выбранной папки в учебной группе'
             );
         }
-
         $rootId = DB::transaction(
             static function () use ($user, $scope, $account, $folder, $meta): string {
                 DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
                 if (self::groupRoot($scope)) {
                     throw new ApiError(409, 'DRIVE_GROUP_FOLDER', 'У группы уже подключена папка');
                 }
-
                 $row = DB::one(
                     'SELECT * FROM drive_sync_roots WHERE account_key=? AND folder_id=? FOR UPDATE',
                     [$account['google_subject'], $folder]
@@ -269,7 +234,6 @@ final class DriveSync
                         'Выберите другую папку для этой учебной группы и семестра'
                     );
                 }
-
                 $id = $row['id'] ?? DB::id();
                 if ($row) {
                     DB::run(
@@ -293,15 +257,12 @@ final class DriveSync
                 return $id;
             }
         );
-
         return self::enqueue($rootId, $user, 'both', 'connection');
     }
-
     private static function root(Auth $auth): ?array
     {
         return self::groupRoot(self::manager($auth));
     }
-
     public function status(Auth $auth): array
     {
         try {
@@ -310,10 +271,8 @@ final class DriveSync
             if ($error->errorCode === 'DRIVE_SYNC_ROLE') {
                 return ['available' => false];
             }
-
             throw $error;
         }
-
         $account = $root ? self::rootAccount($root) : self::account($auth->user['id']);
         $result = [
             'available' => true,
@@ -326,7 +285,6 @@ final class DriveSync
         if (!$root) {
             return $result;
         }
-
         $result['folder'] = [
             'name' => $root['folder_name'],
             'id' => $root['folder_id'],
@@ -340,17 +298,14 @@ final class DriveSync
         foreach ($result['runs'] as &$run) {
             $run = self::publicRun($run);
         }
-
         unset($run);
         $result['issues'] = DB::all(
             "SELECT id,name,state,error_code,material_id,local_file_id,base_file_id,remote_id,resolution FROM drive_sync_entries
             WHERE root_id=? AND state IN ('conflict','remote_missing','local_missing','blocked') ORDER BY state,name LIMIT 100",
             [$root['id']]
         );
-
         return $result;
     }
-
     public function events(Auth $auth, string $id): array
     {
         $root = self::root($auth);
@@ -362,7 +317,6 @@ final class DriveSync
         if (!$run) {
             throw new ApiError(404, 'DRIVE_SYNC_RUN', 'Запуск синхронизации не найден');
         }
-
         return [
             'run' => self::publicRun($run),
             'items' => DB::all(
@@ -374,7 +328,6 @@ final class DriveSync
             ),
         ];
     }
-
     public function start(Auth $auth, Request $request): array
     {
         $root = self::root($auth) ?? throw new ApiError(409, 'DRIVE_SYNC_FOLDER', 'Подключите папку библиотеки');
@@ -388,19 +341,15 @@ final class DriveSync
                 'Владелец подключения должен подтвердить доступ Google Drive'
             );
         }
-
         $direction = $request->body['direction'] ?? 'both';
         if (!in_array($direction, ['both', 'pull', 'push', 'check'], true)) {
             throw new ApiError(422, 'DRIVE_SYNC_DIRECTION', 'Выберите направление синхронизации');
         }
-
         return self::enqueue($root['id'], $auth->user['id'], $direction, 'manual');
     }
-
     public function deleteLog(Auth $auth, string $id): array
     {
         $root = self::root($auth) ?? throw new ApiError(404, 'DRIVE_SYNC_RUN', 'Запуск синхронизации не найден');
-
         return DB::transaction(
             static function () use ($id, $root): array {
                 $run = DB::one(
@@ -417,18 +366,15 @@ final class DriveSync
                         'Сначала остановите или дождитесь завершения синхронизации'
                     );
                 }
-
                 DB::run(
                     "UPDATE drive_sync_runs SET progress=JSON_OBJECT('logRemoved',1) WHERE id=?",
                     [$id]
                 );
                 DB::run('DELETE FROM drive_sync_events WHERE run_id=?', [$id]);
-
                 return ['deleted' => true];
             }
         );
     }
-
     public function stop(Auth $auth, string $id): array
     {
         $root = self::root($auth) ?? throw new ApiError(404, 'DRIVE_SYNC_RUN', 'Запуск синхронизации не найден');
@@ -440,38 +386,31 @@ final class DriveSync
         if (!$changed && !DB::one('SELECT id FROM drive_sync_runs WHERE id=? AND root_id=?', [$id, $root['id']])) {
             throw new ApiError(404, 'DRIVE_SYNC_RUN', 'Запуск синхронизации не найден');
         }
-
         return ['cancelled' => (bool) $changed];
     }
-
     public function resolve(Auth $auth, Request $request, string $id): array
     {
         $choice = $request->body['choice'] ?? null;
         if (!is_string($choice)) {
             throw new ApiError(422, 'DRIVE_SYNC_RESOLUTION', 'Выберите действие для файла.');
         }
-
         return $this->queueResolution($auth, [$id], $choice, ($request->body['confirmed'] ?? false) === true);
     }
-
     public function resolveBatch(Auth $auth, Request $request): array
     {
         $ids = $request->body['ids'] ?? null;
         if (!is_array($ids) || !array_is_list($ids) || !$ids || count($ids) > 100) {
             throw new ApiError(422, 'DRIVE_SYNC_SELECTION', 'Выберите от 1 до 100 файлов.');
         }
-
         foreach ($ids as $id) {
             if (!is_string($id) || !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD', $id)) {
                 throw new ApiError(422, 'DRIVE_SYNC_SELECTION', 'Список выбранных файлов некорректен.');
             }
         }
-
         $choice = $request->body['choice'] ?? 'delete_both';
         if (!in_array($choice, ['delete_both', 'detach_delete'], true)) {
             throw new ApiError(422, 'DRIVE_SYNC_RESOLUTION', 'Выберите действие.');
         }
-
         return $this->queueResolution(
             $auth,
             array_values(array_unique(array_map('strtolower', $ids))),
@@ -479,7 +418,6 @@ final class DriveSync
             ($request->body['confirmed'] ?? false) === true
         );
     }
-
     /**
      * Регистрирует выбранное пользователем разрешение конфликта. Явное подтверждение требуется для
      * операций, которые могут удалить удалённую копию.
@@ -504,7 +442,6 @@ final class DriveSync
                 'Подтвердите удаление файлов из StudPulse и Google Drive'
             );
         }
-
         $result = self::enqueue(
             $root['id'],
             $auth->user['id'],
@@ -531,7 +468,6 @@ final class DriveSync
                         'Часть выбранных файлов больше недоступна. Обновите список.'
                     );
                 }
-
                 foreach ($entries as $entry) {
                     if (
                         !in_array($choice, $allowed[$entry['state']] ?? [], true)
@@ -545,17 +481,14 @@ final class DriveSync
                         );
                     }
                 }
-
                 DB::run(
                     "UPDATE drive_sync_entries SET resolution=? WHERE root_id=? AND id IN ($placeholders)",
                     [$choice, ...$args]
                 );
             }
         );
-
         return $result + ['queued' => count($ids)];
     }
-
     private static function enqueue(
         string $root,
         string $user,
@@ -578,7 +511,6 @@ final class DriveSync
                 ) {
                     return [];
                 }
-
                 $active = DB::one(
                     "SELECT id,status FROM drive_sync_runs WHERE root_id=? AND status IN ('pending','running','retry','paused') ORDER BY created_at LIMIT 1",
                     [$root]
@@ -587,7 +519,6 @@ final class DriveSync
                     if ($prepare) {
                         throw new ApiError(409, 'DRIVE_SYNC_BUSY', 'Дождитесь завершения текущей синхронизации');
                     }
-
                     return [...$active, 'existing' => true];
                 }
                 if ($prepare) {
@@ -605,12 +536,10 @@ final class DriveSync
                         $user,
                     ]
                 );
-
                 return ['id' => $id, 'status' => 'pending'];
             }
         );
     }
-
     /**
      * Отбирает работу для очередного прохода. Обработка одной папки сериализуется, чтобы состояние
      * сканирования и записи файлов не расходились.
@@ -640,7 +569,6 @@ final class DriveSync
                 }
             }
         }
-
         $publications = DB::all(
             "SELECT r.id,r.user_id FROM drive_sync_roots r
             JOIN terms t ON t.id=r.term_id AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
@@ -667,7 +595,6 @@ final class DriveSync
                 }
             }
         }
-
         $runs = DB::all(
             "SELECT id,root_id FROM drive_sync_runs WHERE status IN ('pending','running','retry','paused')
             AND (status<>'retry' OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(progress,'$.retryAt')),'')<=DATE_FORMAT(UTC_TIMESTAMP(),'%Y-%m-%d %H:%i:%s'))
@@ -679,10 +606,8 @@ final class DriveSync
                 return $result;
             }
         }
-
         return null;
     }
-
     public static function enqueueDaily(?\DateTimeImmutable $time = null): void
     {
         $due = self::dailySlot($time);
@@ -710,16 +635,13 @@ final class DriveSync
             }
         }
     }
-
     public static function dailySlot(?\DateTimeImmutable $time = null): \DateTimeImmutable
     {
         $moscow = new \DateTimeZone('Europe/Moscow');
         $now = $time ? $time->setTimezone($moscow) : new \DateTimeImmutable('now', $moscow);
         $due = $now->setTime(22, 0);
-
         return $now < $due ? $due->modify('-1 day') : $due;
     }
-
     /**
      * Запрашивает восстановление локальных байтов для файла, который можно сопоставить с удалённой копией.
      */
@@ -728,20 +650,16 @@ final class DriveSync
         if ($material['visibility'] !== 'group' || $file['file_status'] !== 'available') {
             return false;
         }
-
         $root = self::groupRoot($material);
         if (!$root) {
             return false;
         }
-
         DB::run(
             'INSERT IGNORE INTO drive_sync_repairs(root_id,file_id) VALUES(?,?)',
             [$root['id'], $file['id']]
         );
-
         return true;
     }
-
     /**
      * Выполняет выбранное задание и переводит его в итоговое или повторяемое состояние в зависимости от
      * ошибки.
@@ -752,7 +670,6 @@ final class DriveSync
         if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired']) {
             return null;
         }
-
         try {
             $run = DB::one(
                 "SELECT r.progress,f.user_id FROM drive_sync_runs r JOIN drive_sync_roots f ON f.id=r.root_id
@@ -762,7 +679,6 @@ final class DriveSync
             if (!$run) {
                 return null;
             }
-
             DB::run(
                 "UPDATE drive_sync_runs SET status='running',started_at=COALESCE(started_at,UTC_TIMESTAMP(6)),error_code=NULL,progress=JSON_REMOVE(progress,'$.diagnostic')
                 WHERE id=? AND status<>'cancelled'",
@@ -779,7 +695,6 @@ final class DriveSync
                     }
                 }
             );
-
             try {
                 $actor = json_decode($run['progress'], true, 16, JSON_THROW_ON_ERROR)['requestedBy'] ?? $run['user_id'];
                 $worker->run($id, $actor);
@@ -796,15 +711,12 @@ final class DriveSync
                     self::fail($id, $worker->diagnosticStep(), $error);
                 }
             }
-
             $updated = DB::one('SELECT id,status,stage,progress,error_code FROM drive_sync_runs WHERE id=?', [$id]);
-
             return $updated ? self::publicRun($updated) : null;
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
     }
-
     private static function retry(string $id): void
     {
         DB::run(
@@ -814,7 +726,6 @@ final class DriveSync
             [$id]
         );
     }
-
     private static function fail(string $id, string $step, \Throwable $error): void
     {
         $detail = ['step' => $step];
@@ -874,13 +785,11 @@ final class DriveSync
             ]
         );
     }
-
     private static function detachDeletion(array $root, array $ids, bool $confirmed): array
     {
         if (!$confirmed) {
             throw new ApiError(422, 'DRIVE_SYNC_CONFIRM', 'Подтвердите удаление локальной копии и отвязку файла.');
         }
-
         $materials = DB::transaction(
             static function () use ($root, $ids): array {
                 if (
@@ -899,7 +808,6 @@ final class DriveSync
                 ) {
                     throw new ApiError(409, 'DRIVE_SYNC_BUSY', 'Дождитесь завершения текущей синхронизации.');
                 }
-
                 $placeholders = implode(',', array_fill(0, count($ids), '?'));
                 $entries = DB::all(
                     "SELECT id,root_id,local_file_id,material_id,state,error_code,resolution FROM drive_sync_entries
@@ -909,7 +817,6 @@ final class DriveSync
                 if (count($entries) !== count($ids)) {
                     throw new ApiError(409, 'DRIVE_SYNC_SELECTION', 'Обновите список файлов.');
                 }
-
                 $materials = [];
                 foreach ($entries as $entry) {
                     if ($entry['state'] === 'archived' && $entry['error_code'] === 'DRIVE_DETACHED_DELETE') {
@@ -921,23 +828,19 @@ final class DriveSync
                     ) {
                         throw new ApiError(409, 'DRIVE_CHANGED', 'Состояние файла изменилось. Обновите список.');
                     }
-
                     DriveSyncWorker::finishDeletion($entry, $root, null, true);
                     if ($entry['material_id']) {
                         $materials[] = $entry['material_id'];
                     }
                 }
-
                 return array_unique($materials);
             }
         );
         foreach ($materials as $material) {
             \StudPulse\Http\MaterialsController::releaseDeletedFiles($material);
         }
-
         return ['deleted' => count($ids)];
     }
-
     public static function outcome(array $progress): string
     {
         $count = static fn(array $keys): int => array_sum(array_map(static fn(string $key): int => (int) ($progress[$key] ?? 0), $keys));
@@ -957,7 +860,6 @@ final class DriveSync
         ) {
             return 'success';
         }
-
         return $count(
             [
                 'imported_new',
@@ -973,7 +875,6 @@ final class DriveSync
             ]
         ) ? 'partial' : 'errors';
     }
-
     private static function publicRun(array $run): array
     {
         $progress = json_decode($run['progress'], true, 16);
