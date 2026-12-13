@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Preferences, Input, Access, LibraryGroup};
 use StudPulse\Security\{Auth, Crypto};
-
 /**
  * Обслуживает параметры аккаунта, сессии и управление подключениями из настроек.
  */
@@ -16,51 +12,34 @@ final class SettingsController
     public function get(Auth $a): array
     {
         $r = DB::one('SELECT preferences,revision FROM user_preferences WHERE user_id=?', [$a->user['id']]);
-        $defaults = Preferences::defaults();
-        $preferences = $r ? Preferences::sanitizeStored(json_decode($r['preferences'], true, 32, JSON_THROW_ON_ERROR)) : $defaults;
-        $preferences['notifications'] = Preferences::notificationSettings($preferences['notifications']);
-
+        $preferences = $r
+            ? Preferences::sanitizeStored(json_decode($r['preferences'], true, 32, JSON_THROW_ON_ERROR))
+            : Preferences::defaults();
         return ['preferences' => $preferences, 'revision' => $r ? (int) $r['revision'] : 0];
     }
-
     public function save(Auth $a, Request $r): array
     {
         $p = Preferences::validate($r->body['preferences'] ?? []);
         $current = $this->get($a)['preferences'];
         $selected = $current['libraryGroupId'];
-        if (!array_key_exists('drawPens', $r->body['preferences'] ?? [])) {
-            $p['drawPens'] = $current['drawPens'];
-        }
-        if (!array_key_exists('lessonColors', $r->body['preferences'] ?? [])) {
-            $p['lessonColors'] = $current['lessonColors'];
-        }
-        if (!array_key_exists('neon', $r->body['preferences'] ?? [])) {
-            $p['neon'] = $current['neon'];
+        foreach (['drawPens', 'lessonColors', 'neon', 'subgroupPromptGroup', 'libraryGroupId'] as $key) {
+            if (!array_key_exists($key, $r->body['preferences'] ?? [])) {
+                $p[$key] = $current[$key];
+            }
         }
         foreach ($current['notifications'] as $key => $value) {
             if (!array_key_exists($key, $r->body['preferences']['notifications'] ?? [])) {
                 $p['notifications'][$key] = $value;
             }
         }
-
-        if (!array_key_exists('subgroupPromptGroup', $r->body['preferences'] ?? [])) {
-            $p['subgroupPromptGroup'] = $current['subgroupPromptGroup'];
-        }
-        if (!array_key_exists('libraryGroupId', $r->body['preferences'] ?? [])) {
-            $p['libraryGroupId'] = $selected;
-        }
         if ($p['libraryGroupId'] !== '' && $p['libraryGroupId'] !== $selected) {
             LibraryGroup::scope($p['libraryGroupId']);
         }
-        foreach ($p['favorites'] as $id) {
-            Access::subject($a, Input::id($id));
-        }
-
+        Access::subjects($a, array_filter(array_map(Input::id(...), $p['favorites'])));
         $rev = $r->body['revision'] ?? null;
         if (!is_int($rev) || $rev < 0) {
             throw new ApiError(422, 'REVISION_REQUIRED', 'Укажите версию настроек');
         }
-
         return DB::transaction(
             function () use ($a, $p, $rev): array {
                 $user = $a->user['id'];
@@ -84,26 +63,23 @@ final class SettingsController
                         [$user, \StudPulse\Bars\RatingHistory::RESOURCE]
                     );
                 }
-                return $this->get($a);
+                // Успешная запись при revision=0 создаёт версию 1, UPDATE увеличивает её ровно на один.
+                return ['preferences' => Preferences::sanitizeStored($p), 'revision' => $rev + 1];
             }
         );
     }
-
     public function profile(Auth $a, Request $r): array
     {
         $a->browserOnly();
         if ($a->user['provider'] === 'bars') {
             throw new ApiError(403, 'BARS_PROFILE_READ_ONLY', 'ФИО берётся из БАРС.');
         }
-
         DB::run(
             'UPDATE users SET display_name=? WHERE id=?',
             [Input::text($r->body, 'displayName', 120), $a->user['id']]
         );
-
         return ['saved' => true];
     }
-
     public function sessions(Auth $a): array
     {
         $a->browserOnly();
@@ -118,10 +94,8 @@ final class SettingsController
                 $r['current'] ? $_SERVER['HTTP_SEC_CH_UA_PLATFORM'] ?? '' : ''
             );
         }
-
         return ['items' => $rows];
     }
-
     public function revokeSession(Auth $a, string $id): array
     {
         $a->browserOnly();
@@ -138,7 +112,6 @@ final class SettingsController
         }
         return ['revoked' => true];
     }
-
     public function logout(Auth $a, bool $all = false): array
     {
         $a->browserOnly();
@@ -167,19 +140,15 @@ final class SettingsController
             );
         }
         Auth::cookie('', time() - 3600);
-
         return ['loggedOut' => true];
     }
-
     public function rotate(Auth $a): array
     {
         $a->browserOnly();
         $issued = Auth::issue($a->user, true, $a->session['authenticated_at']);
         DB::run('UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6) WHERE id=?', [$a->session['id']]);
-
         return $issued;
     }
-
     public function tokens(Auth $a): array
     {
         $a->browserOnly();
@@ -202,10 +171,8 @@ final class SettingsController
                 JSON_THROW_ON_ERROR
             );
         }
-
         return ['items' => $items, 'availableScopes' => $scopes];
     }
-
     public function createToken(Auth $a, Request $r): array
     {
         $a->browserOnly();
@@ -229,7 +196,6 @@ final class SettingsController
             if (empty($journal['url'])) {
                 throw new ApiError(403, 'JOURNAL_ROLE_REQUIRED', 'Для токена журнала нужен доступ в БАРС.');
             }
-
             $scopes[] = Auth::JOURNAL_READ;
             $scopes[] = Auth::JOURNAL_GROUP_PREFIX . $journal['externalGroup'];
         }
@@ -237,7 +203,6 @@ final class SettingsController
         if (!is_int($days) || $days < 1 || $days > 90) {
             throw new ApiError(422, 'VALIDATION', 'Срок токена 1–90 дней');
         }
-
         $raw = 'sp_' . Crypto::token();
         $id = DB::id();
         DB::run(
@@ -252,14 +217,12 @@ final class SettingsController
                 gmdate('Y-m-d H:i:s', time() + 86400 * $days),
             ]
         );
-
         return [
             'id' => $id,
             'token' => $raw,
             'message' => 'Сохраните токен сейчас: он показывается один раз.',
         ];
     }
-
     public function revokeToken(Auth $a, string $id): array
     {
         $a->browserOnly();
@@ -267,7 +230,6 @@ final class SettingsController
             'UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=?',
             [$id, $a->user['id']]
         );
-
         return ['revoked' => true];
     }
 }
