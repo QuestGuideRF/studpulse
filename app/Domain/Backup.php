@@ -1,13 +1,9 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Auth;
-
 /**
  * Собирает и проверяет резервные данные аккаунта перед экспортом или восстановлением.
  */
@@ -17,7 +13,6 @@ final class Backup
     {
         $user = $auth->user['id'];
         $settings = DB::one('SELECT preferences FROM user_preferences WHERE user_id=?', [$user]);
-
         return [
             'format' => 'studpulse-personal',
             'version' => 2,
@@ -29,7 +24,6 @@ final class Backup
             ),
         ];
     }
-
     public static function preview(Auth $auth, array $manifest): array
     {
         if (
@@ -44,13 +38,11 @@ final class Backup
                 'Подходит только резервная копия настроек текущего аккаунта StudPulse.'
             );
         }
-
         return [
             'settings' => Preferences::validate($manifest['settings']),
             'policy' => 'Восстанавливает настройки оформления и уведомлений. Блокноты восстанавливаются отдельно из Draw.',
         ];
     }
-
     public static function restore(Auth $auth, array $manifest): array
     {
         $plan = self::preview($auth, $manifest);
@@ -67,7 +59,6 @@ final class Backup
                  ON DUPLICATE KEY UPDATE preferences=JSON_MERGE_PATCH(user_preferences.preferences,incoming.preferences),revision=revision+1',
             [$auth->user['id'], json_encode($settings, JSON_THROW_ON_ERROR)]
         );
-
         return ['restored' => true, 'message' => 'Настройки восстановлены.'];
     }
 }
