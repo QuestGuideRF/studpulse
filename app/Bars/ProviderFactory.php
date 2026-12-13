@@ -1,12 +1,8 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use StudPulse\Config;
 use StudPulse\Security\Auth;
-
 /**
  * Выбирает реализацию учебного провайдера в соответствии с серверной конфигурацией.
  */
