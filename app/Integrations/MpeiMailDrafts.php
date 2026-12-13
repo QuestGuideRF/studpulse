@@ -69,9 +69,6 @@ final class MpeiMailDrafts
                     throw new ApiError(404, 'MPEI_MAIL_DRAFT', 'Черновик не найден.');
                 }
                 $saved = array_values(array_filter($saved, static fn(array $file): bool => !in_array($file['id'], $removed, true)));
-                if (count($saved) + count($files) > 10) {
-                    throw new ApiError(422, 'VALIDATION', 'К одному письму можно прикрепить до 10 файлов.');
-                }
                 if ($removed) {
                     $marks = implode(',', array_fill(0, count($removed), '?'));
                     DB::run("DELETE FROM mpei_mail_draft_parts WHERE draft_id=? AND file_id IN ($marks)", [$id, ...$removed]);
