@@ -1,19 +1,15 @@
 <?php
-
 declare(strict_types=1);
-
 // Один проход фоновых задач. Блокировка MySQL защищает от пересечения запусков, а этап помогает найти источник сбоя.
-
 use StudPulse\Bars\AcademicWatch;
 use StudPulse\Database\DB;
-use StudPulse\Domain\Reminders;
+use StudPulse\Domain\Notices;
 use StudPulse\Integrations\WebPush;
 use StudPulse\Integrations\MpeiMailConnections;
 use StudPulse\Integrations\{MpeiMailCache, MpeiMailbox};
 use StudPulse\Integrations\DriveSync;
 use StudPulse\Integrations\DriveSyncWorker;
 use StudPulse\Http\ApiError;
-
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit(1);
@@ -22,7 +18,6 @@ $timestamp = static fn(): string => (new DateTimeImmutable('now', new DateTimeZo
 $stage = 'подключение к MySQL';
 $locked = false;
 $exit = 0;
-
 try {
     require_once dirname(__DIR__) . '/app/bootstrap.php';
     DriveSyncWorker::requireRuntime();
@@ -30,18 +25,14 @@ try {
     if ($acquired === null) {
         throw new RuntimeException('Notifications lock unavailable');
     }
-
     $locked = (bool) $acquired;
     if (!$locked) {
         $exit = 76;
         printf("[%s] Проверка уже выполняется другим экземпляром.\n", $timestamp());
     } else {
-        $stage = 'проверка напоминаний';
-        printf("[%s] Проверяю дедлайны и журнал…\n", $timestamp());
-        $reminders = Reminders::collect();
-        printf("[%s] Новых напоминаний: %d. Проверяю обновления БАРС…\n", $timestamp(), $reminders);
+        $stage = 'проверка БАРС';
+        printf("[%s] Проверяю обновления БАРС…\n", $timestamp());
         $academic = 0;
-
         try {
             $report = (new AcademicWatch())->poll();
             $academic = $report['checked'];
@@ -57,7 +48,8 @@ try {
             fwrite(STDERR, "[{$timestamp()}] Ошибка проверки БАРС (" . get_class($error) . ")\n");
             $exit = 1;
         }
-
+        $stage = 'проверка напоминаний';
+        printf("[%s] Новых напоминаний: %d\n", $timestamp(), Notices::dueReminders());
         if (\StudPulse\Config::bool('MPEI_MAIL_ENABLED')) {
             try {
                 printf(
@@ -90,7 +82,6 @@ try {
         foreach ($push['errors'] as $code => $count) {
             fprintf(STDERR, "[%s] Web Push · %s · подписок: %d\n", $timestamp(), $code, $count);
         }
-
         $exit = max($exit, (int) ($push['failed'] > 0));
     }
 } catch (ApiError $error) {
@@ -104,7 +95,6 @@ try {
         DB::run("SELECT RELEASE_LOCK('studpulse:notifications')");
     }
 }
-
 if ($locked) {
     $tasks = [
         'library' => static function () use (&$exit, $argv, $timestamp): void {
@@ -112,7 +102,6 @@ if ($locked) {
             if (!$run) {
                 return;
             }
-
             printf(
                 "[%s] Библиотека · %s · %s · %s%s · восстановлено: %d · ошибок восстановления: %d\n",
                 $timestamp(),
@@ -152,7 +141,6 @@ if ($locked) {
         if (microtime(true) - ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) >= 48) {
             break;
         }
-
         try {
             $run();
         } catch (ApiError $error) {
