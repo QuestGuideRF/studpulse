@@ -14,6 +14,7 @@ final class WidgetsController
 {
     private const TOKEN_NAME = 'StudPulse Widgets';
     private const TOKEN_SCOPE = 'widgets:read';
+    private const DATA_INTERVALS = ['schedule' => 1800, 'rating' => 3600, 'mail' => 300, 'notifications' => 300];
     public function list(Auth $auth): array
     {
         $auth->browserOnly();
@@ -40,6 +41,9 @@ final class WidgetsController
     {
         $auth->browserOnly();
         $config = Widgets::validate($request->body['config'] ?? []);
+        if ($config['background'] !== null) {
+            throw new ApiError(422, 'WIDGET_BACKGROUND', 'Загрузите фотографию после создания виджета.');
+        }
         $user = $auth->user['id'];
         return $this->accessChange(
             $user,
@@ -72,6 +76,13 @@ final class WidgetsController
             throw new ApiError(422, 'REVISION_REQUIRED', 'Укажите версию конфигурации.');
         }
         $config = Widgets::validate($request->body['config'] ?? [], $row['config']);
+        if ($config['background'] !== null) {
+            foreach (['version', 'mime', 'bytes', 'sha256'] as $key) {
+                if ($config['background'][$key] !== ($row['config']['background'][$key] ?? null)) {
+                    throw new ApiError(422, 'WIDGET_BACKGROUND', 'Загрузите фотографию через настройки фона.');
+                }
+            }
+        }
         $updated = DB::run(
             'UPDATE scriptable_widgets SET name=?,config=CAST(? AS JSON),revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND user_id=? AND disabled_at IS NULL AND revision=?',
             [
@@ -185,14 +196,16 @@ final class WidgetsController
                 if (!$this->activeWidget($user)) {
                     throw new ApiError(409, 'WIDGET_REQUIRED', 'Сначала создайте виджет.');
                 }
-                $current = $this->currentToken($user);
                 $rotate = ($request->body['rotate'] ?? false) === true;
+                $reveal = !$rotate && ($request->body['reveal'] ?? false) === true;
+                $current = $this->currentToken($user, $reveal);
                 if ($current && !$rotate) {
+                    $token = $reveal ? $this->revealAccessKey($current, $request->body['previousToken'] ?? null) : null;
                     return [
                         'created' => false,
-                        'token' => null,
+                        'token' => $token,
                         'version' => $current['token_prefix'],
-                        'requiresRotation' => true,
+                        'requiresRotation' => $token === null,
                     ];
                 }
                 if ($current) {
@@ -229,7 +242,7 @@ final class WidgetsController
         $raw = 'sp_' . Crypto::token();
         $version = substr($raw, 0, 12);
         DB::run(
-            'INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scopes,expires_at) VALUES(?,?,?,?,?,?,NULL)',
+            'INSERT INTO api_tokens(id,user_id,name,token_prefix,token_hash,scopes,widget_key_ciphertext) VALUES(?,?,?,?,?,?,?)',
             [
                 DB::id(),
                 $user,
@@ -237,14 +250,36 @@ final class WidgetsController
                 $version,
                 Crypto::hash($raw),
                 json_encode([self::TOKEN_SCOPE], JSON_THROW_ON_ERROR),
+                Crypto::encrypt($raw),
             ]
         );
         return ['token' => $raw, 'version' => $version];
     }
+    private function revealAccessKey(array $current, mixed $previous): ?string
+    {
+        if ($current['widget_key_ciphertext'] !== null) {
+            try {
+                $raw = Crypto::decrypt($current['widget_key_ciphertext']);
+                if (hash_equals($current['token_hash'], Crypto::hash($raw))) {
+                    return $raw;
+                }
+            } catch (\RuntimeException | \SodiumException) {
+                // A legacy copy can still restore the key after a server encryption key change.
+            }
+        }
+        if (!is_string($previous) || !preg_match('/^sp_[A-Za-z0-9_-]{43}$/D', $previous)
+            || !hash_equals($current['token_hash'], Crypto::hash($previous))) {
+            return null;
+        }
+        DB::run('UPDATE api_tokens SET widget_key_ciphertext=? WHERE id=? AND revoked_at IS NULL', [
+            Crypto::encrypt($previous), $current['id'],
+        ]);
+        return $previous;
+    }
     private function revokeToken(string $user): bool
     {
         return DB::run(
-            "UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6) WHERE user_id=? AND name=? AND revoked_at IS NULL
+            "UPDATE api_tokens SET revoked_at=UTC_TIMESTAMP(6),widget_key_ciphertext=NULL WHERE user_id=? AND name=? AND revoked_at IS NULL
             AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?))",
             [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
         )->rowCount() > 0;
@@ -252,6 +287,10 @@ final class WidgetsController
     public function uploadBackground(Auth $auth, Request $request, string $id): array
     {
         $auth->browserOnly();
+        return $this->accessChange($auth->user['id'], fn() => $this->storeBackground($auth, $id));
+    }
+    private function storeBackground(Auth $auth, string $id): array
+    {
         $row = $this->owned($auth, $id);
         $files = Request::uploadedFiles();
         $file = $files[0] ?? null;
@@ -269,7 +308,6 @@ final class WidgetsController
         $dimensions = @getimagesize($tmp);
         if (
             !$size
-            || $size > 1_500_000
             || !in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)
             || !$dimensions
             || $dimensions[0] > 4096
@@ -279,7 +317,7 @@ final class WidgetsController
             throw new ApiError(
                 422,
                 'WIDGET_IMAGE_FORMAT',
-                'Используйте JPEG, PNG или WebP до 1,5 МБ и 16 мегапикселей.'
+                'Используйте JPEG, PNG или WebP. Конструктор подготовит изображение для виджета.'
             );
         }
         $hash = Request::uploadHash($tmp);
@@ -389,17 +427,51 @@ final class WidgetsController
                 JSON_THROW_ON_ERROR
             )
         );
+        $now = time();
+        $intervals = [];
+        foreach ($config['blocks'] as $block) {
+            $section = match ($block) {
+                'group_rating' => 'rating',
+                'mail', 'notifications' => $block,
+                default => 'schedule',
+            };
+            $intervals[$section] = self::DATA_INTERVALS[$section];
+        }
+        $sameData = hash_equals($dataRevision, $request->header('X-Widget-Data-Revision'));
+        $sectionHeader = $request->header('X-Widget-Data-Checked');
+        $partial = !$legacy && $sectionHeader !== '';
+        $checked = $partial && $sameData && strlen($sectionHeader) <= 256
+            ? json_decode($sectionHeader, true)
+            : [];
         $fetchedAt = $request->header('X-Widget-Data-Fetched-At');
-        $checkedAt = ctype_digit($fetchedAt) && (int) $fetchedAt <= time() + 60 ? (int) $fetchedAt : 0;
-        $refresh = !$checkedAt || time() - $checkedAt >= 86400 || !hash_equals($dataRevision, $request->header('X-Widget-Data-Revision'));
+        $checkedAt = $sameData && ctype_digit($fetchedAt) && (int) $fetchedAt <= $now ? (int) $fetchedAt : 0;
+        $refreshAt = $checkedAt + min($intervals);
         $data = null;
-        if ($refresh) {
+        $dataChecked = [];
+        if ($partial) {
+            $due = [];
+            $refreshAt = PHP_INT_MAX;
+            foreach ($intervals as $section => $interval) {
+                $at = $checked[$section] ?? 0;
+                if (!is_int($at) || $at < 1 || $at > $now || $now - $at >= $interval) {
+                    $due[] = $section;
+                    $at = $now;
+                }
+                $dataChecked[$section] = $at;
+                $refreshAt = min($refreshAt, $at + $interval);
+            }
+            if ($due) {
+                $data = $this->dataFor($auth, $config, sections: $due);
+            }
+            $checkedAt = min($dataChecked);
+        } elseif ($now >= $refreshAt) {
             try {
                 $data = $this->dataFor($auth, $config, legacy: $legacy);
-                $checkedAt = time();
+                $checkedAt = $now;
             } catch (ApiError) {
-                $refresh = false;
+                // Older Scriptable clients expect a complete snapshot.
             }
+            $refreshAt = $now + min($intervals);
         }
         return [
             'id' => $id,
@@ -410,8 +482,10 @@ final class WidgetsController
             'timezone' => 'Europe/Moscow',
             'dataRevision' => $dataRevision,
             'dataCheckedAt' => $checkedAt,
-            'dataFetched' => $refresh,
+            'dataFetched' => $data !== null,
             'data' => $data,
+            'refreshAt' => $refreshAt,
+            ...($partial ? ['dataChecked' => $dataChecked] : []),
         ];
     }
     public function config(Auth $auth, Request $request, string $id): array
@@ -441,7 +515,7 @@ final class WidgetsController
         $config = Widgets::validate($request->body['config'] ?? []);
         return ['data' => $this->dataFor($auth, $config, true), 'timezone' => 'Europe/Moscow'];
     }
-    private function dataFor(Auth $auth, array $config, bool $preview = false, bool $legacy = false): array
+    private function dataFor(Auth $auth, array $config, bool $preview = false, bool $legacy = false, ?array $sections = null): array
     {
         $blocks = $config['blocks'];
         $groups = $config['fields'];
@@ -454,7 +528,7 @@ final class WidgetsController
             'notifications' => [],
         ];
         $scheduleBlocks = array_intersect($blocks, ['schedule_today', 'schedule_tomorrow', 'next_class', 'current_class']);
-        if ($scheduleBlocks) {
+        if ($scheduleBlocks && ($sections === null || in_array('schedule', $sections, true))) {
             $enabled = [];
             foreach ($scheduleBlocks as $block) {
                 foreach ($groups[$block] as $field => $active) {
@@ -466,13 +540,13 @@ final class WidgetsController
             try {
                 $data['schedule'] = $this->schedule($auth, $enabled, $legacy && !empty($enabled['classType']), $preferences);
             } catch (ApiError $error) {
-                if (!$preview) {
+                if (!$preview && $sections === null) {
                     throw $error;
                 }
                 $data['unavailable'][] = 'schedule';
             }
         }
-        if (in_array('group_rating', $blocks, true)) {
+        if (in_array('group_rating', $blocks, true) && ($sections === null || in_array('rating', $sections, true))) {
             $rating = $this->ownRating($auth->user['id']);
             if ($rating !== null) {
                 if (!$groups['group_rating']['average']) {
@@ -487,14 +561,23 @@ final class WidgetsController
             }
             $data['rating'] = $rating;
         }
-        if (in_array('mail', $blocks, true)) {
+        if (in_array('mail', $blocks, true) && ($sections === null || in_array('mail', $sections, true))) {
             [$data['mail'], $data['mailUpdatedAt']] = $this->mailSnapshot($auth->user['id']);
         }
-        if (in_array('notifications', $blocks, true)) {
+        if (in_array('notifications', $blocks, true) && ($sections === null || in_array('notifications', $sections, true))) {
             $preferences ??= $this->preferences($auth);
             $data['notifications'] = $this->recentNotifications($auth, $groups['notifications']['body'], $preferences);
         }
-        return $data;
+        if ($sections === null) {
+            return $data;
+        }
+        if (in_array('mail', $sections, true)) {
+            $sections[] = 'mailUpdatedAt';
+        }
+        if (!empty($data['unavailable'])) {
+            $sections = array_diff($sections, $data['unavailable']);
+        }
+        return array_intersect_key($data, array_fill_keys($sections, true));
     }
     private function schedule(Auth $auth, array $fields, bool $lessonColors, ?array &$preferences): array
     {
@@ -683,10 +766,11 @@ final class WidgetsController
             default => '/notifications',
         };
     }
-    private function currentToken(string $user): ?array
+    private function currentToken(string $user, bool $reveal = false): ?array
     {
+        $columns = $reveal ? 'id,token_prefix,token_hash,widget_key_ciphertext' : 'id,token_prefix';
         return DB::one(
-            'SELECT id,token_prefix FROM api_tokens WHERE user_id=? AND name=? AND revoked_at IS NULL AND expires_at IS NULL AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?)) ORDER BY created_at DESC LIMIT 1',
+            "SELECT $columns FROM api_tokens WHERE user_id=? AND name=? AND revoked_at IS NULL AND expires_at IS NULL AND JSON_LENGTH(scopes)=1 AND JSON_CONTAINS(scopes,JSON_QUOTE(?)) ORDER BY created_at DESC LIMIT 1",
             [$user, self::TOKEN_NAME, self::TOKEN_SCOPE]
         );
     }
