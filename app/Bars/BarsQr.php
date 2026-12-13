@@ -1,26 +1,20 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DOMElement;
 use DOMXPath;
 use StudPulse\Http\ApiError;
-
 /**
  * Разбирает реквизиты QR-отметки посещаемости перед обращением к БАРС.
  */
 final class BarsQr
 {
     public const PATH = '/bars_web/QR/Presence/Confirm';
-
     public static function link(#[\SensitiveParameter] string $raw): array
     {
         if (strlen($raw) > 2048 || preg_match('/[\x00-\x20\x7f\\\\]/', $raw)) {
             throw self::invalid();
         }
-
         $url = parse_url($raw);
         if (
             !$url
@@ -34,36 +28,29 @@ final class BarsQr
         ) {
             throw self::invalid();
         }
-
         $pairs = explode('&', $url['query'] ?? '');
         if (count($pairs) !== 2) {
             throw self::invalid();
         }
-
         $values = [];
         foreach ($pairs as $pair) {
             if (!preg_match('/^(qrid|s)=([^&]+)$/iD', $pair, $match)) {
                 throw self::invalid();
             }
-
             $key = strtolower($match[1]);
             if (isset($values[$key])) {
                 throw self::invalid();
             }
-
             $values[$key] = rawurldecode($match[2]);
         }
-
         if (
             !preg_match('/^[1-9]\d{0,17}$/D', $values['qrid'] ?? '')
             || !preg_match('~^[A-Za-z0-9._+/=\x7e-]{1,1500}$~D', $values['s'] ?? '')
         ) {
             throw self::invalid();
         }
-
         return ['id' => $values['qrid'], 'path' => self::PATH . '?' . $url['query']];
     }
-
     public static function confirmation(string $html, string $id): ?array
     {
         $page = BarsHtml::document($html);
@@ -75,7 +62,6 @@ final class BarsQr
                 'Подключите сессию БАРС заново и отсканируйте текущий код.'
             );
         }
-
         $rows = '//body//div[contains(concat(" ",normalize-space(@class)," ")," row ")
             and contains(concat(" ",normalize-space(@class)," ")," mt-2 ")][div[2]]';
         $confirmed = <<<'REGEX'
@@ -119,10 +105,8 @@ REGEX;
             }
             return ['alreadyConfirmed' => mb_strtolower($result[1]) === 'уже', ...$details];
         }
-
         return null;
     }
-
     private static function eventDetails(DOMXPath $page): array
     {
         $labels = [
@@ -175,21 +159,18 @@ REGEX;
                 $fields[$key][$value] = $value;
             }
         }
-
         $details = [];
         foreach ($fields as $key => $values) {
             if (count($values) === 1) {
                 $details[$key] = reset($values);
             }
         }
-
         if (!isset($details['eventDate']) && (isset($details['eventDay']) || isset($details['eventTime']))) {
             $details['eventDate'] = implode(', ', array_filter([$details['eventDay'] ?? null, $details['eventTime'] ?? null]));
         }
         unset($details['eventDay'], $details['eventTime']);
         return $details;
     }
-
     private static function invalid(): ApiError
     {
         return new ApiError(422, 'BARS_QR_INVALID', 'Отсканируйте QR-код для регистрации БАРС МЭИ.');
