@@ -1,14 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Http;
-
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Input, Access, Notices};
 use StudPulse\Security\Auth;
 use StudPulse\Bars\ProviderFactory;
-
 /**
  * Обслуживает задания, примеры и связанные материалы с учётом прав и привязки к группе.
  */
@@ -22,15 +18,12 @@ final class HomeworkController
         if (!$allowed) {
             throw new ApiError(422, 'GROUP_MISMATCH', 'Вложение должно быть доступно той же группе');
         }
-
         DB::run(
             'INSERT IGNORE INTO homework_attachments(homework_id,material_id) VALUES(?,?)',
             [$id, $m['id']]
         );
-
         return ['attached' => true];
     }
-
     public function list(Auth $a): array
     {
         [$limit, $cursor] = Input::page();
@@ -78,11 +71,10 @@ final class HomeworkController
         }
         return ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null];
     }
-
     public function detail(Auth $a, string $id): array
     {
-        $h = Access::homework($a, $id);
-        $h['subject_title'] = $h['ruz_subject_title'] ?? ($h['subject_id'] ? DB::one('SELECT title FROM subjects WHERE id=?', [$h['subject_id']])['title'] ?? null : null);
+        $h = Access::homework($a, $id, details: true);
+        $h['completed'] = (bool) $h['completed'];
         [$materialScope, $materialParams] = Access::materialReadScope($a);
         $h['examples'] = DB::all(
             "SELECT e.*,u.display_name AS author_name FROM homework_examples e JOIN users u ON u.id=e.uploader_user_id JOIN materials m ON m.id=e.material_id
@@ -98,14 +90,8 @@ final class HomeworkController
             'SELECT v.id,v.created_at,u.display_name AS editor_name FROM homework_versions v JOIN users u ON u.id=v.editor_user_id WHERE v.homework_id=? ORDER BY v.created_at DESC LIMIT 20',
             [$id]
         );
-        $h['completed'] = DB::one(
-            'SELECT completed_at FROM homework_completions WHERE homework_id=? AND user_id=?',
-            [$id, $a->user['id']]
-        ) !== null;
-
         return $h;
     }
-
     private function fields(Auth $a, array $b, array $old = [], bool $shared = false): array
     {
         $subject = Access::subject(
@@ -119,7 +105,6 @@ final class HomeworkController
         if ($subject && $meeting && $meeting['subject_id'] !== $subject['id']) {
             throw new ApiError(422, 'SUBJECT_MISMATCH', 'Занятие относится к другому предмету');
         }
-
         $ruz = [
             $old['ruz_lesson_id'] ?? null,
             $old['ruz_lesson_date'] ?? null,
@@ -131,11 +116,9 @@ final class HomeworkController
         if ($ruz[0] !== null && ($meeting || $subject)) {
             throw new ApiError(422, 'SUBJECT_MISMATCH', 'Выберите одну пару или предмет.');
         }
-
         $title = Input::text($b + ['title' => $old['title'] ?? ''], 'title');
         $description = Input::text($b + ['description' => $old['description'] ?? ''], 'description', 20000, false);
         $dueAt = array_key_exists('dueAt', $b) ? Input::date($b['dueAt']) : $old['due_at'] ?? null;
-
         return [
             $title,
             $description,
@@ -145,7 +128,6 @@ final class HomeworkController
             ...$ruz,
         ];
     }
-
     private function ruzLesson(Auth $a, array $body, bool $shared): array
     {
         $id = Input::lessonId($body['lessonId']);
@@ -159,17 +141,14 @@ final class HomeworkController
                 return [$id, $day->format('Y-m-d'), mb_substr($lesson['subject_title'], 0, 240)];
             }
         }
-
         throw new ApiError(404, 'LESSON_NOT_FOUND', 'Пара не найдена в расписании группы.');
     }
-
     public function create(Auth $a, Request $r): array
     {
         $visibility = $r->body['visibility'] ?? ($a->membership ? 'group' : 'private');
         if (!in_array($visibility, ['group', 'private'], true)) {
             throw new ApiError(422, 'VALIDATION', 'Выберите видимость задания.');
         }
-
         $m = $visibility === 'group' ? $a->group() : null;
         $fields = $this->fields($a, $r->body, [], $m !== null);
         $id = DB::id();
@@ -189,7 +168,6 @@ final class HomeworkController
         }
         return $this->detail($a, $id);
     }
-
     public function update(Auth $a, Request $r, string $id): array
     {
         $old = Access::homework($a, $id, true);
@@ -206,7 +184,6 @@ final class HomeworkController
                 ['currentRevision' => (int) (DB::one('SELECT revision FROM homework WHERE id=?', [$id])['revision'] ?? 0)]
             );
         }
-
         $new = Access::homework($a, $id);
         DB::run(
             'INSERT INTO homework_versions(id,homework_id,editor_user_id,old_data,new_data) VALUES(?,?,?,?,?)',
@@ -229,10 +206,8 @@ final class HomeworkController
             );
         }
         Access::audit($a, 'homework.update', 'homework', $id, $r->correlationId);
-
         return $this->detail($a, $id);
     }
-
     public function delete(Auth $a, Request $r, string $id): array
     {
         Access::homework($a, $id, true);
@@ -244,12 +219,9 @@ final class HomeworkController
         ) {
             throw new ApiError(409, 'VERSION_CONFLICT', 'Задание изменено');
         }
-
         Access::audit($a, 'homework.delete', 'homework', $id, $r->correlationId);
-
         return ['deleted' => true];
     }
-
     public function complete(Auth $a, Request $r, string $id): array
     {
         Access::homework($a, $id);
@@ -266,7 +238,6 @@ final class HomeworkController
         }
         return ['completed' => ($r->body['completed'] ?? false) === true];
     }
-
     public function example(Auth $a, Request $r, string $id): array
     {
         $h = Access::homework($a, $id);
@@ -280,7 +251,6 @@ final class HomeworkController
         ) {
             throw new ApiError(422, 'CONFIRM_RIGHTS', 'Нужен групповой материал и подтверждение права публикации');
         }
-
         $ex = DB::id();
         DB::run(
             'INSERT INTO homework_examples(id,homework_id,uploader_user_id,material_id,title,description) VALUES(?,?,?,?,?,?)',
@@ -301,10 +271,8 @@ final class HomeworkController
             $id,
             (int) hexdec(substr(str_replace('-', '', $ex), 0, 7))
         );
-
         return ['id' => $ex, 'label' => 'Пример пользователя — не проверено преподавателем'];
     }
-
     public function deleteExample(Auth $a, Request $r, string $id, string $example): array
     {
         Access::homework($a, $id);
@@ -315,13 +283,11 @@ final class HomeworkController
         if (!$e) {
             throw new ApiError(404, 'NOT_FOUND', 'Пример не найден');
         }
-
         DB::run('UPDATE homework_examples SET deleted_at=UTC_TIMESTAMP(6) WHERE id=?', [$example]);
         DB::run(
             'UPDATE materials SET deleted_at=UTC_TIMESTAMP(6) WHERE id=? AND owner_user_id=?',
             [$e['material_id'], $a->user['id']]
         );
-
         return ['deleted' => true, 'materialAccessRevoked' => true];
     }
 }
