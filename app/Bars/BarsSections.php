@@ -1,15 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DOMElement;
 use DOMNode;
 use DOMXPath;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Auth;
-
 /**
  * Определяет структуру учебных разделов БАРС и извлекает ссылки и данные из их разметки.
  */
@@ -79,7 +75,6 @@ final class BarsSections
         'График приёма',
         'Графики приёма',
     ];
-
     public static function catalog(array $links): array
     {
         $items = [];
@@ -93,10 +88,8 @@ final class BarsSections
                 ];
             }
         }
-
         return $items;
     }
-
     public static function authorize(Auth $auth, string $id): void
     {
         if (!in_array($id, array_column(self::catalog([]), 'id'), true)) {
@@ -115,7 +108,6 @@ final class BarsSections
             $auth->require('homework:read');
         }
     }
-
     public static function links(DOMXPath $xpath, string $studentId): array
     {
         $aliases = [];
@@ -126,7 +118,6 @@ final class BarsSections
                 }
             }
         }
-
         $links = [];
         foreach ($xpath->query('//a[@href] | //*[@data-href or @data-url or @data-ajax-url]') as $anchor) {
             $label = self::label(BarsHtml::text($anchor) ?: $anchor->getAttribute('title'));
@@ -143,21 +134,17 @@ final class BarsSections
                 }
             }
         }
-
         return $links;
     }
-
     private static function label(string $text): string
     {
         return str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/[\s\p{Z}]+/u', ' ', $text))));
     }
-
     public static function path(string $href, string $studentId): ?string
     {
         if ($href === '' || strlen($href) > 1500 || preg_match('/[\x00-\x20\\\\]/', $href)) {
             return null;
         }
-
         $parts = parse_url($href);
         if (
             $parts === false
@@ -173,7 +160,6 @@ final class BarsSections
         ) {
             return null;
         }
-
         $path = '/' . ltrim($parts['path'] ?? '', '/');
         if (preg_match('~^/ST(?:_[A-Za-z0-9_]+)?/~i', $path)) {
             $path = '/bars_web' . $path;
@@ -189,7 +175,6 @@ final class BarsSections
         ) {
             return null;
         }
-
         $query = $parts['query'] ?? '';
         parse_str($query, $params);
         $lower = array_change_key_case($params, CASE_LOWER);
@@ -200,7 +185,6 @@ final class BarsSections
         ) {
             return null;
         }
-
         foreach ($params as $key => $value) {
             if (
                 !is_string($value)
@@ -209,10 +193,8 @@ final class BarsSections
                 return null;
             }
         }
-
         return $path . '?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
-
     public static function blocks(DOMXPath $xpath, bool $gradeHints = false): array
     {
         $main = $xpath->query('//main | //*[@role="main"] | //*[@id="mainContent"] | //div[contains(concat(" ",normalize-space(@class)," ")," body-content ")]')->item(0);
@@ -220,7 +202,6 @@ final class BarsSections
         if (!$root) {
             return [];
         }
-
         $blocks = [];
         $seen = [];
         $menuPattern = self::menuPattern();
@@ -248,10 +229,8 @@ final class BarsSections
                 ];
             }
         }
-
         return $blocks;
     }
-
     private static function menuPattern(): string
     {
         $labels = self::EXTRA_MENU_LABELS;
@@ -260,13 +239,10 @@ final class BarsSections
                 array_push($labels, ...$aliases);
             }
         }
-
         usort($labels, static fn(string $a, string $b): int => strlen($b) <=> strlen($a));
         $alternatives = array_map(static fn(string $text): string => preg_quote(self::label($text), '~'), $labels);
-
         return '~^(?:\s*(?>' . implode('|', $alternatives) . '))+\s*$~uD';
     }
-
     public static function attendanceBlocks(array $blocks): array
     {
         return array_values(
@@ -276,25 +252,99 @@ final class BarsSections
                     if ($block['kind'] !== 'table') {
                         return false;
                     }
-
                     $rows = array_map(static fn(array $row): array => array_column($row, 'text'), $block['rows']);
                     if (BarsStatistics::attendanceSummaryColumns($rows) !== null) {
                         return true;
                     }
-
                     $headers = '';
                     foreach (array_slice($rows, 0, 8) as $row) {
                         $headers .= ' ' . implode(' ', $row);
                     }
-
                     $headers = self::label($headers);
-
                     return mb_stripos($headers, 'пропущено') !== false && mb_stripos($headers, 'занятий') !== false && mb_stripos($headers, 'уважительной причине') !== false;
                 }
             )
         );
     }
-
+    /** Извлекает КМ из недельных ячеек уже разобранной сводки оценок. */
+    public static function controlRows(array $blocks): array
+    {
+        $entries = [];
+        foreach ($blocks as $block) {
+            if ($block['kind'] !== 'table') {
+                continue;
+            }
+            $occupied = $weeks = [];
+            $subject = '';
+            foreach ($block['rows'] as $index => $cells) {
+                $row = [];
+                $column = 0;
+                foreach ($cells as $cell) {
+                    while (($occupied[$column] ?? 0) > $index) {
+                        $column++;
+                    }
+                    $row[$column] = $cell;
+                    $end = $column + $cell['colspan'];
+                    while ($column < $end) {
+                        $occupied[$column++] = $index + $cell['rowspan'];
+                    }
+                }
+                if (!$weeks) {
+                    $named = $numbered = [];
+                    foreach ($row as $position => $cell) {
+                        if ($position === 0) {
+                            continue;
+                        }
+                        $week = BarsHtml::assessmentPeriod($cell['text'])['week'] ?? null;
+                        if ($week !== null) {
+                            for ($offset = 0; $offset < $cell['colspan']; ++$offset) {
+                                $named[$position + $offset] = $week;
+                            }
+                        } elseif ($cell['colspan'] === 1 && preg_match('/^[1-9]\d?$/D', $cell['text'])) {
+                            $numbered[$position] = (int) $cell['text'];
+                        }
+                    }
+                    if ($named) {
+                        $weeks = $named;
+                    } elseif (count($numbered) >= 6 && !array_filter(array_diff_key($row, $numbered),
+                        static fn(array $cell): bool => !$cell['header'])) {
+                        $weeks = $numbered;
+                    }
+                    continue;
+                }
+                if (isset($row[0])) {
+                    $subject = trim(preg_replace('/\s*получить оценку ПА\s*$/ui', '', $row[0]['text']));
+                }
+                if ($subject === '' || !preg_match('/\p{L}/u', $subject)) {
+                    continue;
+                }
+                foreach (array_diff_key($row, [0 => true]) as $position => $cell) {
+                    $week = $weeks[$position] ?? null;
+                    if (!$week) {
+                        continue;
+                    }
+                    for ($offset = 1; $offset < $cell['colspan']; ++$offset) {
+                        if (($weeks[$position + $offset] ?? null) !== $week) {
+                            continue 2;
+                        }
+                    }
+                    $numbers = $cell['kmMarkers'] ?? [];
+                    if (isset($cell['kmNumber'])) {
+                        $numbers[] = ['number' => $cell['kmNumber'], 'subgroup' => $cell['kmSubgroup'] ?? ''];
+                    }
+                    if (!$numbers && ($number = BarsHtml::controlNumber($cell['text'], numberedAssessment: true)) !== null) {
+                        $numbers[] = ['number' => $number, 'subgroup' => $cell['kmSubgroup'] ?? ''];
+                    }
+                    foreach ($numbers as $control) {
+                        $entries[] = [
+                            'kind' => 'assessment', 'subject' => $subject, 'week' => $week, 'control' => $control,
+                        ];
+                    }
+                }
+            }
+        }
+        return $entries;
+    }
     private static function rows(DOMXPath $xpath, DOMElement $table, bool $gradeHints): array
     {
         $rows = [];
@@ -329,7 +379,6 @@ final class BarsSections
                     ];
                 }
             }
-
             if (
                 $cells
                 && ($gradeHints || array_filter($cells, static fn(array $cell): bool => $cell['text'] !== ''))
@@ -337,17 +386,15 @@ final class BarsSections
                 $rows[] = $cells;
             }
         }
-
         return $rows;
     }
-
     private static function gradeHints(DOMXPath $xpath, DOMElement $cell): array
     {
         $hints = [];
         $markers = [
             $cell,
             ...$xpath->query(
-                './/*[@data-status or @data-graded or @data-max-score or @data-max or @title or @aria-label or @alt]',
+                './/*[@data-status or @data-graded or @data-max-score or @data-max or @data-km-number or @data-assessment-title or @title or @aria-label or @alt]',
                 $cell
             ),
         ];
@@ -356,6 +403,15 @@ final class BarsSections
                 continue;
             }
             $status = trim((($marker->getAttribute('data-status') ?: $marker->getAttribute('aria-label')) ?: $marker->getAttribute('title')) ?: $marker->getAttribute('alt'));
+            $km = BarsHtml::controlNumber($marker->getAttribute('data-km-number'), true)
+                ?? BarsHtml::controlNumber($marker->getAttribute('data-assessment-title'), numberedAssessment: true)
+                ?? BarsHtml::controlNumber($marker->getAttribute('title'), numberedAssessment: true)
+                ?? BarsHtml::controlNumber($status, numberedAssessment: true)
+                ?? ($marker === $cell ? null : BarsHtml::controlNumber(self::text($marker), numberedAssessment: true));
+            if ($km !== null) {
+                $subgroup = mb_substr($marker->getAttribute('data-subgroup') ?: $cell->getAttribute('data-subgroup'), 0, 120);
+                $hints['kmMarkers'][$km . ':' . $subgroup] = ['number' => $km, 'subgroup' => $subgroup];
+            }
             if (
                 preg_match(
                     '/^(?:не\s+(?:сдан[оа]?|выполнен[оа]?|оцен[её]н[оа]?|аттестован[оа]?)|неявка|ожидается|выставлен[оа]?|оцен[её]н[оа]?|проставлен[оа]?)(?:\s|$)/iu',
@@ -373,10 +429,13 @@ final class BarsSections
                 $hints['maximum'] = (float) str_replace(',', '.', $maximum);
             }
         }
-
+        if (isset($hints['kmMarkers'])) {
+            $hints['kmMarkers'] = array_values($hints['kmMarkers']);
+        } elseif ($cell->hasAttribute('data-subgroup')) {
+            $hints['kmSubgroup'] = mb_substr($cell->getAttribute('data-subgroup'), 0, 120);
+        }
         return $hints;
     }
-
     private static function text(DOMNode $node): string
     {
         $parts = [];
@@ -405,10 +464,8 @@ final class BarsSections
                 $parts[] = self::text($child);
             }
         }
-
         return trim(preg_replace('/\s+/u', ' ', implode(' ', $parts)) ?? '');
     }
-
     private static function hidden(DOMElement $node): bool
     {
         for ($element = $node; $element instanceof DOMElement; $element = $element->parentNode) {
@@ -425,7 +482,6 @@ final class BarsSections
                 return true;
             }
         }
-
         return false;
     }
 }
