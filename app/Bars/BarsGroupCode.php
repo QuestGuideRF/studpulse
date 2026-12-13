@@ -1,14 +1,15 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 /**
  * Приводит обозначения учебных групп из разных источников к сопоставимому виду.
  */
 final class BarsGroupCode
 {
+    public static function key(string $code): string
+    {
+        return mb_strtoupper(preg_replace('/[\s\-‐‑–—]+/u', '', $code) ?? $code);
+    }
     public static function label(string $text): bool
     {
         return in_array(
@@ -17,7 +18,6 @@ final class BarsGroupCode
             true
         );
     }
-
     public static function from(string $text): string
     {
         $text = preg_replace('/[\x{200B}-\x{200F}\x{FEFF}]/u', '', $text) ?? '';
@@ -29,7 +29,6 @@ final class BarsGroupCode
         ) {
             return '';
         }
-
         return mb_strtoupper($text);
     }
 }
