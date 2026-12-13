@@ -1,14 +1,11 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Bars;
-
 use DateTimeImmutable;
 use DateTimeZone;
 use StudPulse\Database\DB;
-use StudPulse\Domain\GroupRatingGrades;
-
+use StudPulse\Domain\{ControlAssessments, GroupRating, GroupRatingGrades};
+use StudPulse\Integrations\{ScheduleSubgroups};
 /**
  * Хранит наблюдения изменения рейтинга и связывает их с известными оценками и событиями учебного периода.
  */
@@ -25,27 +22,41 @@ final class RatingHistory
         'grade_removed',
         'retake',
     ];
-
-    public static function capture(string $user, ProviderResult $result): void
+    public static function capture(
+        string $user,
+        ProviderResult $result,
+        ?array $scope = null,
+        ?ProviderResult $summary = null
+    ): void
     {
         $observed = $result->observedTime();
         if (!$observed || !empty($result->details['stale'])) {
             return;
         }
-
         $context = BarsStatistics::semesterKey($result->details['semester'] ?? '');
         if ($context === '') {
             return;
         }
-
         $entries = self::entries($result);
         if (!$entries) {
             return;
         }
-
+        try {
+            ControlAssessments::capture($user, $result, $entries, $scope, $summary);
+        } catch (\Throwable $error) {
+            error_log('StudPulse BARS KM sync: ' . get_class($error) . ' (' . $error->getCode() . ')');
+        }
+        foreach ($entries as &$entry) {
+            if (isset($entry['control']['number'])) {
+                $entry['kmNumber'] = $entry['control']['number'];
+                $entry['kmSubgroup'] = mb_strtolower(ScheduleSubgroups::assessmentLabel($entry['control']['subgroup'] ?? ''));
+                unset($entry['control']);
+            }
+        }
+        unset($entry);
         $cutoff = $observed->setTimezone(new DateTimeZone(self::MOSCOW))->modify('-' . self::RETENTION_DAYS . ' days')->format('Y-m-d');
         DB::transaction(
-            static function () use ($user, $context, $entries, $observed, $cutoff): void {
+            static function () use ($user, $context, $entries, $observed, $cutoff, $result): void {
                 DB::run(
                     'INSERT IGNORE INTO bars_academic_watch(user_id,resource,next_check_at) VALUES(?,?,UTC_TIMESTAMP(6))',
                     [$user, self::RESOURCE]
@@ -60,7 +71,6 @@ final class RatingHistory
                 if ($priorAt !== null && $priorAt >= $observed->getTimestamp()) {
                     return;
                 }
-
                 $old = $sameTerm && is_array($state['entries'] ?? null) ? array_filter($state['entries'], 'is_array') : [];
                 if ($old && ($state['version'] ?? 0) < 2) {
                     $old = self::matchLegacyEntries($old, $entries);
@@ -69,7 +79,6 @@ final class RatingHistory
                 foreach (self::changes($old, $entries, $context, $observed, $sameTerm ? $priorAt : null) as $event) {
                     $events[$event['key']] ??= $event;
                 }
-
                 $events = array_filter(
                     $events,
                     static fn($event): bool => is_array($event) && is_string($event['date'] ?? null) && $event['date'] >= $cutoff
@@ -84,6 +93,7 @@ final class RatingHistory
                                 'observedAt' => $observed->format('c'),
                                 'entries' => $entries,
                                 'events' => $events,
+                                'group' => $result->details['group'] ?? null,
                             ],
                             JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE
                         ),
@@ -94,7 +104,41 @@ final class RatingHistory
             }
         );
     }
-
+    public static function controlScoresFromSnapshot(?array $row, array $scope): array
+    {
+        if (!$row || !GroupRating::matchesTerm($scope, $row['context'])
+            || BarsGroupCode::key($row['group_code'] ?? '') !== BarsGroupCode::key($scope['canonical_code'])) {
+            return [];
+        }
+        $scores = $conflicts = [];
+        foreach (json_decode($row['entries'] ?? 'null', true) ?? [] as $entry) {
+            $number = self::controlNumber($entry);
+            if ($number === null || !isset($entry['score'])) {
+                continue;
+            }
+            $subgroup = ScheduleSubgroups::comparisonLabel($entry['kmSubgroup'] ?? $entry['control']['subgroup'] ?? '');
+            $key = ControlAssessments::subjectKey($entry['subject']) . ':' . $number . ':' . $subgroup;
+            if (isset($scores[$key]) && $scores[$key] !== $entry['score']) {
+                $conflicts[$key] = true;
+            }
+            $scores[$key] = $entry['score'];
+        }
+        return array_diff_key($scores, $conflicts);
+    }
+    public static function controlNumber(array $entry): ?int
+    {
+        if (($entry['kind'] ?? '') !== 'assessment') {
+            return null;
+        }
+        $number = $entry['control']['number'] ?? $entry['kmNumber'] ?? null;
+        if (is_int($number) || is_string($number)) {
+            return BarsHtml::controlNumber((string) $number, true);
+        }
+        return BarsHtml::controlNumber(
+            $entry['assessment'] ?? '',
+            numberedAssessment: (int) ($entry['week'] ?? 0) > 0 || !empty($entry['weekStart']) && !empty($entry['weekEnd'])
+        );
+    }
     public static function recordPoints(string $user, ProviderResult $source, array $rating): void
     {
         $observed = $source->observedTime();
@@ -103,9 +147,9 @@ final class RatingHistory
         if (!$observed || !empty($source->details['stale']) || $context === '' || !is_array($metrics)) {
             return;
         }
-
         $day = $observed->setTimezone(new DateTimeZone(self::MOSCOW))->format('Y-m-d');
         $at = $observed->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+        $rows = [];
         foreach ($metrics as $metric) {
             if (
                 !is_array($metric)
@@ -115,24 +159,17 @@ final class RatingHistory
             ) {
                 continue;
             }
-            DB::run(
-                'INSERT INTO bars_rating_points(user_id,semester,metric,observed_date,value,observed_at) VALUES(?,?,?,?,?,?) AS incoming
-                ON DUPLICATE KEY UPDATE
-                    explanation_json=IF(incoming.observed_at>=bars_rating_points.observed_at AND (incoming.value<>bars_rating_points.value OR incoming.observed_at<>bars_rating_points.observed_at),NULL,bars_rating_points.explanation_json),
-                    value=IF(incoming.observed_at>=bars_rating_points.observed_at,incoming.value,bars_rating_points.value),
-                    observed_at=GREATEST(bars_rating_points.observed_at,incoming.observed_at)',
-                [
-                    $user,
-                    $context,
-                    $metric['id'],
-                    $day,
-                    $value,
-                    $at,
-                ]
-            );
+            $rows[] = [$user, $context, $metric['id'], $day, $value, $at];
         }
+        DB::insertRows(
+            'INSERT INTO bars_rating_points(user_id,semester,metric,observed_date,value,observed_at)',
+            $rows,
+            'AS incoming ON DUPLICATE KEY UPDATE
+                explanation_json=IF(incoming.observed_at>=bars_rating_points.observed_at AND (incoming.value<>bars_rating_points.value OR incoming.observed_at<>bars_rating_points.observed_at),NULL,bars_rating_points.explanation_json),
+                value=IF(incoming.observed_at>=bars_rating_points.observed_at,incoming.value,bars_rating_points.value),
+                observed_at=GREATEST(bars_rating_points.observed_at,incoming.observed_at)'
+        );
     }
-
     public static function history(string $user, string $context): array
     {
         $rows = DB::all(
@@ -140,37 +177,43 @@ final class RatingHistory
             WHERE user_id=? AND semester=? AND observed_date>=DATE_SUB(UTC_DATE(),INTERVAL 120 DAY) ORDER BY metric,observed_date',
             [$user, $context]
         );
-        $points = array_values(array_filter($rows, static fn(array $row): bool => $row['metric'] === 'study'));
+        $points = $changes = [];
+        foreach ($rows as $index => $row) {
+            if ($row['metric'] === 'study') {
+                $rows[$index]['explanation_json'] = json_decode($row['explanation_json'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
+                $points[] = $rows[$index];
+            }
+        }
         $byPoint = self::eventsForPoints($user, $points, $context);
         $previous = null;
         foreach ($rows as &$row) {
             if ($row['metric'] === 'study') {
                 $value = (float) $row['value'];
                 $explanation = self::explain($row['date'], $value, $previous, $byPoint[$row['date']] ?? []);
-                $stored = json_decode($row['explanation_json'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
-                if ($explanation != $stored) {
-                    DB::run(
-                        "UPDATE bars_rating_points SET explanation_json=? WHERE user_id=? AND semester=? AND metric='study' AND observed_date=? AND observed_at=? AND value=?",
-                        [
-                            json_encode($explanation, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-                            $user,
-                            $context,
-                            $row['date'],
-                            $row['observed_at'],
-                            $row['value'],
-                        ]
-                    );
+                if ($explanation != $row['explanation_json']) {
+                    $changes[] = [$row['date'], $row['observed_at'], $row['value'], $explanation];
                 }
                 $row['explanation'] = $explanation;
                 $previous = $value;
             }
             unset($row['explanation_json'], $row['observed_at']);
         }
-
         unset($row);
+        // Сравниваем время и балл при записи, чтобы не перезаписать более свежее наблюдение.
+        foreach (array_chunk($changes, 30) as $batch) {
+            DB::run(
+                "UPDATE bars_rating_points p JOIN JSON_TABLE(?, '$[*]' COLUMNS(
+                    day_key DATE PATH '$[0]', observed DATETIME(6) PATH '$[1]',
+                    score DECIMAL(16,6) PATH '$[2]', explanation JSON PATH '$[3]'
+                )) AS incoming ON p.observed_date=incoming.day_key
+                    AND p.observed_at=incoming.observed AND p.value=incoming.score
+                SET p.explanation_json=incoming.explanation
+                WHERE p.user_id=? AND p.semester=? AND p.metric='study'",
+                [json_encode($batch, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), $user, $context]
+            );
+        }
         return $rows;
     }
-
     private static function entries(ProviderResult $result): array
     {
         $details = $result->details['subjects'] ?? [];
@@ -180,7 +223,6 @@ final class RatingHistory
                 $subjects[$entry['id']] = $entry;
             }
         }
-
         $entries = [];
         $occurrences = [];
         $weeks = [];
@@ -206,7 +248,7 @@ final class RatingHistory
                 ]
             );
             $source = $item['source_score'] ?? $item['display_score'] ?? $item['raw_score'] ?? '';
-            [$score, $previousScore] = GroupRatingGrades::itemMarks($item);
+            [$score, $previousScore] = GroupRatingGrades::itemObservations($item);
             $markDate = self::date($item['marked_at'] ?? null);
             $period = BarsHtml::assessmentPeriod(self::label($item['source_maximum'] ?? null));
             $week = $item['week'] ?? $period['week'] ?? null;
@@ -253,6 +295,12 @@ final class RatingHistory
                 'courseDue' => in_array($kind, ['exam', 'final'], true) ? self::date($item['course_due_date'] ?? $details['due_date'] ?? null) : null,
                 'included' => isset($item['included_in_rating']) ? $item['included_in_rating'] === true : ($weight === null ? null : (float) $weight > 0),
             ];
+            $entry['control'] = $item['control_event'] ?? null;
+            if (($number = self::controlNumber($entry)) !== null) {
+                $entry['control'] = ($entry['control'] ?? []) + ['number' => $number];
+            } else {
+                unset($entry['control']);
+            }
             $entries[$id] = $entry;
             if ($kind === 'control_week' && $week !== null && ($start || $end)) {
                 $key = self::key([$course, $week]);
@@ -272,11 +320,9 @@ final class RatingHistory
             $entry['weekStart'] ??= $start;
             $entry['weekEnd'] ??= $end;
         }
-
         unset($entry);
         return $entries;
     }
-
     private static function matchLegacyEntries(array $legacy, array $current): array
     {
         $keyOf = static fn(array $entry): string => self::key([$entry['subject'], $entry['kind'], $entry['assessment']]);
@@ -284,7 +330,6 @@ final class RatingHistory
         foreach ($current as $id => $entry) {
             $ids[$keyOf($entry)][] = $id;
         }
-
         $old = [];
         foreach ($legacy as $entry) {
             if (!isset($entry['subject'], $entry['kind'], $entry['assessment'])) {
@@ -303,10 +348,8 @@ final class RatingHistory
                 'ungraded' => null,
             ];
         }
-
         return $old;
     }
-
     private static function changes(array $old, array $current, string $context, DateTimeImmutable $observed, ?int $priorAt): array
     {
         $today = $observed->setTimezone(new DateTimeZone(self::MOSCOW))->format('Y-m-d');
@@ -488,7 +531,6 @@ final class RatingHistory
                     factor: in_array($field, ['weight', 'maximum'], true) && ($entry['included'] !== false || ($prior['included'] ?? null) === true)
                 );
             }
-
             if (
                 $prior
                 && isset($prior['included'], $entry['included'])
@@ -506,12 +548,10 @@ final class RatingHistory
                 if ($last && ($last['score'] ?? null) !== null && $priorDay !== null && $priorDay <= $date) {
                     return;
                 }
-
                 $markedLater = $target['markedDate'] !== null && $target['markedDate'] > $date && $target['score'] !== null;
                 if (!$target['ungraded'] && !$markedLater) {
                     return;
                 }
-
                 $confirmed = $target['ungraded'] && $last && ($last['ungraded'] ?? null) === true && $priorDay !== null && $priorDay <= $date;
                 $message = $description . ' ' . $target['subject'] . ' — «' . $target['assessment'] . '». ';
                 $message .= $markedLater ? 'Дата текущей оценки в БАРС — '
@@ -580,23 +620,20 @@ final class RatingHistory
                 $missing($entry, 'course_deadline_missing', $day, 'Истёк срок сдачи по предмету.');
             }
         }
-
         return $events;
     }
-
     private static function eventsForPoints(string $user, array $points, string $context): array
     {
         if (!$points) {
             return [];
         }
-
         $row = DB::one(
-            'SELECT observed_state FROM bars_academic_watch WHERE user_id=? AND resource=?',
+            "SELECT observed_state->'$.events' AS events FROM bars_academic_watch WHERE user_id=? AND resource=?",
             [$user, self::RESOURCE]
         );
-        $state = json_decode($row['observed_state'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
+        $observations = json_decode($row['events'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
         $events = [];
-        foreach (is_array($state['events'] ?? null) ? $state['events'] : [] as $event) {
+        foreach (is_array($observations) ? $observations : [] as $event) {
             if (
                 is_array($event)
                 && is_string($event['key'] ?? null)
@@ -609,7 +646,7 @@ final class RatingHistory
             }
         }
         foreach ($points as $point) {
-            $stored = json_decode($point['explanation_json'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
+            $stored = $point['explanation_json'];
             foreach (is_array($stored['events'] ?? null) ? $stored['events'] : [] as $event) {
                 if (
                     !is_array($event)
@@ -623,7 +660,6 @@ final class RatingHistory
                 $events[$key] ??= $event;
             }
         }
-
         $gradeDays = [];
         foreach ($events as $event) {
             if (in_array($event['type'] ?? null, self::GRADE_EVENTS, true) && isset($event['date'])) {
@@ -631,7 +667,6 @@ final class RatingHistory
                 $gradeDays[$observed === null ? $event['date'] : self::moscowDay($observed)] = true;
             }
         }
-
         $from = self::localMidnight($points[0]['date'])->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         $to = end($points)['observed_at'];
         foreach (
@@ -661,10 +696,8 @@ final class RatingHistory
                 'factor' => true,
             ];
         }
-
         return self::assignEvents($points, $events);
     }
-
     private static function assignEvents(array $points, array $events): array
     {
         $start = self::localMidnight($points[0]['date'])->getTimestamp() - 1;
@@ -674,7 +707,6 @@ final class RatingHistory
             $intervals[] = [$start, $end, $point['date']];
             $start = $end;
         }
-
         $byPoint = [];
         foreach ($events as $event) {
             if (!isset($event['date'], $event['type']) || self::date($event['date']) === null) {
@@ -720,11 +752,9 @@ final class RatingHistory
                 static fn(array $a, array $b): int => [$a['date'], $a['detectedAt'] ?? ''] <=> [$b['date'], $b['detectedAt'] ?? '']
             );
         }
-
         unset($entries);
         return $byPoint;
     }
-
     public static function explain(string $date, float $value, ?float $previous, array $events): array
     {
         $delta = $previous === null ? null : round($value - $previous, 6);
@@ -737,7 +767,6 @@ final class RatingHistory
                 . ' балла.',
         };
         $factors = $changed ? array_values(array_filter(array_column(array_filter($events, static fn(array $event): bool => !empty($event['factor'])), 'key'))) : [];
-
         return [
             'date' => $date,
             'previousValue' => $previous,
@@ -753,65 +782,51 @@ final class RatingHistory
             'missingHistory' => !$events,
         ];
     }
-
     private static function label(mixed $value): string
     {
         return is_string($value) && mb_check_encoding($value, 'UTF-8') ? trim($value) : '';
     }
-
     private static function number(mixed $value, bool $percent = false): ?string
     {
         if (!is_scalar($value)) {
             return null;
         }
-
         $value = str_replace(',', '.', trim((string) $value));
         if (!preg_match($percent ? '/^(-?\d+(?:\.\d+)?)\s*(%?)$/D' : '/^(-?\d+(?:\.\d+)?)$/D', $value, $match)) {
             return null;
         }
-
         $number = str_contains($match[1], '.') ? rtrim(rtrim($match[1], '0'), '.') : $match[1];
-
         return $number . ($match[2] ?? '');
     }
-
     private static function date(mixed $value): ?string
     {
         if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) {
             return null;
         }
-
         $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
-
         return $date && $date->format('Y-m-d') === $value ? $value : null;
     }
-
     private static function key(array $parts): string
     {
         return hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
-
     private static function localMidnight(string $day): DateTimeImmutable
     {
         return new DateTimeImmutable($day . ' 00:00:00', new DateTimeZone(self::MOSCOW));
     }
-
     private static function nextDay(string $day): string
     {
         return self::localMidnight($day)->modify('+1 day')->format('Y-m-d');
     }
-
     private static function moscowDay(int $at): string
     {
         return (new DateTimeImmutable('@' . $at))->setTimezone(new DateTimeZone(self::MOSCOW))->format('Y-m-d');
     }
-
     private static function instant(mixed $value): ?int
     {
         if (!is_string($value) || $value === '') {
             return null;
         }
-
         try {
             return (new DateTimeImmutable($value, new DateTimeZone('UTC')))->getTimestamp();
         } catch (\Exception) {
