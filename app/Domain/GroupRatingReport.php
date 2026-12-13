@@ -24,7 +24,9 @@ final class GroupRatingReport
             [$scope['group_id'], $scope['term_id']]
         );
         if ($report !== null) {
-            $report['roster'] = self::entries($report);
+            $stored = json_decode($report['roster'], true, 32, JSON_THROW_ON_ERROR);
+            $report['roster'] = $stored['entries'] ?? $stored ?? [];
+            $report['places'] = $stored['places'] ?? null;
         }
         return $report;
     }
@@ -346,10 +348,25 @@ final class GroupRatingReport
             $entries[$key] = $entry;
         }
         $reportAt = $attempt['error'] === null ? $now : ($previous['report_at'] ?? null);
+        $places = $previous['places'] ?? [];
+        if ($attempt['error'] === null) {
+            $oldPlaces = array_map(static fn(array $place): int => $place[0], $places);
+            if (!isset($previous['places']) && !empty($previous['report_at']) && empty($previous['last_error'])) {
+                $oldPlaces = GroupRating::places($scope, $previous);
+            }
+            $entries = array_values($entries);
+            $places = [];
+            foreach (GroupRating::places($scope, ['roster' => $entries, 'report_at' => $reportAt]) as $key => $position) {
+                $places[$key] = isset($oldPlaces[$key]) && $oldPlaces[$key] !== $position
+                    ? [$position, $oldPlaces[$key]]
+                    : [$position];
+            }
+        }
+        $roster = ['entries' => array_values($entries), 'places' => (object) $places];
         DB::transaction(static function () use (
             $scope,
             $attempt,
-            $entries,
+            $roster,
             $reportAt
         ): void {
             DB::run(
@@ -360,7 +377,7 @@ final class GroupRatingReport
                 ON DUPLICATE KEY UPDATE roster=incoming.roster,report_at=incoming.report_at,checked_at=incoming.checked_at,
                     last_error=incoming.last_error,source_role=incoming.source_role,source_user_id=incoming.source_user_id',
                 [
-                    $scope['group_id'], $scope['term_id'], json_encode(array_values($entries), JSON_THROW_ON_ERROR),
+                    $scope['group_id'], $scope['term_id'], json_encode($roster, JSON_THROW_ON_ERROR),
                     $reportAt, $attempt['error'], $attempt['sourceRole'], $attempt['sourceUser'],
                 ]
             );
@@ -420,11 +437,8 @@ final class GroupRatingReport
     public static function entries(array $report): array
     {
         $roster = $report['roster'] ?? null;
-        if (is_array($roster)) {
-            return $roster;
-        }
-        $entries = $roster === null ? null : json_decode($roster, true, 32, JSON_THROW_ON_ERROR);
-        return is_array($entries) ? array_values(array_filter($entries, 'is_array')) : [];
+        $entries = !is_string($roster) ? $roster : json_decode($roster, true, 32, JSON_THROW_ON_ERROR);
+        return is_array($entries) ? array_values(array_filter($entries['entries'] ?? $entries, 'is_array')) : [];
     }
     public static function preferredAttendance(array $entry, ?string $personalObservedAt): ?array
     {
@@ -462,7 +476,7 @@ final class GroupRatingReport
                 $accounts[$id] = [
                     'user_id' => $id,
                     'display_name' => is_string($entry['name'] ?? null) ? $entry['name'] : '',
-                    'external_subject' => null,
+                    'external_subject' => (string) $entry['externalId'],
                     'average_score' => $reportAverage,
                     'study_rating' => $studyRating,
                     'observed_at' => $gradesAt,
