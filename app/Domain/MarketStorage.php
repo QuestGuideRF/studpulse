@@ -1,13 +1,10 @@
 <?php
-
 declare(strict_types=1);
-
 namespace StudPulse\Domain;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Http\{ApiError, Request};
-
+use StudPulse\Storage\UploadPart;
 /**
  * Хранит вложения СтудМаркета за веб-корнем и ограничивает выдачу файлов по принадлежности объявлению или
  * заказу.
@@ -23,19 +20,15 @@ final class MarketStorage
     private const META = 'id,kind,original_name,mime_type,size_bytes,event_id';
     private static array $created = [];
     private static array $staged = [];
-
     public static function uploadDirectory(): string
     {
         return self::directory(true);
     }
-
     public static function filename(string $name): string
     {
         $name = mb_substr(basename(str_replace('\\', '/', $name)), 0, 240);
-
         return preg_replace('/[\x00-\x1F\x7F]/u', '_', $name) ?? '';
     }
-
     private static function directory(bool $create = false): ?string
     {
         $storage = Config::storage();
@@ -46,10 +39,8 @@ final class MarketStorage
         if ($create && !is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) {
             throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось открыть хранилище вложений.');
         }
-
         return is_dir($directory) ? $directory : null;
     }
-
     public static function listingFiles(string $id): array
     {
         return DB::all(
@@ -57,30 +48,24 @@ final class MarketStorage
             [$id]
         );
     }
-
     public static function snapshotFiles(array $ids): array
     {
         if (!$ids) {
             return [];
         }
-
         $list = implode(',', array_fill(0, count($ids), '?'));
-
         return DB::all(
             'SELECT ' . self::META . " FROM market_files WHERE id IN ($list) ORDER BY created_at,id",
             $ids
         );
     }
-
     public static function orderFiles(array $order, string $user): array
     {
         $showSources = $order['accepted_at'] !== null || $order['customer_user_id'] === $user;
         if (!$showSources) {
             return [];
         }
-
         $snapshot = json_decode($order['source_files'], true, 8, JSON_THROW_ON_ERROR);
-
         return [
             ...self::snapshotFiles($snapshot),
             ...DB::all(
@@ -89,7 +74,6 @@ final class MarketStorage
             ),
         ];
     }
-
     /**
      * Проверяет принадлежность и содержимое временных загрузок перед привязкой вложений к объявлению или
      * заказу. Незакоммиченные файлы убираются после завершения запроса.
@@ -138,7 +122,6 @@ final class MarketStorage
                             'Вложение обрабатывается. Повторяем подтверждение.'
                         );
                     }
-
                     throw new ApiError(507, 'MARKET_STORAGE', 'Не удалось сохранить вложение.');
                 }
                 self::track($id, $path);
@@ -146,16 +129,13 @@ final class MarketStorage
                 if (!@chmod($path, 0600)) {
                     throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось защитить вложение.');
                 }
-
-                $result[] = self::record($id, $user, $kind, $listing, $order, $event, $name, $mime, $size, $hash);
+                $result[] = [$id, $user, $listing, $order, $event, $kind, $name, $mime, $size, $hash];
             }
-
-            return $result;
+            return self::record($result);
         }
         if (!$uploads) {
             return [];
         }
-
         $files = [];
         $total = 0;
         foreach ($uploads as $file) {
@@ -178,11 +158,10 @@ final class MarketStorage
             $total += $size;
             $name = self::filename($file['name']);
             $type = self::mime($tmp, strtolower(pathinfo($name, PATHINFO_EXTENSION)), $kind === 'sample');
-            $hash = hash_file('sha256', $tmp);
+            $hash = Request::uploadHash($tmp);
             if (!$hash) {
                 throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось проверить вложение.');
             }
-
             $files[] = [
                 $tmp,
                 $name,
@@ -191,13 +170,10 @@ final class MarketStorage
                 $hash,
             ];
         }
-
         $directory = self::directory(true);
-        $free = @disk_free_space($directory);
-        if ($free === false || $free - $total < 134217728) {
+        if (!UploadPart::hasSpace($directory, $total, 134217728)) {
             throw new ApiError(507, 'MARKET_STORAGE', 'Недостаточно места для вложений.');
         }
-
         $result = [];
         foreach (
             $files as [
@@ -213,7 +189,6 @@ final class MarketStorage
             if (file_exists($path) || !move_uploaded_file($tmp, $path)) {
                 throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось сохранить вложение.');
             }
-
             self::track($id, $path);
             if (
                 !@chmod($path, 0600)
@@ -221,13 +196,10 @@ final class MarketStorage
             ) {
                 throw new ApiError(503, 'MARKET_STORAGE', 'Контрольная сумма сохранённого вложения не совпала.');
             }
-
-            $result[] = self::record($id, $user, $kind, $listing, $order, $event, $name, $mime, $size, $hash);
+            $result[] = [$id, $user, $listing, $order, $event, $kind, $name, $mime, $size, $hash];
         }
-
-        return $result;
+        return self::record($result);
     }
-
     private static function track(string $id, string $path): void
     {
         if (!self::$created) {
@@ -235,45 +207,21 @@ final class MarketStorage
         }
         self::$created[$id] = $path;
     }
-
-    private static function record(
-        string $id,
-        string $user,
-        string $kind,
-        ?string $listing,
-        ?string $order,
-        ?string $event,
-        string $name,
-        string $mime,
-        int $size,
-        string $hash,
-    ): array {
-        DB::run(
-            'INSERT INTO market_files(id,owner_user_id,listing_id,order_id,event_id,kind,original_name,mime_type,size_bytes,checksum_sha256) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            [
-                $id,
-                $user,
-                $listing,
-                $order,
-                $event,
-                $kind,
-                $name,
-                $mime,
-                $size,
-                $hash,
-            ]
+    private static function record(array $rows): array
+    {
+        DB::insertRows(
+            'INSERT INTO market_files(id,owner_user_id,listing_id,order_id,event_id,kind,original_name,mime_type,size_bytes,checksum_sha256)',
+            $rows
         );
-
-        return [
-            'id' => $id,
-            'kind' => $kind,
-            'original_name' => $name,
-            'mime_type' => $mime,
-            'size_bytes' => $size,
-            'event_id' => $event,
-        ];
+        $result = [];
+        foreach ($rows as [$id, , , , $event, $kind, $name, $mime, $size]) {
+            $result[] = [
+                'id' => $id, 'kind' => $kind, 'original_name' => $name,
+                'mime_type' => $mime, 'size_bytes' => $size, 'event_id' => $event,
+            ];
+        }
+        return $result;
     }
-
     /**
      * Определяет допустимый тип по расширению и содержимому. Для офисных документов дополнительно
      * проверяет ZIP-структуру и исключает встроенный VBA.
@@ -290,7 +238,6 @@ final class MarketStorage
             if ($head === false) {
                 throw new ApiError(503, 'MARKET_STORAGE', 'Не удалось прочитать вложение.');
             }
-
             $type = (new \finfo(FILEINFO_MIME_TYPE))->file($path);
             if ($ext === 'pdf' && $type === 'application/pdf' && preg_match('/^%PDF-\d\.\d/', $head)) {
                 return $type;
@@ -307,7 +254,6 @@ final class MarketStorage
             if (in_array($ext, ['step', 'stp'], true) && str_starts_with(ltrim($head), 'ISO-10303-21;')) {
                 return 'application/octet-stream';
             }
-
             $office = [
                 'docx' => [
                     'word/document.xml',
@@ -347,7 +293,6 @@ final class MarketStorage
         }
         Market::invalid($sample ? 'Примеры работ принимаются в JPG, PNG или WebP.' : 'Расширение или содержимое файла не поддерживается.');
     }
-
     /**
      * Владелец объявления и участники заказа получают разные права на исходные материалы. Открытый
      * просмотр в браузере разрешён только для поддерживаемых изображений.
@@ -394,15 +339,20 @@ final class MarketStorage
         fclose($stream);
         exit;
     }
-
+    private static function storedIds(array $ids): array
+    {
+        $marks = implode(',', array_fill(0, count($ids), '?'));
+        return array_column(DB::all("SELECT id FROM market_files WHERE id IN ($marks)", $ids), 'id', 'id');
+    }
     private static function cleanUncommitted(): void
     {
         try {
             if (DB::connection()->inTransaction()) {
                 DB::connection()->rollBack();
             }
+            $stored = self::storedIds(array_keys(self::$created));
             foreach (self::$created as $id => $path) {
-                if (!DB::one('SELECT id FROM market_files WHERE id=?', [$id])) {
+                if (!isset($stored[$id])) {
                     @unlink($path);
                 } elseif (isset(self::$staged[$id])) {
                     $part = self::$staged[$id];
@@ -414,7 +364,6 @@ final class MarketStorage
             error_log('StudPulse: deferred market upload cleanup');
         }
     }
-
     public static function collect(float $deadline, bool &$complete): int
     {
         $complete = true;
@@ -422,54 +371,61 @@ final class MarketStorage
         if ($directory === null) {
             return 0;
         }
-
         $cursorPath = $directory . '/.cleanup-cursor';
         if (is_link($cursorPath)) {
             throw new \RuntimeException('Market cleanup cursor is invalid');
         }
-
         $cursor = is_file($cursorPath) ? file_get_contents($cursorPath, false, null, 0, 36) : '';
         if ($cursor === false) {
             throw new \RuntimeException('Market cleanup cursor unavailable');
         }
-
         $entries = scandir($directory);
         if ($entries === false) {
             throw new \RuntimeException('Market storage unavailable');
         }
-
         $last = $cursor;
-        $count = $cursor === '' ? MarketUploads::collect($directory, min($deadline, microtime(true) + 0.15)) : 0;
-        foreach ($entries as $id) {
+        $uploadsComplete = true;
+        $count = $cursor === ''
+            ? MarketUploads::collect($directory, min($deadline, microtime(true) + 0.15), $uploadsComplete)
+            : 0;
+        $complete = $uploadsComplete;
+        $cutoff = time() - 86400;
+        $total = count($entries);
+        for ($offset = 0; $offset < $total; $offset += 250) {
             if (microtime(true) >= $deadline || $count >= 100) {
                 $complete = false;
                 break;
             }
-            if (strcmp($id, $cursor) <= 0 || !preg_match('/^[a-f0-9-]{36}$/D', $id)) {
+            $ids = [];
+            foreach (array_slice($entries, $offset, 250) as $id) {
+                if (strcmp($id, $cursor) > 0 && preg_match('/^[a-f0-9-]{36}$/D', $id)) {
+                    $ids[] = $id;
+                }
+            }
+            if (!$ids) {
                 continue;
             }
-            $last = $id;
-            $path = $directory . '/' . $id;
-            if (
-                is_link($path)
-                || !is_file($path)
-                || filemtime($path) > time() - 86400
-                || DB::one('SELECT id FROM market_files WHERE id=?', [$id])
-            ) {
-                continue;
+            $stored = self::storedIds($ids);
+            foreach ($ids as $id) {
+                if (microtime(true) >= $deadline || $count >= 100) {
+                    $complete = false;
+                    break 2;
+                }
+                $last = $id;
+                $path = $directory . '/' . $id;
+                if (isset($stored[$id]) || is_link($path) || !is_file($path) || filemtime($path) > $cutoff) {
+                    continue;
+                }
+                if (!@unlink($path) && is_file($path)) {
+                    throw new \RuntimeException('Could not remove orphaned Market upload');
+                }
+                ++$count;
             }
-            if (!@unlink($path) && is_file($path)) {
-                throw new \RuntimeException('Could not remove orphaned Market upload');
-            }
-
-            ++$count;
         }
-
         $next = $complete ? '' : $last;
         if ($next !== $cursor && file_put_contents($cursorPath, $next, LOCK_EX) === false) {
             throw new \RuntimeException('Market cleanup cursor unavailable');
         }
-
         return $count;
     }
 }
