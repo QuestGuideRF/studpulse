@@ -15,8 +15,8 @@ import {
 } from "../core/model.js?v=120";
 import { bounds as B, box as N, distance as R } from "../engine/geometry.js?v=120";
 import { GLYPH_ASSET_TYPE as Y } from "../engine/handwriting.js?v=117";
-import { Surface as J } from "../engine/surface.js?v=123";
-import { PageStack as X } from "../engine/pages.js?v=126";
+import { Surface as J } from "../engine/surface.js?v=124";
+import { PageStack as X } from "../engine/pages.js?v=127";
 import { canvasPage as K } from "../engine/render.js?v=122";
 import {
   Media as Z,

@@ -278,7 +278,9 @@ export class Surface {
   }
   deferInk(t) {
     const e = t.target,
-      a = { events: [], tool: this.tool };
+      a = { events: [], tool: this.tool, settings: structuredClone(this.callbacks.settings()) };
+    // Retain synchronously, including time spent behind earlier queued strokes.
+    const release = this.callbacks.pages.retainInput(e);
     (this.deferredPointers ??= new Map()), this.deferredPointers.set(t.pointerId, a);
     try {
       e.setPointerCapture(t.pointerId);
@@ -292,7 +294,7 @@ export class Surface {
           const current = this.tool;
           try {
             this.tool = a.tool;
-            this.pointerdown(t);
+            this.pointerdown(t, a.settings);
           } finally {
             this.tool = current;
           }
@@ -301,6 +303,7 @@ export class Surface {
       })
       .catch((i) => this.callbacks.report?.(i))
       .finally(() => {
+        release();
         this.deferredPointers.get(t.pointerId) === a && this.deferredPointers.delete(t.pointerId);
         pending.delete(task);
         if (this.deferredInk === task) this.deferredInk = null;
@@ -484,9 +487,9 @@ export class Surface {
       Math.round(t.timeStamp),
     ];
   }
-  snap(t) {
+  snap(t, enabled = this.callbacks.settings().snap) {
     const e = this.page.spacing;
-    return this.callbacks.settings().snap && this.page.paper === "grid"
+    return enabled && this.page.paper === "grid"
       ? [Math.round(t[0] / e) * e, Math.round(t[1] / e) * e, ...t.slice(2)]
       : t;
   }
@@ -507,7 +510,7 @@ export class Surface {
     const p = c * o + l * n;
     return [a + p * o, i + p * n, ...t.slice(2)];
   }
-  pointerdown(t) {
+  pointerdown(t, i = this.callbacks.settings()) {
     if ((cancelAnimationFrame(this.flingFrame), !this.page || t.button !== 0 || this.callbacks.blocked()))
       return;
     const rect = this.overlay.getBoundingClientRect();
@@ -532,7 +535,7 @@ export class Surface {
         this.touches.size > 1)
       )
         return (this.gesture.max = Math.max(this.gesture.max, this.touches.size)), void this.cancel();
-      if (!this.callbacks.settings().finger && this.tool !== "place") return;
+      if (!i.finger && this.tool !== "place") return;
     } else if (t.pointerType === "pen") {
       this.touches.clear();
       this.gesture = null;
@@ -541,14 +544,16 @@ export class Surface {
     if (t.pointerType !== "touch") this.capture(t.pointerId);
     const a = e;
     if (this.tool === "place") return void this.callbacks.place(a);
-    const i = this.callbacks.settings(),
-      s = {
+    const s = {
         id: t.pointerId,
         pointer: t.pointerType,
         tool: this.tool,
         rect,
         points: [a],
         created: C(),
+        snap: i.snap,
+        scratch: i.scratch,
+        autoPen: i.autoPen,
       };
     if (
       (this.tool === "eraser" &&
@@ -586,8 +591,8 @@ export class Surface {
       return t.projected
         ? { ...e, points: t.points.length === 1 ? t.points : [t.points[0], t.points.at(-1)] }
         : e;
-    let a = this.snap(t.points[0]),
-      i = this.snap(t.points.at(-1));
+    let a = this.snap(t.points[0], t.snap),
+      i = this.snap(t.points.at(-1), t.snap);
     const s = t.style.kind;
     if (s === "circle" || s === "square") {
       const g = Math.max(Math.abs(i[0] - a[0]), Math.abs(i[1] - a[1]));
@@ -623,7 +628,7 @@ export class Surface {
       const g = Array.from({ length: u }, (k, x) => {
         const M = (2 * x * Math.PI) / u - Math.PI / 2,
           R = s === "star" && x % 2 ? 0.42 : 1;
-        return this.snap([p + c * R * Math.cos(M), b + l * R * Math.sin(M)]);
+        return this.snap([p + c * R * Math.cos(M), b + l * R * Math.sin(M)], t.snap);
       });
       return { ...e, type: "shape", kind: "polygon", points: g };
     }
@@ -785,7 +790,7 @@ export class Surface {
           (this.active = null),
           (this.objects = a.original),
           i !== a.original && this.callbacks.change(i, "Стирание", [...a.changes.values()]),
-          this.callbacks.settings().autoPen && this.callbacks.previousTool(),
+          a.autoPen && this.callbacks.previousTool(),
           void this.invalidate()
         );
       }
@@ -794,7 +799,7 @@ export class Surface {
         else if (a.object) {
           if (
             this.callbacks.pages?.commit(a) ||
-            (z.has(a.tool) && this.callbacks.settings().scratch && this.scratch(a.points)) ||
+            (z.has(a.tool) && a.scratch && this.scratch(a.points)) ||
             (a.object.type === "shape" && I(a.points[0], a.points.at(-1)) < 2 && !a.normal)
           )
             return;

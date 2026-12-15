@@ -11,6 +11,7 @@ export class PageStack {
       (this.entries = new Map()),
       (this.visible = new Set()),
       (this.previewed = new Set()),
+      (this.pendingInput = new Map()),
       (this.listeners = new AbortController()),
       (this.constrained = (navigator.deviceMemory ?? (navigator.maxTouchPoints > 0 ? 2 : 4)) < 4),
       this.scroll.addEventListener("scroll", () => this.onScroll(), { signal: this.listeners.signal }),
@@ -78,6 +79,7 @@ export class PageStack {
       this.editor.engine.active)
     )
       for (const r of this.previewed) a.add(r);
+    for (const entry of this.pendingInput.keys()) a.add(entry);
     for (const r of this.visible) a.has(r) || this.unmount(r);
     for (const r of a)
       this.mount(r),
@@ -90,6 +92,7 @@ export class PageStack {
           });
   }
   unmount(t) {
+    if (!this.closed && this.pendingInput.has(t)) return;
     if (!this.editor.dirtyPages.has(t.page.id)) delete t.pendingInk;
     t.loading?.abort.abort(), (t.loading = null), t.options?.release?.();
     for (const e of t.stage.children) e.width = e.height = 1;
@@ -190,6 +193,19 @@ export class PageStack {
       await e.loading?.content;
     }
     return !!(t.isConnected && !this.closed && e.objects);
+  }
+  retainInput(target) {
+    const entry = this.entries.get(target.parentElement?.dataset.page);
+    if (this.closed || !entry?.stage || target.parentElement !== entry.stage) return () => {};
+    this.pendingInput.set(entry, (this.pendingInput.get(entry) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const count = this.pendingInput.get(entry) ?? 0;
+      if (count > 1) this.pendingInput.set(entry, count - 1);
+      else this.pendingInput.delete(entry);
+    };
   }
   activate(t) {
     const e = this.entries.get(t.parentElement?.dataset.page);
@@ -353,6 +369,7 @@ export class PageStack {
   destroy() {
     (this.closed = !0), this.listeners.abort(), cancelAnimationFrame(this.frame), this.clearPreview();
     for (const t of this.visible) this.unmount(t);
+    this.pendingInput.clear();
     this.active = null;
   }
 }

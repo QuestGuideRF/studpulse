@@ -367,7 +367,7 @@ class q {
       const [t, a, { Editor: n }] = await Promise.all([
         this.store.get("notebooks", s),
         this.store.by("attachments", "bookId", s),
-        import("./ui/editor.js?v=133"),
+        import("./ui/editor.js?v=134"),
       ]);
       if (!t || t.deleted)
         throw new Error("Тетрадь недоступна на устройстве. Проверьте подключение и серверную копию.");

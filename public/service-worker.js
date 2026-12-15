@@ -3,13 +3,13 @@ const drawCore = [
     drawShell, "/assets/js/api.js?v=123", "/assets/js/upload-parts.js?v=3", "/runtime-config.js", "/assets/js/pdf-engine.js?v=4",
     ...[
         "js/core/binary.js?v=4", "css/app.css?v=125", "vendor/js-sha256-0.11.1/sha256.min.js",
-        "js/main.js?v=139", "js/core/model.js?v=120", "js/engine/geometry.js?v=120",
-        "js/engine/render.js?v=122", "js/engine/surface.js?v=123", "js/engine/pages.js?v=126",
+        "js/main.js?v=140", "js/core/model.js?v=120", "js/engine/geometry.js?v=120",
+        "js/engine/render.js?v=122", "js/engine/surface.js?v=124", "js/engine/pages.js?v=127",
         "js/engine/handwriting.js?v=117", "js/engine/writing.js?v=132", "js/ui/handwriting.js?v=130",
         "js/export/files.js?v=133", "js/export/zip.js?v=119", "js/export/raster-pdf.js?v=118",
         "js/storage/db.js?v=130", "js/storage/ink.js?v=117", "js/sync/drive.js?v=139",
         "js/sync/merge.js?v=127", "js/sync/server.js?v=135", "js/sync/uploads.js?v=15",
-        "js/sync/jobs.js?v=120", "js/ui/dom.js?v=117", "js/ui/editor.js?v=133",
+        "js/sync/jobs.js?v=120", "js/ui/dom.js?v=117", "js/ui/editor.js?v=134",
         "js/ui/fields.js?v=117", "js/ui/library.js?v=132", "js/ui/sync-indicator.js?v=126",
         "js/ui/objects.js?v=133", "js/workers/archive-worker.js?v=133", "fonts/caveat-cyrillic.woff2",
         "fonts/caveat-latin.woff2", "fonts/manrope-cyrillic-400.woff2", "fonts/manrope-cyrillic-700.woff2",
@@ -17,7 +17,7 @@ const drawCore = [
         "fonts/marck-latin.woff2"
     ].map(path => "/assets/draw/" + path)
 ];
-const optionalLibraries=new Map([["/assets/vendor/pdfjs-6.5.438/","studpulse-pdfjs-6.5.438"],["/assets/vendor/maplibre-6.18.0/","studpulse-maplibre-6.18.0"]]),e="studpulse-shell-v122",t="/icons/icon-192.png",s=["/offline-shell.html","/assets/js/offline-shell.js?v=119","/assets/css/app.css?v=124","/assets/css/study.css?v=136","/assets/js/ui.js?v=113","/assets/js/schedule-tools.js?v=115","/assets/js/icons.js?v=114","/assets/js/time.js?v=110","/assets/js/lesson-colors.js?v=110","/assets/js/offline.js?v=119","/assets/js/mail-drafts-local.js?v=113","/manifest.webmanifest","/icons/apple-touch-icon.png","/icons/icon-512.png","/icons/icon.svg?v=2",t],corePaths=new Set([...s,...drawCore]),drawReady=drawShell+"?offline-ready";let warmingDraw;function warmDraw(n){return warmingDraw??=(async()=>{await n.match(drawReady)||(await n.addAll(drawCore.map(a=>new Request(a,{cache:"reload"}))),await n.put(drawReady,new Response("ready")))})().catch(a=>{throw warmingDraw=null,a})}self.addEventListener("message",n=>{if(n.data!=="warm-draw"||!n.source?.url)return;const a=new URL(n.source.url);a.origin===self.location.origin&&a.pathname==="/notes"&&n.waitUntil(caches.open(e).then(warmDraw).catch(()=>{}))}),self.addEventListener("install",n=>n.waitUntil((async()=>{const a=await caches.match(drawShell),i=await caches.open(e);await i.addAll(s.map(r=>new Request(r,{cache:"reload"}))),a&&await warmDraw(i)})())),self.addEventListener("activate",n=>{n.waitUntil(caches.keys().then(a=>Promise.all(a.filter(i=>i.startsWith("studpulse-shell-")?i!==e:(i.startsWith("studpulse-pdfjs-")||i.startsWith("studpulse-maplibre-"))&&![...optionalLibraries.values()].includes(i)).map(i=>caches.delete(i)))).then(()=>self.clients.claim()))});
+const optionalLibraries=new Map([["/assets/vendor/pdfjs-6.5.438/","studpulse-pdfjs-6.5.438"],["/assets/vendor/maplibre-6.18.0/","studpulse-maplibre-6.18.0"]]),e="studpulse-shell-v122.1",t="/icons/icon-192.png",s=["/offline-shell.html","/assets/js/offline-shell.js?v=119","/assets/css/app.css?v=124","/assets/css/study.css?v=136","/assets/js/ui.js?v=113","/assets/js/schedule-tools.js?v=115","/assets/js/icons.js?v=114","/assets/js/time.js?v=110","/assets/js/lesson-colors.js?v=110","/assets/js/offline.js?v=119","/assets/js/mail-drafts-local.js?v=113","/manifest.webmanifest","/icons/apple-touch-icon.png","/icons/icon-512.png","/icons/icon.svg?v=2",t],corePaths=new Set([...s,...drawCore]),drawReady=drawShell+"?offline-ready";let warmingDraw;function warmDraw(n){return warmingDraw??=(async()=>{await n.match(drawReady)||(await n.addAll(drawCore.map(a=>new Request(a,{cache:"reload"}))),await n.put(drawReady,new Response("ready")))})().catch(a=>{throw warmingDraw=null,a})}self.addEventListener("message",n=>{if(n.data!=="warm-draw"||!n.source?.url)return;const a=new URL(n.source.url);a.origin===self.location.origin&&a.pathname==="/notes"&&n.waitUntil(caches.open(e).then(warmDraw).catch(()=>{}))}),self.addEventListener("install",n=>n.waitUntil((async()=>{const a=await caches.match(drawShell),i=await caches.open(e);await i.addAll(s.map(r=>new Request(r,{cache:"reload"}))),a&&await warmDraw(i)})())),self.addEventListener("activate",n=>{n.waitUntil(caches.keys().then(a=>Promise.all(a.filter(i=>i.startsWith("studpulse-shell-")?i!==e:(i.startsWith("studpulse-pdfjs-")||i.startsWith("studpulse-maplibre-"))&&![...optionalLibraries.values()].includes(i)).map(i=>caches.delete(i)))).then(()=>self.clients.claim()))});
 async function cachedAsset(request, name, refresh = false) {
     const cache = await caches.open(name);
     if (!refresh) {
