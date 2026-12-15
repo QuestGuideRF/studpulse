@@ -225,18 +225,21 @@ final class Notices
      */
     public static function market(string $recipient, string $title, string $target, string $id, string $event): void
     {
+        self::marketFor([$recipient], $title, $target, $id, $event);
+    }
+    /** @param list<string|null> $recipients */
+    public static function marketFor(array $recipients, string $title, string $target, string $id, string $event): void
+    {
         $key = 'market:' . $event . ':' . $id;
-        DB::run(
-            "INSERT IGNORE INTO notifications(id,recipient_user_id,type,title,body,related_type,related_id,dedupe_key)
-        SELECT UUID(),id,'market',?,'Подробнее в СтудМаркете.',?,?,? FROM users WHERE id=? AND status='active'",
-            [
-                $title,
-                $target,
-                $id,
-                $key,
-                $recipient,
-            ]
-        );
+        foreach (array_chunk(array_unique(array_filter($recipients)), 200) as $batch) {
+            $parameters = implode(',', array_fill(0, count($batch), '?'));
+            DB::run(
+                "INSERT IGNORE INTO notifications(id,recipient_user_id,type,title,body,related_type,related_id,dedupe_key)
+                 SELECT UUID(),id,'market',?,'Подробнее в СтудМаркете.',?,?,?
+                 FROM users WHERE id IN ($parameters) AND status='active'",
+                [$title, $target, $id, $key, ...$batch]
+            );
+        }
     }
     public static function marketNewTask(string $author, string $id): void
     {

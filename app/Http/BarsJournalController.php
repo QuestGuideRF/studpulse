@@ -106,11 +106,7 @@ final class BarsJournalController
         $scope = $this->scope($auth);
         $periods = BarsJournal::periods($scope['period']['academic_year']);
         $today = new DateTimeImmutable('today', new \DateTimeZone('Europe/Moscow'));
-        $first = $this->date($scope, $_GET['from'] ?? $periods['autumn']['begins_at']);
-        $last = $this->date($scope, $_GET['to'] ?? $today->format('Y-m-d'));
-        if ($last < $first) {
-            throw new ApiError(422, 'JOURNAL_RANGE', 'Конец периода должен быть не раньше начала.');
-        }
+        [$first, $last] = $this->range($scope, $_GET['from'] ?? $periods['autumn']['begins_at'], $_GET['to'] ?? $today->format('Y-m-d'));
         $planned = BarsJournalSchedule::between($scope['code'], $first, $last);
         $ranges = [];
         foreach ($periods as $period) {
@@ -177,11 +173,7 @@ final class BarsJournalController
     public function syncSubjects(Auth $auth): array
     {
         $scope = $this->scope($auth);
-        $first = $this->date($scope, $_GET['from'] ?? null);
-        $last = $this->date($scope, $_GET['to'] ?? null);
-        if ($last < $first) {
-            throw new ApiError(422, 'JOURNAL_RANGE', 'Конец периода должен быть не раньше начала.');
-        }
+        [$first, $last] = $this->range($scope, $_GET['from'] ?? null, $_GET['to'] ?? null);
         $planned = BarsJournalSchedule::between($scope['code'], $first, $last);
         return ['items' => array_values(array_unique(array_column($planned, 'title')))];
     }
@@ -245,6 +237,15 @@ final class BarsJournalController
             throw new ApiError(422, 'JOURNAL_RANGE', 'Выберите дату в пределах учебного года.');
         }
         return $date;
+    }
+    private function range(array $scope, mixed $from, mixed $to): array
+    {
+        $first = $this->date($scope, $from);
+        $last = $this->date($scope, $to);
+        if ($last < $first) {
+            throw new ApiError(422, 'JOURNAL_RANGE', 'Конец периода должен быть не раньше начала.');
+        }
+        return [$first, $last];
     }
     private function scope(Auth $auth): array
     {

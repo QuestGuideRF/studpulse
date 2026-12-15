@@ -5,7 +5,6 @@ use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Auth;
-
 final class Market
 {
     private const PAGE = 24;
@@ -27,7 +26,6 @@ final class Market
     {
         return self::people([$id])[$id]??[];
     }
-
     public static function people(array $ids): array
     {
         $ids=array_values(array_unique($ids));
@@ -35,7 +33,7 @@ final class Market
         if (!$ids) return [];
         return array_column(DB::all(
             "SELECT u.id,u.display_name AS name,
-            EXISTS(SELECT 1 FROM user_profiles p WHERE p.user_id=u.id AND p.avatar_jpeg IS NOT NULL) AS avatar,
+            (u.avatar_jpeg IS NOT NULL) AS avatar,
             (SELECT g.canonical_code FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id JOIN terms t ON t.id=m.term_id
              WHERE m.user_id=u.id AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
              AND g.archived_at IS NULL AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
@@ -78,7 +76,6 @@ final class Market
     {
         return DB::one('SELECT * FROM market_listings WHERE id=?' . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? self::unavailable();
     }
-
     public static function member(string $id, bool $lock=false): array
     {
         $row = DB::one("SELECT u.status,u.provider,u.university_verified_at,m.role,m.blocked,m.seen_at
@@ -89,7 +86,6 @@ final class Market
         $row['role'] = strtolower($id) === strtolower(Config::get('MARKET_OWNER_ID')) ? 'owner' : ($row['role'] ?: 'student');
         return $row;
     }
-
     public static function active(string $user): array
     {
         $row = self::member($user,true);
@@ -98,7 +94,6 @@ final class Market
         }
         return $row;
     }
-
     public static function home(string $user): array
     {
         DB::run('INSERT INTO market_members(user_id,seen_at) VALUES(?,NOW(6))
@@ -112,14 +107,12 @@ final class Market
                 AND e.seq>r.seen_seq WHERE r.user_id=? AND (e.recipient IS NULL OR e.recipient=?) AND NOT(e.actor_user_id <=> ?)",[$user,$user,$user])['n']
         ];
     }
-
     public static function date(mixed $value): string
     {
         $date=Input::date($value);
         if (!$date || strtotime($date.' UTC')<=time()) self::invalid('Укажите будущий срок выполнения.');
         return $date;
     }
-
     public static function category(string $name, ?string $actor, ?string $rename=null): string
     {
         $name=trim(preg_replace('/\s+/u',' ',$name));
@@ -158,7 +151,6 @@ final class Market
             [$id,$name,$slug,$actor,$actor?'pending':'open']);
         return $id;
     }
-
     private static function fields(string $user,array $b,string $kind): array
     {
         if (!in_array($kind,['task','service'],true)) self::invalid('Выберите тип объявления.');
@@ -176,7 +168,6 @@ final class Market
         return [Input::text($b,'title'),Input::text($b,'subject',120),Input::text($b,'description',8000),
             $category,$price,$kind==='task'?self::date($b['dueAt']??null):null,$days,$assignment];
     }
-
     public static function create(string $user,array $b): array
     {
         MarketProfiles::requireReady($user);
@@ -188,7 +179,6 @@ final class Market
         MarketStorage::store($user,'source',$id,body:$b);
         return ['id'=>$id];
     }
-
     public static function modify(string $user,string $id,array $body,?string $command=null): array
     {
         $l=self::listing($id,true);
@@ -210,20 +200,17 @@ final class Market
         self::closeOffers($id);
         return ['id'=>$id];
     }
-
     public static function closeOffers(string $id): void
     {
         DB::run("UPDATE market_responses SET state='closed' WHERE listing_id=? AND state='active'",[$id]);
         DB::run("UPDATE market_orders SET status='cancelled',version=version+1 WHERE listing_id=? AND status='choosing'",[$id]);
     }
-
     public static function available(array $l): void
     {
         if ($l['state']!=='open' || ($l['due_at'] && strtotime($l['due_at'].' UTC')<=time()) ||
             !DB::one("SELECT id FROM market_categories WHERE id=? AND state='open' FOR SHARE",[$l['category_id']])) self::changed('Объявление больше недоступно.');
         self::active($l['owner_user_id']);
     }
-
     public static function catalog(string $user,array $q): array
     {
         $where=["l.state='open'","c.state='open'","u.status='active'","u.university_verified_at IS NOT NULL",
@@ -257,7 +244,6 @@ final class Market
             (SELECT id FROM market_files x WHERE x.listing_id=l.id AND x.kind='sample' AND x.current_file=1 LIMIT 1) cover
             FROM ($sql) l ORDER BY $sort,l.id");
     }
-
     public static function detail(string $user,string $id): array
     {
         $l=self::listing($id);
@@ -273,12 +259,10 @@ final class Market
         if ($own && $l['kind']==='task') $l['offers']=self::responses($user,$id,$_GET);
         return $l;
     }
-
     private static function quoteHash(array $l): string
     {
         return hash('sha256',implode('|',[$l['id'],$l['revision'],$l['price'],'direct']));
     }
-
     public static function price(mixed $value,int $min=100): int
     {
         if ((!is_string($value) && !is_int($value)) ||
@@ -287,14 +271,12 @@ final class Market
         if ($n<$min || $n>10000000) self::invalid('Сумма выходит за допустимые пределы.');
         return $n;
     }
-
     public static function checkQuote(array $l,array $body): void
     {
         if (Input::revision($body)!==$l['revision'] || ($body['quote']??'')!==self::quoteHash($l)) {
             self::changed('Условия изменились. Обновите карточку.');
         }
     }
-
     public static function respond(string $user,string $id,array $body): array
     {
         self::active($user);
@@ -303,7 +285,7 @@ final class Market
         self::available($l);
         $order=MarketOrders::choosing($id);
         self::checkQuote($l,$body);
-        MarketProfiles::requireCapacity($user,$l['owner_user_id']);
+        MarketProfiles::requireProfiles($user,$l['owner_user_id']);
         if ($l['assignment']==='first') return MarketOrders::assign($l,$order,$user,null);
         if (DB::one("SELECT id FROM market_responses WHERE listing_id=? AND active_applicant=? FOR UPDATE",[$id,$user])) self::changed('Вы уже откликнулись.');
         $key=DB::id();
@@ -312,28 +294,25 @@ final class Market
         Notices::market($l['owner_user_id'],'Новый отклик на задание','marketListing',$id,$key);
         return ['response'=>$key];
     }
-
     public static function responses(string $user,?string $id,array $q): array
     {
         return self::paginate("SELECT r.*,l.title,u.display_name name FROM market_responses r JOIN market_listings l ON l.id=r.listing_id
             JOIN users u ON r.applicant_user_id=u.id WHERE ".($id?"l.id=? AND l.owner_user_id=? AND r.state='active'":'r.applicant_user_id=?').
             " ORDER BY r.created_at DESC,r.id",$id?[$id,$user]:[$user],$q);
     }
-
     public static function withdraw(string $user,string $id): array
     {
         if (!DB::run("UPDATE market_responses SET state='withdrawn' WHERE id=? AND applicant_user_id=? AND state='active'",[$id,$user])->rowCount()) self::changed();
         return ['id'=>$id];
     }
-
     public static function profile(string $user,string $id,array $query): array
     {
         self::member($id);
         $p=self::person($id);
         $p['completed']=DB::one("SELECT COUNT(*) n FROM market_orders WHERE status='completed' AND (customer_user_id=? OR performer_user_id=?)",[$id,$id])['n'];
         $p+=DB::one('SELECT ROUND(AVG(rating),2) rating,COUNT(*) review_count FROM market_reviews WHERE published=1 AND target_user_id=?',[$id]);
-        $p+=DB::one('SELECT p.created_at registered_at,IF(p.public_activity=1,m.seen_at,NULL) activity_at
-            FROM users u LEFT JOIN market_contact_profiles p ON p.user_id=u.id LEFT JOIN market_members m ON m.user_id=u.id
+        $p+=DB::one('SELECT p.created_at registered_at
+            FROM users u LEFT JOIN market_contact_profiles p ON p.user_id=u.id
             WHERE u.id=?',[$id]);
         $p['favorite']=(bool)DB::one("SELECT target FROM market_favorites WHERE kind='person' AND user_id=? AND target=?",[$user,$id]);
         $p['reviews']=self::paginate("SELECT r.id,r.rating,r.comment,r.created_at,u.display_name name FROM market_reviews r
@@ -341,7 +320,6 @@ final class Market
         $p['services']=self::catalog($user,['owner'=>$id,'page'=>$query['services']??1]);
         return $p;
     }
-
     public static function favorite(string $user,string $id,array $b): array
     {
         $kind=Input::text($b,'kind',12);
@@ -354,7 +332,6 @@ final class Market
         } else DB::run("DELETE FROM market_favorites WHERE user_id=? AND kind=? AND target=?",[$user,$kind,$id]);
         return ['id'=>$id];
     }
-
     public static function report(string $user,string $id,string $reason,string $kind='listing'): array
     {
         self::active($user);
@@ -372,10 +349,7 @@ final class Market
                 WHERE kind=? AND target=? AND created_at>=NOW()-INTERVAL 7 DAY',[$kind,$id])['n'];
             if ($count>=3) {
                 $admins=array_column(DB::all("SELECT user_id FROM market_members WHERE role IN ('admin','moderator') AND blocked=0"),'user_id');
-                $day=gmdate('Y-m-d');
-                foreach (array_unique([...$admins,Config::get('MARKET_OWNER_ID')]) as $staff) {
-                    if ($staff) Notices::market($staff,'Несколько жалоб на один объект','marketReports',$id,$day);
-                }
+                Notices::marketFor([...$admins,Config::get('MARKET_OWNER_ID')],'Несколько жалоб на один объект','marketReports',$id,gmdate('Y-m-d'));
             }
         }
         return ['id'=>$id];

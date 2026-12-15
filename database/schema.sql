@@ -367,7 +367,8 @@ CREATE TABLE `idempotency_keys` (
   `key_hash` char(64) NOT NULL,
   `request_hash` char(64) NOT NULL,
   `response_json` mediumtext,
-  `expires_at` datetime(6) NOT NULL
+  `expires_at` datetime(6) NOT NULL,
+  `state` enum('legacy','retryable','running','completed','protected') NOT NULL DEFAULT 'legacy'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `lesson_teachers` (
   `meeting_id` char(36) NOT NULL,
@@ -457,10 +458,10 @@ CREATE TABLE `provider_connections` (
 CREATE TABLE `provider_credentials` (
   `id` char(36) NOT NULL,
   `connection_id` char(36) NOT NULL,
-  `ciphertext` mediumtext NOT NULL,
+  `ciphertext` mediumblob NOT NULL,
   `key_version` varchar(20) NOT NULL,
   `expires_at` datetime(6) DEFAULT NULL,
-  `study_cache_ciphertext` mediumtext,
+  `study_cache_ciphertext` mediumblob,
   `study_cache_expires_at` datetime(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `push_subscriptions` (
@@ -471,7 +472,9 @@ CREATE TABLE `push_subscriptions` (
   `keys_encrypted` text NOT NULL,
   `enabled` tinyint(1) NOT NULL DEFAULT '1',
   `session_id` char(36) DEFAULT NULL,
-  `subscribed_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+  `subscribed_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `last_success_at` datetime(6) DEFAULT NULL,
+  `last_mail_success_at` datetime(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `rate_limits` (
   `bucket` char(64) NOT NULL,
@@ -550,18 +553,15 @@ CREATE TABLE `users` (
   `app_role` varchar(20) NOT NULL DEFAULT 'student',
   `university_verified_at` datetime(6) DEFAULT NULL,
   `status` varchar(20) NOT NULL DEFAULT 'active',
-  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `avatar_jpeg` mediumblob,
+  `avatar_version` char(36) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `user_preferences` (
   `user_id` char(36) NOT NULL,
   `preferences` json NOT NULL,
   `revision` int NOT NULL DEFAULT '1',
   `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE TABLE `user_profiles` (
-  `user_id` char(36) NOT NULL,
-  `avatar_jpeg` mediumblob,
-  `avatar_version` char(36) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `user_sessions` (
   `id` char(36) NOT NULL,
@@ -791,8 +791,6 @@ ALTER TABLE `users`
   ADD UNIQUE KEY `provider` (`provider`,`external_subject`);
 ALTER TABLE `user_preferences`
   ADD PRIMARY KEY (`user_id`);
-ALTER TABLE `user_profiles`
-  ADD PRIMARY KEY (`user_id`);
 ALTER TABLE `user_sessions`
   ADD PRIMARY KEY (`id`),
   ADD UNIQUE KEY `session_token_hash` (`session_token_hash`),
@@ -945,8 +943,6 @@ ALTER TABLE `terms`
   ADD CONSTRAINT `terms_ibfk_1` FOREIGN KEY (`university_id`) REFERENCES `universities` (`id`);
 ALTER TABLE `user_preferences`
   ADD CONSTRAINT `user_preferences_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
-ALTER TABLE `user_profiles`
-  ADD CONSTRAINT `user_profiles_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 ALTER TABLE `user_sessions`
   ADD CONSTRAINT `user_sessions_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
 CREATE TABLE `mpei_mail_folders` (
@@ -973,8 +969,8 @@ CREATE TABLE `mpei_mail_messages` (
   `received_at` datetime(6) DEFAULT NULL,
   `unread` tinyint(1) NOT NULL DEFAULT 0,
   `flagged` tinyint(1) NOT NULL DEFAULT 0,
-  `envelope` text NOT NULL,
-  `body_ciphertext` mediumtext DEFAULT NULL,
+  `envelope` mediumblob NOT NULL,
+  `body_ciphertext` mediumblob DEFAULT NULL,
   `body_checked_at` datetime(6) DEFAULT NULL,
   `visible` tinyint(1) NOT NULL DEFAULT 1,
   PRIMARY KEY (`user_id`,`mailbox_key`,`folder`,`uid_validity`,`uid`),
@@ -1379,11 +1375,14 @@ CREATE TABLE `market_direct_terms` (
 CREATE TABLE `market_direct_transfers` (
   `order_id` char(36) NOT NULL,
   `phase` enum('advance','final','refund') NOT NULL,
+  `attempt` int unsigned NOT NULL DEFAULT 1,
   `amount` int unsigned NOT NULL,
-  `state` enum('sent','confirmed') NOT NULL,
+  `state` enum('sent','confirmed','disputed','voided') NOT NULL,
   `sent_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `confirmed_at` datetime(6) DEFAULT NULL,
-  PRIMARY KEY (`order_id`,`phase`),
+  `active_phase` char(7) GENERATED ALWAYS AS (IF(`state`='voided',NULL,`phase`)) VIRTUAL,
+  PRIMARY KEY (`order_id`,`phase`,`attempt`),
+  UNIQUE KEY `market_transfer_active_phase` (`order_id`,`active_phase`),
   CONSTRAINT `sp_direct_transfer_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_direct_transfer_amount` CHECK (amount > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -1391,12 +1390,7 @@ CREATE TABLE `market_direct_transfers` (
 CREATE TRIGGER market_audit_no_update BEFORE UPDATE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
 CREATE TRIGGER market_audit_no_delete BEFORE DELETE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
 
-SET @market_original_sql_mode = @@SESSION.sql_mode;
-SET SESSION sql_mode = IF(FIND_IN_SET('STRICT_ALL_TABLES',@@SESSION.sql_mode), @@SESSION.sql_mode,
-  CONCAT_WS(',',NULLIF(@@SESSION.sql_mode,''),'STRICT_ALL_TABLES'));
 CREATE TRIGGER market_orders_immutable_terms BEFORE UPDATE ON market_orders FOR EACH ROW SET NEW.price=IF(NEW.price=OLD.price AND NEW.listing_id=OLD.listing_id AND NEW.customer_user_id=OLD.customer_user_id AND NEW.kind=OLD.kind AND BINARY NEW.title=BINARY OLD.title AND BINARY NEW.description=BINARY OLD.description AND BINARY NEW.subject=BINARY OLD.subject AND BINARY NEW.category=BINARY OLD.category AND NEW.source_files=OLD.source_files AND (NEW.duration_days <=> OLD.duration_days),OLD.price,NULL);
-
-SET SESSION sql_mode = @market_original_sql_mode;
 
 
 INSERT INTO market_category_lock(id) VALUES(1);

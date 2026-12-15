@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace StudPulse\Http;
 use StudPulse\Bars\{BarsGroupCode, BarsOfficialAdapter, BarsSections, BarsStatistics, ProviderFactory, ProviderResult, RatingHistory};
 use StudPulse\Database\DB;
-use StudPulse\Domain\{Access, ControlAssessments, GroupRating, GroupRatingReport, Input, LessonLibrary, UserAvatar};
+use StudPulse\Domain\{Access, ControlAssessments, GroupRating, GroupRatingReport, Input, LessonLibrary};
 use StudPulse\Security\{Auth, RateLimit};
 use StudPulse\Integrations\{Calendar, MpeiSchedule, ScheduleSubgroups};
 /**
@@ -285,7 +285,7 @@ final class StudyController
             $result->items,
             $result->source,
             $result->observedAt,
-            [...$result->details, 'avatarVersion' => UserAvatar::version($a->user['id'])]
+            [...$result->details, 'avatarVersion' => $a->user['avatar_version'] ?? null]
         );
     }
     private function bars(Auth $a): BarsOfficialAdapter

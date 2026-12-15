@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Draw;
 use StudPulse\Database\DB;
-use StudPulse\Http\ApiError;
+use StudPulse\Http\{ApiError, Idempotency};
 use StudPulse\Integrations\{DriveLibrary, DriveSync, GoogleDrive};
 use StudPulse\Security\RateLimit;
 /**
@@ -300,19 +300,23 @@ final class CloudJobs
                 }
                 try {
                     $registry = new Registry($job['user_id']);
-                    if (
-                        $registry->locked(
+                    $jobResult = Idempotency::whileAccountActive(
+                        $job['user_id'],
+                        static fn(): int => $registry->locked(
                             self::owner($job['user_id'], $job['account_key']),
                             'drive',
                             static fn() => self::run($job),
                             0
-                        ) === 75
-                        && $result !== 1
-                    ) {
+                        ),
+                        wait: 0
+                    );
+                    if ($jobResult === 75 && $result !== 1) {
                         $result = 75;
                     }
                 } catch (ApiError $error) {
-                    if ($error->errorCode === 'DRAW_DRIVE_BUSY') {
+                    if ($error->errorCode === 'AUTH_REQUIRED') {
+                        continue;
+                    } elseif (in_array($error->errorCode, ['DRAW_DRIVE_BUSY', 'ACCOUNT_ERASE_BUSY'], true)) {
                         if ($result === 0) {
                             $result = 76;
                         }

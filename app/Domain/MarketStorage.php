@@ -278,7 +278,6 @@ final class MarketStorage
                 $zip = new \ZipArchive();
                 if ($zip->open($path, \ZipArchive::RDONLY | \ZipArchive::CHECKCONS) === true) {
                     try {
-
                         if (self::officeValid($zip,$office[$ext][0])) {
                             return $office[$ext][1];
                         }
@@ -290,14 +289,12 @@ final class MarketStorage
         }
         Market::invalid($sample ? 'Примеры работ принимаются в JPG, PNG или WebP.' : 'Расширение или содержимое файла не поддерживается.');
     }
-
     private static function imageValid(string $path,string $ext): bool
     {
         $decoder=match($ext){'jpg','jpeg'=>'imagecreatefromjpeg','png'=>'imagecreatefrompng','webp'=>'imagecreatefromwebp'};
         if (!function_exists($decoder)) throw new ApiError(503,'MARKET_STORAGE','Проверка изображений недоступна.');
         return @$decoder($path) instanceof \GdImage;
     }
-
     private static function pdfValid(string $path): bool
     {
         $stream=fopen($path,'rb');
@@ -319,7 +316,6 @@ final class MarketStorage
             fclose($stream);
         }
     }
-
     private static function officeValid(\ZipArchive $zip,string $main): bool
     {
         if ($zip->numFiles>2048 || $zip->locateName($main)===false || $zip->locateName('[Content_Types].xml')===false) return false;
@@ -349,7 +345,6 @@ final class MarketStorage
         }
         return true;
     }
-
     private static function scan(string $path): void
     {
         $raw=Config::get('MARKET_CLAMD_PORT');

@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Http;
 use StudPulse\Database\DB;
-use StudPulse\Domain\{GroupRating, MarketOrders, MarketProfiles, MaterialStorage, UserAvatar, Widgets};
+use StudPulse\Domain\{GroupRating, MarketOrders, MarketProfiles, MaterialStorage, Widgets};
 use StudPulse\Integrations\{GoogleDrive, MpeiMailCache, MpeiMailDrafts};
 use StudPulse\Security\Auth;
 /**
@@ -84,7 +84,7 @@ final class PrivacyController
                  WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
             ),
             'marketTransferMarks' => DB::all(
-                "SELECT t.order_id,t.phase,t.amount,t.state,t.sent_at,t.confirmed_at
+                "SELECT t.order_id,t.phase,t.attempt,t.amount,t.state,t.sent_at,t.confirmed_at
                  FROM market_direct_transfers t JOIN market_orders o ON o.id=t.order_id
                  WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
             ),
@@ -115,33 +115,31 @@ final class PrivacyController
             ],
         ];
     }
-
     public function erase(Auth $a, Request $r): array
     {
         $a->browserOnly(true);
         if (($r->body['confirmation'] ?? '') !== 'УДАЛИТЬ') {
             throw new ApiError(422, 'CONFIRM_REQUIRED', 'Введите УДАЛИТЬ для подтверждения');
         }
+        return Idempotency::erase($a, $r, fn(callable $recordDeletion): array => $this->eraseAccount($a, $recordDeletion));
+    }
+    private function eraseAccount(Auth $a, callable $recordDeletion): array
+    {
         $user = $a->user['id'];
         $locks = [];
-        self::lock('erase:' . $user, $locks);
         try {
-            if (DB::one('SELECT status FROM users WHERE id=?', [$user])['status'] !== 'active') {
-                throw new ApiError(409, 'ACCOUNT_DELETED', 'Аккаунт уже удалён');
-            }
             foreach (DB::all('SELECT id FROM drive_sync_roots WHERE user_id=? ORDER BY id', [$user]) as $root) {
                 self::lock('drive-sync:' . $root['id'], $locks);
             }
-            $drive = (new GoogleDrive())->disconnect($a, eraseAccount: true);
-            DB::transaction(
-                static function () use ($user): void {
+            $drive = (new GoogleDrive())->disconnect(
+                $a,
+                static function (bool $driveCleanupWarning) use ($user, $recordDeletion): void {
                     DB::run(
                         "UPDATE users SET display_name='Удалённый пользователь',external_subject=NULL,provider=NULL,
-                    status='deleted',university_verified_at=NULL WHERE id=?",
+                    status='deleted',university_verified_at=NULL,avatar_jpeg=NULL,avatar_version=NULL WHERE id=?",
                         [$user]
                     );
                     GroupRating::erase($user);
-                    UserAvatar::erase($user);
                     MpeiMailCache::erase($user);
                     foreach (
                         [
@@ -220,6 +218,7 @@ final class PrivacyController
                         'UPDATE group_memberships SET valid_to=UTC_TIMESTAMP(6) WHERE user_id=? AND valid_to>UTC_TIMESTAMP(6)',
                         [$user]
                     );
+                    $recordDeletion($driveCleanupWarning);
                 }
             );
         } finally {
@@ -227,34 +226,25 @@ final class PrivacyController
                 DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
             }
         }
-        $pending = true;
         try {
-            $pending = !Widgets::purgeUserFiles($user);
-        } catch (\Throwable) {
-            $pending = true;
+            Widgets::purgeUserFiles($user);
+        } catch (\Throwable $error) {
+            error_log('StudPulse widget account cleanup: ' . get_class($error));
         }
         try {
             MaterialStorage::purgeErasedFiles($user, 100);
-            $pending = $pending || (bool) DB::one(
-                'SELECT 1 FROM material_files f JOIN materials m ON m.id=f.material_id WHERE m.owner_user_id=? LIMIT 1',
-                [$user]
-            );
         } catch (\Throwable $error) {
             error_log('StudPulse account storage cleanup: ' . get_class($error));
         }
         try {
-            $drawPending = \StudPulse\Draw\ArchiveCleanup::eraseOwner($user);
-            $pending = $pending || $drawPending;
+            \StudPulse\Draw\ArchiveCleanup::eraseOwner($user);
         } catch (\Throwable $error) {
-            $pending = true;
             error_log('StudPulse Draw account cleanup: ' . get_class($error));
         }
         Auth::cookie('', time() - 3600);
         return [
             'deleted' => true,
-            'fileCleanupPending' => $pending,
-            'driveCleanup' => $drive['folderCleanup'],
-            'driveCleanupWarning' => !in_array($drive['folderCleanup'], ['none', 'trashed'], true) || !$drive['copiesCleanupConfirmed'],
+            'driveCleanupWarning' => $drive['driveCleanupWarning'],
         ];
     }
     private static function lock(string $name, array &$locks): void

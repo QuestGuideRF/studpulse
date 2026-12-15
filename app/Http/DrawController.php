@@ -160,10 +160,13 @@ final class DrawController
                                 'Метаданные оригинала не совпадают с версией StudPulse.'
                             );
                         }
+                        $reference = Archives::stage($user, $file, $previousVersion['archive_key'] ?? null, $verifiedHash);
                         DB::run(
-                            'INSERT INTO draw_notebooks(user_id,id,stamp,title,subject_id,revision,deleted_at)
-                        VALUES(?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(6),NULL)) AS incoming
+                            'INSERT INTO draw_notebooks(user_id,id,stamp,title,subject_id,revision,deleted_at,
+                            file_key,file_sha256,file_bytes)
+                        VALUES(?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(6),NULL),UNHEX(?),UNHEX(?),?) AS incoming
                         ON DUPLICATE KEY UPDATE stamp=incoming.stamp,title=incoming.title,subject_id=incoming.subject_id,
+                            file_key=incoming.file_key,file_sha256=incoming.file_sha256,file_bytes=incoming.file_bytes,
                             revision=incoming.revision,deleted_at=IF(incoming.deleted_at IS NULL,NULL,COALESCE(draw_notebooks.deleted_at,incoming.deleted_at)),
                             updated_at=UTC_TIMESTAMP(6)',
                             [
@@ -174,9 +177,11 @@ final class DrawController
                                 $subject,
                                 $revision,
                                 (int) !empty($manifest['deleted']),
+                                $reference['key'],
+                                $reference['sha256'],
+                                $reference['bytes'],
                             ]
                         );
-                        Archives::replace($user, $id, $file, $previousVersion['archive_key'] ?? null, $verifiedHash);
                     }
                     return ['stamp' => $stamp, 'revision' => $revision] + ($repair ? ['repaired' => true] : []);
                 }
@@ -321,7 +326,7 @@ final class DrawController
         if ($expected !== '' && (!$account || !hash_equals(CloudJobs::owner($user, $account), $expected))) {
             throw new ApiError(409, 'DRAW_GOOGLE', 'Подключение Google Drive изменилось. Повторите синхронизацию.');
         }
-        return CloudJobs::drive($user, $account);
+        return Idempotency::whileAccountActive($user, static fn(): \StudPulse\Draw\Drive => CloudJobs::drive($user, $account));
     }
     public function backupStatus(Auth $auth): array
     {
@@ -434,7 +439,7 @@ final class DrawController
         $user = $auth->user['id'];
         return DB::transaction(
             static function () use ($user, $kind, $id, $expected, $stamp, $data): array {
-                DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
+                Idempotency::requireActive($user, exclusive: true);
                 $old = DB::one(
                     'SELECT stamp FROM draw_catalog WHERE user_id=? AND kind=? AND id=? FOR UPDATE',
                     [$user, $kind, $id]

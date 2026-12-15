@@ -252,7 +252,7 @@ final class BarsAuthController
     {
         $result = DB::transaction(
             function () use ($account, $remember, $password): array|ApiError|null {
-                $user = DB::one('SELECT * FROM users WHERE id=? FOR UPDATE', [$account['user_id']]);
+                $user = DB::one('SELECT id,status,provider,external_subject FROM users WHERE id=? FOR UPDATE', [$account['user_id']]);
                 if (!$user || $user['status'] !== 'active' || $user['provider'] !== 'bars') {
                     return null;
                 }
@@ -264,7 +264,7 @@ final class BarsAuthController
                     return null;
                 }
                 $credential = DB::one(
-                    'SELECT * FROM provider_credentials WHERE connection_id=? AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',
+                    'SELECT id,ciphertext FROM provider_credentials WHERE connection_id=? AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',
                     [$connection['id']]
                 );
                 $current = DB::one(
@@ -372,13 +372,12 @@ final class BarsAuthController
             [DB::id(), $profile['id'], $profile['name']]
         );
         $user = DB::one(
-            "SELECT * FROM users WHERE provider='bars' AND external_subject=? FOR UPDATE",
+            'SELECT ' . Auth::USER_FIELDS . " FROM users WHERE provider='bars' AND external_subject=? FOR UPDATE",
             [$profile['id']]
         );
         if (!$user || $user['status'] !== 'active') {
             throw new ApiError(403, 'ACCOUNT_DISABLED', 'Аккаунт недоступен.');
         }
-        DB::run('INSERT IGNORE INTO user_profiles(user_id) VALUES(?)', [$user['id']]);
         DB::run(
             "INSERT INTO provider_connections(id,user_id,provider,external_id,connection_status,scopes,last_verified_at) VALUES(?,?,'bars',?,'connected',?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE external_id=VALUES(external_id),connection_status='connected',scopes=VALUES(scopes),last_verified_at=UTC_TIMESTAMP(6)",
             [DB::id(), $user['id'], $profile['id'], json_encode(['profile:read', 'grades:read'])]
@@ -393,7 +392,7 @@ final class BarsAuthController
             [
                 DB::id(),
                 $connection['id'],
-                Crypto::encrypt(
+                Crypto::encryptCache(
                     json_encode(
                         [
                             'cookies' => $cookies,

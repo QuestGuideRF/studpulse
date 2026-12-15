@@ -827,12 +827,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                     $changes = $params = [];
                     if ($state !== $initial) {
                         $changes[] = 'ciphertext=?,key_version=?';
-                        $params[] = Crypto::encrypt(json_encode($state, JSON_THROW_ON_ERROR));
+                        $params[] = Crypto::encryptCache(json_encode($state, JSON_THROW_ON_ERROR));
                         $params[] = Config::get('TOKEN_KEY_ID', 'v1');
                     }
                     if ($writeCache) {
                         $changes[] = 'study_cache_ciphertext=?,study_cache_expires_at=?';
-                        $params[] = $expires === null ? null : Crypto::encrypt($cacheJson);
+                        $params[] = $expires === null ? null : Crypto::encryptCache($cacheJson);
                         $params[] = $expires;
                     }
                     if ($changes) {

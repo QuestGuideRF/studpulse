@@ -9,7 +9,7 @@ final class ArchiveCleanup
 {
     private const GRACE = 172800;
     private const FILE_PATTERN = '/^([a-f0-9]{32})\.(draw|pdf|tmp)$/D';
-    private const ERASE_PATTERN = '/^([a-f0-9]{32})\.(draw|pdf|tmp|bin)$/D';
+    private const ERASE_PATTERN = '/^(?:[a-f0-9]{32}\.(?:draw|pdf|tmp|bin)|\.upload-(?:[a-f0-9-]{36}\.(?:json|part)|index\.lock))$/D';
     private static array $replaced = [];
     private static bool $shutdownRegistered = false;
     public static function scheduleReplaced(string $owner, string $key): void
@@ -206,7 +206,7 @@ final class ArchiveCleanup
                     return 0;
                 }
                 $keys = array_map(static fn(string $file): string => substr($file, 0, 32), $entries);
-                $references = Archives::referencedFiles($owner, array_unique($keys));
+                $references = Archives::referencedFiles($owner, array_values(array_unique(array_filter($keys, ArchiveFiles::validKey(...)))));
                 $removed = 0;
                 foreach ($entries as $index => $name) {
                     if (isset($references[$keys[$index]])) {

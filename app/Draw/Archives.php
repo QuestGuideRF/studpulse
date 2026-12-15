@@ -91,23 +91,13 @@ final class Archives
         }
     }
     /**
-     * Публикует проверенный файл и связывает его с записью версии в MySQL. Предыдущий файл передаётся
-     * механизму отложенной очистки.
+     * Подготавливает файл для записи вместе с версией. После завершения транзакции
+     * очистка проверит ссылки на оба файла, в том числе при откате.
      */
-    public static function replace(string $owner, string $book, $file, ?string $previous, ?string $verifiedHash = null): array
+    public static function stage(string $owner, $file, ?string $previous, ?string $verifiedHash = null): array
     {
         $reference = ArchiveFiles::write($file, $owner, $verifiedHash);
         ArchiveCleanup::scheduleReplaced($owner, $reference['key']);
-        DB::run(
-            'UPDATE draw_notebooks SET file_key=UNHEX(?),file_sha256=UNHEX(?),file_bytes=? WHERE user_id=? AND id=?',
-            [
-                $reference['key'],
-                $reference['sha256'],
-                $reference['bytes'],
-                $owner,
-                $book,
-            ]
-        );
         if ($previous !== null) {
             ArchiveCleanup::scheduleReplaced($owner, $previous);
         }

@@ -37,6 +37,7 @@ try {
     }
     $locked = true;
     $deadline = microtime(true) + 35;
+    $schedule = MpeiSchedule::collectExpired($deadline);
     $jobs = [
         ['DELETE FROM rate_limits WHERE window_start<?', [time() - 86400]],
         ['DELETE FROM bars_auth_flows WHERE expires_at<=UTC_TIMESTAMP(6)', []],
@@ -49,7 +50,16 @@ try {
             'DELETE FROM oauth_states WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',
             [],
         ],
-        ['DELETE FROM idempotency_keys WHERE expires_at<UTC_TIMESTAMP(6)', []],
+        ["DELETE FROM idempotency_keys WHERE expires_at<=UTC_TIMESTAMP(6) AND (state='completed' OR
+            (state='retryable' AND IS_FREE_LOCK(CONCAT('idem:',LEFT(SHA2(CONCAT(user_id,key_hash),256),59)))=1))
+            ORDER BY expires_at", []],
+        // После обезличивания маркер больше не должен попадать в диапазон ежедневной очистки.
+        ["UPDATE idempotency_keys SET state=CASE
+                WHEN state='legacy' AND response_json=? THEN 'running'
+                WHEN response_json IS NOT NULL THEN 'protected' ELSE state END,
+            response_json=NULL,expires_at='9999-12-31 23:59:59.999999'
+            WHERE expires_at<=UTC_TIMESTAMP(6) AND state IN ('legacy','protected','running') ORDER BY expires_at",
+            ['{"sent":false,"deliveryUnknown":true}']],
         [
             'DELETE FROM user_sessions WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',
             [],
@@ -112,7 +122,7 @@ try {
             }
         }
     }
-    $complete = !$jobs;
+    $complete = !$jobs && $schedule['complete'];
     $scanned = false;
     $widgets = Widgets::collectImages($deadline, $scanned);
     $complete = $complete && $scanned;
@@ -176,9 +186,8 @@ try {
             $logs++;
         }
     }
-    $schedule = MpeiSchedule::collectExpired($deadline);
     printf(
-        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d · RUZ cache: %d · widget backgrounds: %d\n",
+        "Expired rows: %d · mail bodies: %d · Draw files: %d · Draw uploads: %d · erased files: %d · logs: %d · Market: %d · RUZ cache: %d (%s, errors: %d) · widget backgrounds: %d\n",
         $removed,
         $mail,
         $draw,
@@ -186,10 +195,17 @@ try {
         $files,
         $logs,
         $market,
-        $schedule,
+        $schedule['removed'],
+        $schedule['status'],
+        $schedule['errors'],
         $widgets
     );
-    if (!$complete || microtime(true) >= $deadline) {
+    if ($schedule['errors'] || in_array($schedule['status'], ['lock_error', 'scan_error', 'removal_errors'], true)) {
+        fprintf(STDERR, "RUZ cache maintenance failed (%s, removal errors: %d)\n", $schedule['status'], $schedule['errors']);
+        $result = 1;
+    } elseif ($schedule['status'] === 'lock_busy') {
+        $result = 76;
+    } elseif (!$complete || microtime(true) >= $deadline) {
         $result = 75;
     }
 } catch (Throwable $error) {

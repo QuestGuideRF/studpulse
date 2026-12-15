@@ -12,6 +12,7 @@ use StudPulse\Http\Request;
  */
 final class Auth
 {
+    public const USER_FIELDS = 'id,external_subject,provider,display_name,app_role,university_verified_at,status,created_at,avatar_version';
     public const JOURNAL_READ = 'journal:read';
     public const JOURNAL_WRITE = 'journal:write';
     public const JOURNAL_GROUP_PREFIX = 'journal:group:';
@@ -83,7 +84,7 @@ final class Auth
         }
         $row = DB::one(
             "SELECT c.id AS credential_id,c.expires_at,$fields,
-                u.id AS owner_id,u.provider,u.display_name,u.external_subject,u.app_role,u.university_verified_at,u.status,u.created_at,
+                u.id AS owner_id,u.provider,u.display_name,u.external_subject,u.app_role,u.university_verified_at,u.status,u.created_at,u.avatar_version,
                 m.*,g.canonical_code,g.academic_year
              FROM $table c JOIN users u ON u.id=c.user_id AND u.status='active'
              LEFT JOIN " . self::MEMBERSHIP . ' ON m.user_id=u.id AND ' . self::ACTIVE . "
@@ -94,7 +95,7 @@ final class Auth
             return null;
         }
         $this->user = ['id' => $row['owner_id']] + array_intersect_key($row, array_flip([
-            'provider', 'display_name', 'external_subject', 'app_role', 'university_verified_at', 'status', 'created_at',
+            'provider', 'display_name', 'external_subject', 'app_role', 'university_verified_at', 'status', 'created_at', 'avatar_version',
         ]));
         $credential = ['id' => $row['credential_id'], 'user_id' => $row['owner_id'], 'expires_at' => $row['expires_at']];
         if ($token) {
@@ -246,7 +247,7 @@ final class Auth
     public static function forCalendarFeed(string $userId, ?string $membershipId): self
     {
         $auth = new self(new Request(), false);
-        $auth->user = DB::one("SELECT * FROM users WHERE id=? AND status='active'", [$userId]);
+        $auth->user = DB::one('SELECT ' . self::USER_FIELDS . " FROM users WHERE id=? AND status='active'", [$userId]);
         if (!$auth->user) {
             throw new ApiError(410, 'FEED_EXPIRED', 'Подписка недоступна');
         }

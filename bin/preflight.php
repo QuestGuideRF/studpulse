@@ -90,6 +90,7 @@ if ($mode === '' || $mode === '--php-only') {
             'curl',
             'fileinfo',
             'sodium',
+            'zlib',
             'zip',
             'dom',
         ] as $extension

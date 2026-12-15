@@ -11,23 +11,24 @@ final class UserAvatar
     public const MAX_BYTES = 524288;
     public static function version(string $user): ?string
     {
-        return DB::one('SELECT avatar_version FROM user_profiles WHERE user_id=?', [$user])['avatar_version'] ?? null;
+        return DB::one("SELECT avatar_version FROM users WHERE id=? AND status='active'", [$user])['avatar_version'] ?? null;
     }
     public static function save(string $user, string $jpeg): string
     {
         $jpeg = self::withoutMetadata($jpeg);
         $version = DB::id();
-        DB::run(
-            'INSERT INTO user_profiles(user_id,avatar_jpeg,avatar_version) VALUES(?,?,?) AS incoming
-                ON DUPLICATE KEY UPDATE avatar_jpeg=incoming.avatar_jpeg,avatar_version=incoming.avatar_version',
-            [$user, $jpeg, $version]
-        );
+        if (DB::run(
+            "UPDATE users SET avatar_jpeg=?,avatar_version=? WHERE id=? AND status='active'",
+            [$jpeg, $version, $user]
+        )->rowCount() !== 1) {
+            throw new ApiError(403, 'ACCOUNT_DISABLED', 'Аккаунт недоступен.');
+        }
         return $version;
     }
     public static function erase(string $user): void
     {
         DB::run(
-            'UPDATE user_profiles SET avatar_jpeg=NULL,avatar_version=NULL WHERE user_id=?',
+            'UPDATE users SET avatar_jpeg=NULL,avatar_version=NULL WHERE id=?',
             [$user]
         );
     }

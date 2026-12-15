@@ -1,11 +1,9 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Security\Crypto;
-
 final class MarketAudit
 {
     public static function audit(?string $actor,string $action,string $target,array $data=[]): void
@@ -26,7 +24,6 @@ final class MarketAudit
             DB::run('UPDATE market_audit_head SET chain_seq=?,signature=? WHERE id=1', [$record['chain_seq'], $signature]);
         });
     }
-
     private static function auditSignature(array $row): ?string
     {
         $fields = [$row['actor_user_id'],$row['action'],$row['target'],$row['detail'],$row['created_at']];
@@ -38,14 +35,12 @@ final class MarketAudit
         if (!is_string($secret) || !preg_match('/^[a-f0-9]{64}$/iD', $secret)) return null;
         return hash_hmac('sha256', $message, hex2bin($secret));
     }
-
     public static function validAudit(array $row): bool
     {
         $expected = self::auditSignature($row);
         return $expected !== null && hash_equals($expected, $row['signature'])
             && ($row['chain_seq'] === null || hash_equals($row['previous_signature'], $row['predecessor'] ?? ''));
     }
-
     public static function auditCheckpoint(): array
     {
         $row = DB::one("SELECT h.*,(SELECT COUNT(*) FROM market_audit WHERE chain_seq IS NULL) legacy_rows,
@@ -56,5 +51,4 @@ final class MarketAudit
             && hash_equals($row['signature'], $row['last_signature'] ?? str_repeat('0', 64));
         return $row;
     }
-
 }

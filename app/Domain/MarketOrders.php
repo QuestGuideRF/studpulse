@@ -1,10 +1,8 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
 use StudPulse\Config;
-
 final class MarketOrders
 {
     public static function create(array $l,string $buyer,?string $seller=null,?string $key=null): array
@@ -24,12 +22,10 @@ final class MarketOrders
             static fn(string $file):array=>[$file,$id],$fileIds));
         return self::get($id,true);
     }
-
     public static function choosing(string $listing): array
     {
         return DB::one("SELECT * FROM market_orders WHERE listing_id=? AND status='choosing' FOR UPDATE",[$listing])??Market::changed();
     }
-
     public static function choose(string $buyer,string $response): array
     {
         $r=DB::one('SELECT listing_id FROM market_responses WHERE id=?',[$response])??Market::unavailable();
@@ -40,10 +36,9 @@ final class MarketOrders
         Market::active($r['applicant_user_id']);
         return self::assign($l,self::choosing($l['id']),$r['applicant_user_id'],$response);
     }
-
     public static function assign(array $l,array $o,string $seller,?string $response): array
     {
-        MarketProfiles::requireCapacity($o['customer_user_id'],$seller);
+        MarketProfiles::requireProfiles($o['customer_user_id'],$seller);
         if ($o['status']!=='choosing'||$seller===$o['customer_user_id']) Market::changed();
         if (!DB::run("UPDATE market_listings SET state='assigned' WHERE id=? AND state='open'",[$l['id']])->rowCount()) Market::changed();
         DB::run("UPDATE market_responses SET state=IF(id=?,'selected','closed') WHERE listing_id=? AND state='active'",[$response,$l['id']]);
@@ -53,7 +48,6 @@ final class MarketOrders
         self::move($o,$response?$o['customer_user_id']:$seller,'assigned','negotiating','Исполнитель выбран. Можно согласовать порядок расчёта.');
         return ['id'=>$o['id']];
     }
-
     public static function requestService(string $buyer,string $id,array $body,string $key): array
     {
         $h=hash('sha256',"$buyer:$key");
@@ -66,53 +60,47 @@ final class MarketOrders
         if ($l['owner_user_id']===$buyer || $l['kind']!=='service') Market::unavailable();
         Market::available($l);
         Market::checkQuote($l,$body);
-        MarketProfiles::requireCapacity($buyer,$l['owner_user_id']);
+        MarketProfiles::requireProfiles($buyer,$l['owner_user_id']);
         $o=self::create($l,$buyer,$l['owner_user_id'],$uuid);
         self::event($o,$buyer,'requested','Заказчик запросил услугу.');
         return ['id'=>$uuid];
     }
-
     public static function readers(array $o): void
     {
         DB::insertRows('INSERT IGNORE INTO market_readers(order_id,user_id)',[[$o['id'],$o['customer_user_id']],[$o['id'],$o['performer_user_id']]]);
     }
-
     public static function get(string $id,bool $lock=false,bool $forChat=false): array
     {
         $columns=$forChat?'id,kind,status,customer_user_id,performer_user_id,accepted_at,support,version':'*';
         return DB::one("SELECT $columns FROM market_orders WHERE id=?".($lock?' FOR UPDATE':''),[$id])??Market::unavailable();
     }
-
     public static function participant(array $o,string $user): bool
     {
         return $user===$o['customer_user_id'] || ($user===$o['performer_user_id'] && ($o['status']!=='archived' || !self::draft($o)));
     }
-
     private static function draft(array $o): bool
     {
         if ($o['kind']!=='service' || $o['accepted_at']!==null) return false;
         return $o['status']!=='archived' || !DB::one('SELECT 1 FROM market_readers WHERE order_id=? AND user_id=?',
             [$o['id'],$o['performer_user_id']]);
     }
-
     public static function record(string $user,string $id,bool $lock=false,bool $forChat=false): array
     {
         $o=self::get($id,$lock,$forChat);
-        if (!self::participant($o,$user) && (!(($o['status']==='disputed'||$o['support']) && MarketAdmin::level($user)>=2)
-            || in_array($user,[$o['customer_user_id'],$o['performer_user_id']],true))) Market::unavailable();
+        if (self::participant($o,$user)) return $o;
+        if (in_array($user,[$o['customer_user_id'],$o['performer_user_id']],true) || MarketAdmin::level($user)<2
+            || !($o['status']==='disputed' || $o['support'] || ($o['status']!=='archived' && DB::one(
+                'SELECT 1 FROM market_direct_terms WHERE order_id=? AND disputed=1'.($lock?' FOR UPDATE':''),[$id])))) Market::unavailable();
         return $o;
     }
-
     public static function hasChat(array $o): bool
     {
         return $o['performer_user_id']!==null && !self::draft($o);
     }
-
     public static function requireChat(array $o): void
     {
         if (!self::hasChat($o)) Market::unavailable();
     }
-
     public static function list(string $user,array $q): array
     {
         $chat=!empty($q['chats']);
@@ -141,7 +129,6 @@ final class MarketOrders
                 AND NOT(x.actor_user_id <=> p.reader) AND (x.recipient IS NULL OR x.recipient=p.reader)) unread
             FROM ($sql) p ORDER BY p.last_seq DESC,p.id");
     }
-
     public static function actions(array $o,string $user): array
     {
         if (!self::participant($o,$user)) return [];
@@ -156,7 +143,8 @@ final class MarketOrders
         if ($s==='awaiting_acceptance') return $buyer?['cancel']:['accept','decline'];
         if (!in_array($s,['negotiating','in_progress','revision','submitted'],true)) return [];
         $actions=['dispute'];
-        if ($s==='negotiating' && !DB::one('SELECT order_id FROM market_direct_transfers WHERE order_id=? LIMIT 1',[$o['id']])) $actions[]='cancel';
+        if ($s==='negotiating' && !DB::one("SELECT 1 FROM market_direct_transfers WHERE order_id=? AND state<>'voided'
+            UNION ALL SELECT 1 FROM market_direct_terms WHERE order_id=? AND disputed=1 LIMIT 1",[$o['id'],$o['id']])) $actions[]='cancel';
         if ($s==='submitted' && $buyer) array_push($actions,'complete','revision');
         if (in_array($s,['in_progress','revision'],true)) {
             if (!$buyer) $actions[]='result';
@@ -165,7 +153,6 @@ final class MarketOrders
         }
         return $actions;
     }
-
     public static function detail(string $user,string $id): array
     {
         $o=self::record($user,$id);
@@ -184,7 +171,6 @@ final class MarketOrders
         }
         return $o;
     }
-
     public static function event(array $o,?string $actor,string $event,string $comment,?string $recipient=null,?string $reply=null): string
     {
         $id=DB::id();
@@ -198,22 +184,20 @@ final class MarketOrders
             'proposeTerms'=>'Предложены условия оплаты','acceptTerms'=>'Условия оплаты согласованы','contact_share'=>'Обновлён доступ к контактам',
             'sent'=>'Заказчик отметил перевод','received'=>'Исполнитель подтвердил получение','startWork'=>'Работа начата',
             'proposeRefund'=>'Предложен возврат','acceptRefund'=>'Согласован возврат','refundSent'=>'Исполнитель отметил возврат','refundReceived'=>'Заказчик подтвердил возврат',
+            'withdrawMark'=>'Отправитель оспорил свою отметку','paymentProblem'=>'Открыт спор по расчётам','resolvePayment'=>'Спор по расчётам рассмотрен',
             'cancel'=>'Заказ отменён','extend','agree','reject'=>'Изменения срока заказа',default=>'Обновление заказа'
         };
         $target=in_array($event,['admin','message'],true)?'marketChat':'marketOrder';
         $to=$recipient?[$recipient]:[$o['customer_user_id'],$o['performer_user_id']];
-        foreach ($to as $u) {
-            if ($u && ($u!==$actor || in_array($event,['assigned','dispute','complete'],true))) Notices::market($u,$title,$target,$o['id'],$id);
-        }
-        if ($event==='dispute'||$event==='support') {
+        $notifyActor=in_array($event,['assigned','dispute','complete'],true);
+        $recipients=$notifyActor?$to:array_values(array_filter($to,static fn(?string $user): bool=>$user!==$actor));
+        if (in_array($event,['dispute','support','withdrawMark','paymentProblem'],true)) {
             $admins=array_column(DB::all("SELECT user_id FROM market_members WHERE role='admin' AND blocked=0"),'user_id');
-            foreach (array_unique([...$admins,Config::get('MARKET_OWNER_ID')]) as $u) {
-                if ($u && !in_array($u,$to,true)) Notices::market($u,$title,'marketOrder',$o['id'],$id);
-            }
+            $recipients=[...$recipients,...array_diff([...$admins,Config::get('MARKET_OWNER_ID')],$to)];
         }
+        Notices::marketFor($recipients,$title,$target,$o['id'],$id);
         return $id;
     }
-
     public static function move(array $o,?string $actor,string $event,string $next,string $comment): string
     {
         $allowed=match($o['status']){
@@ -234,7 +218,6 @@ final class MarketOrders
         $o['status']=$next;
         return self::event($o,$actor,$event,$comment);
     }
-
     public static function action(string $user,string $id,array $b): array
     {
         $o=self::record($user,$id,true);
@@ -247,7 +230,7 @@ final class MarketOrders
                 self::cancel($o,$user,$a==='decline'?'Исполнитель отклонил запрос.':'Заказ отменён.');
                 break;
             case 'accept':
-                MarketProfiles::requireCapacity($o['customer_user_id'],$o['performer_user_id']);
+                MarketProfiles::requireProfiles($o['customer_user_id'],$o['performer_user_id']);
                 DB::run('UPDATE market_orders SET accepted_at=NOW(6),due_at=DATE_ADD(NOW(),INTERVAL duration_days DAY) WHERE id=?',[$id]);
                 self::readers($o);
                 self::move($o,$user,$a,'negotiating','Исполнитель принял заказ. Можно согласовать порядок расчёта.');
@@ -292,13 +275,12 @@ final class MarketOrders
         }
         return ['id'=>$id];
     }
-
     /** Вызывается при удалении аккаунта внутри транзакции с заблокированной записью пользователя. */
     public static function eraseMember(string $user): void
     {
         $orders=DB::all("SELECT o.id,o.listing_id,o.kind,o.status,o.version,o.customer_user_id,o.performer_user_id,o.support,
             t.agreed_at,t.refund_agreed,
-            EXISTS(SELECT 1 FROM market_direct_transfers x WHERE x.order_id=o.id) has_transfers,
+            EXISTS(SELECT 1 FROM market_direct_transfers x WHERE x.order_id=o.id AND x.state<>'voided') has_transfers,
             (SELECT COALESCE(SUM(x.amount),0) FROM market_direct_transfers x
                 WHERE x.order_id=o.id AND x.phase<>'refund' AND x.state='confirmed') received,
             EXISTS(SELECT 1 FROM market_direct_transfers x WHERE x.order_id=o.id AND x.phase='refund' AND x.state='confirmed') returned,
@@ -326,14 +308,12 @@ final class MarketOrders
         DB::run('DELETE s FROM market_order_shares s JOIN market_orders o ON o.id=s.order_id
             WHERE o.customer_user_id=? OR o.performer_user_id=?',[$user,$user]);
     }
-
     private static function finish(array $o,?string $actor): void
     {
         if ($o['status']!=='submitted') Market::changed();
         DB::run('UPDATE market_orders SET completed_at=NOW(6),warranty_until=NOW(6)+INTERVAL 48 HOUR WHERE id=?',[$o['id']]);
         self::move($o,$actor,'complete','completed',$actor?'Заказчик подтвердил результат.':'Проверка завершена автоматически через 24 часа.');
     }
-
     private static function cancel(array $o,string $user,string $comment): void
     {
         self::move($o,$user,'cancel','cancelled',$comment);
@@ -345,7 +325,6 @@ final class MarketOrders
         DB::run('UPDATE market_listings SET state=?,revision=revision+1 WHERE id=?',[$open?'open':'closed',$listing['id']]);
         if ($open) self::create($listing,$o['customer_user_id']);
     }
-
     public static function tick(): void
     {
         $stop=microtime(true)+4;

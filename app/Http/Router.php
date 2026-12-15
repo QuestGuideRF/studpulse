@@ -109,17 +109,20 @@ final class Router
                     return $invokeController();
                 }
                 if ($drawChunk && $pattern === '/draw/uploads/{id}') {
-                    return $invokeController();
+                    return Idempotency::whileAccountActive($auth->user['id'], $invokeController);
                 }
                 if ($marketUpload) {
                     if ($action === 'uploadChunk') {
-                        return $invokeController();
+                        return Idempotency::whileAccountActive($auth->user['id'], $invokeController);
                     }
                     // Byte ranges and checksums make each chunk replayable.
                     RateLimit::check('market-upload-begin:' . $auth->user['id'], 120);
                     return Idempotency::execute($auth, $r, $invokeController, external: true);
                 }
                 RateLimit::check('mutation:' . $auth->user['id'], 60);
+                if ($pattern === '/privacy/delete') {
+                    return $invokeController();
+                }
                 if (str_starts_with($pattern, '/market/')) {
                     ignore_user_abort(true);
                     $handler = $invokeController;
@@ -151,10 +154,9 @@ final class Router
                     str_starts_with($pattern, '/headman/classes'), str_starts_with($pattern, '/headman/attendance') => $auth->journal(),
                     default => null,
                 };
-                $external = str_starts_with($pattern, '/draw/') || in_array(
+                $external = (str_starts_with($pattern, '/draw/') && $pattern !== '/draw/catalog/{id}') || in_array(
                     $pattern,
                     [
-                        '/privacy/delete',
                         '/integrations/google/backup',
                         '/integrations/google/disconnect',
                         '/integrations/google/restore/preview',

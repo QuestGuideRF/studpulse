@@ -191,8 +191,7 @@ final class MpeiMailController
         if (($message['uid'] ?? null) !== $uid) {
             throw new ApiError(502, 'MPEI_MAIL_UPSTREAM', 'Почтовый сервер вернул другое письмо.');
         }
-        MpeiMailCache::saveMessage($connection, $key, $message, $known);
-        return $message + ['visible' => MpeiMailCache::visible($key)];
+        return $message + ['visible' => MpeiMailCache::saveMessage($connection, $key, $message, $known)];
     }
     public function attachment(Auth $auth): never
     {
@@ -334,9 +333,7 @@ final class MpeiMailController
     public function saveDraft(Auth $auth, Request $request, string $id): array
     {
         $connection = $this->connection($auth);
-        [$login] = MpeiMailConnections::credentials($connection);
-        $this->checkMailbox($login, $request->body['mailbox'] ?? null);
-        $scope = [$auth->user['id'], MpeiMailConnections::mailboxKey($login)];
+        $scope = $this->draftScope($auth, $connection, $request->body['mailbox'] ?? null);
         $this->checkPostSize();
         $removed = $request->body['removed'] ?? [];
         if (!is_array($removed) || !array_is_list($removed)) {
@@ -364,9 +361,7 @@ final class MpeiMailController
     public function deleteDraft(Auth $auth, Request $request, string $id): array
     {
         $connection = $this->connection($auth);
-        [$login] = MpeiMailConnections::credentials($connection);
-        $this->checkMailbox($login, $request->body['mailbox'] ?? null);
-        $scope = [$auth->user['id'], MpeiMailConnections::mailboxKey($login)];
+        $scope = $this->draftScope($auth, $connection, $request->body['mailbox'] ?? null);
         $revision = $this->mailNumber($request->body['revision'] ?? null, 1, 4294967294);
         return MpeiMailCache::locked(
             $scope,
@@ -422,7 +417,15 @@ final class MpeiMailController
                         throw new ApiError(422, 'VALIDATION', 'Введите текст или прикрепите файл.');
                     }
                     $mime = MpeiMailbox::mime($from, $to, $subject, $text, $files, $inReplyTo);
-                    MpeiMailbox::send($login, $password, $from, $to, $mime);
+                    Idempotency::beginMailDelivery($scope[0], $request);
+                    try {
+                        MpeiMailbox::send($login, $password, $from, $to, $mime);
+                    } catch (ApiError $error) {
+                        if ($error->errorCode !== 'MPEI_MAIL_DELIVERY_UNKNOWN') {
+                            Idempotency::mailRejected($scope[0], $request);
+                        }
+                        throw $error;
+                    }
                     $sent = true;
                     try {
                         $saved = MpeiMailbox::saveSent($login, $password, $mime);
@@ -495,10 +498,10 @@ final class MpeiMailController
      * Привязывает чтение и изменение черновика к текущей браузерной сессии и подключённому почтовому
      * ящику.
      */
-    private function draftScope(Auth $auth): array
+    private function draftScope(Auth $auth, ?array $connection = null, mixed $mailbox = null): array
     {
-        [$login] = MpeiMailConnections::credentials($this->connection($auth));
-        $this->checkMailbox($login, $_GET['mailbox'] ?? null);
+        [$login] = MpeiMailConnections::credentials($connection ?? $this->connection($auth));
+        $this->checkMailbox($login, $connection === null ? ($_GET['mailbox'] ?? null) : $mailbox);
         return [$auth->user['id'], MpeiMailConnections::mailboxKey($login)];
     }
     private function assertActive(array $connection, string $user): void

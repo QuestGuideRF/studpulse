@@ -198,22 +198,23 @@ final class MpeiMailCache
             'visible' => (bool) $row['visible'],
         ];
     }
-    public static function saveMessage(array $connection, array $key, array $message, bool $alreadyStored): void
+    public static function saveMessage(array $connection, array $key, array $message, bool $alreadyStored): bool
     {
-        DB::transaction(
-            static function () use ($connection, $key, $message, $alreadyStored): void {
+        return DB::transaction(
+            static function () use ($connection, $key, $message, $alreadyStored): bool {
                 if (!self::active($connection, $key[0])) {
-                    return;
+                    throw new ApiError(403, 'MPEI_MAIL_CONNECT', 'Подключение к почте уже завершено.');
                 }
-                if (!self::messageRow($key)) {
+                $row = self::messageRow($key, true);
+                if ($row === null) {
                     if ($alreadyStored) {
-                        return;
+                        throw new ApiError(404, 'MPEI_MAIL_MESSAGE', 'Письмо недоступно. Обновите список.');
                     }
                     $scope = array_slice($key, 0, 3);
                     self::ensureFolder($scope);
                     $state = self::state($scope);
                     if ((int) $state['uid_validity'] !== 0 && (int) $state['uid_validity'] !== $key[3]) {
-                        return;
+                        throw new ApiError(404, 'MPEI_MAIL_MESSAGE', 'Письмо недоступно. Обновите список.');
                     }
                     $envelope = array_diff_key($message, array_flip(['text', 'attachments']));
                     $envelope['preview'] = mb_substr(trim(preg_replace('/\s+/u', ' ', $message['text'])), 0, 180);
@@ -224,6 +225,7 @@ final class MpeiMailCache
                     );
                 }
                 self::saveBody($key, $message);
+                return (bool) ($row['visible'] ?? true);
             }
         );
     }
@@ -458,10 +460,6 @@ final class MpeiMailCache
             );
         }
     }
-    public static function visible(array $key): bool
-    {
-        return (bool) (self::messageRow($key)['visible'] ?? true);
-    }
     public static function setVisible(array $key, bool $visible): void
     {
         if (!DB::one(
@@ -492,10 +490,11 @@ final class MpeiMailCache
             [$user, $connection['session_id'], $connection['generation']]
         ) !== null;
     }
-    private static function messageRow(array $key): ?array
+    private static function messageRow(array $key, bool $lock = false): ?array
     {
         return DB::one(
-            'SELECT unread,visible FROM mpei_mail_messages WHERE user_id=? AND mailbox_key=? AND folder=? AND uid_validity=? AND uid=?',
+            'SELECT unread,visible FROM mpei_mail_messages WHERE user_id=? AND mailbox_key=? AND folder=? AND uid_validity=? AND uid=?'
+                . ($lock ? ' FOR UPDATE' : ''),
             $key
         );
     }
@@ -523,7 +522,7 @@ final class MpeiMailCache
     }
     private static function seal(array $value, array $key): string
     {
-        return Crypto::encrypt(json_encode(['key' => $key, 'value' => $value], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        return Crypto::encryptCache(json_encode(['key' => $key, 'value' => $value], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
     public static function exportEnvelopes(string $user): array
     {

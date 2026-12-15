@@ -181,9 +181,8 @@ final class MpeiSchedule
     {
         $wanted = self::nameParts($name);
         $key = 'teacher-id:' . implode(' ', $wanted);
-        $cached = self::cache($key);
-        if ($cached && time() - $cached['at'] < 86400) {
-            return $cached['items'];
+        if (($cached = self::cachedLookup($key)) !== null) {
+            return $cached;
         }
         $matches = [];
         foreach (self::get('/search', ['term' => $wanted[0], 'type' => 'person']) as $row) {
@@ -220,9 +219,8 @@ final class MpeiSchedule
     {
         $groupKey = BarsGroupCode::key($group);
         $key = 'group:' . $groupKey;
-        $cached = self::cache($key);
-        if ($cached && time() - $cached['at'] < 86400) {
-            return $cached['items'][0];
+        if (($cached = self::cachedLookup($key)) !== null) {
+            return $cached[0];
         }
         $rows = self::get('/search', ['term' => $group, 'type' => 'group']);
         $matches = [];
@@ -247,6 +245,11 @@ final class MpeiSchedule
         $id = reset($matches);
         self::cache($key, ['at' => time(), 'items' => [$id]]);
         return $id;
+    }
+    private static function cachedLookup(string $key): ?array
+    {
+        $cached = self::cache($key);
+        return $cached && time() - $cached['at'] < self::STALE_SECONDS ? $cached['items'] : null;
     }
     private static function get(string $path, array $query): array
     {
@@ -363,7 +366,8 @@ final class MpeiSchedule
             if (!is_dir($directory)) {
                 @mkdir($directory, 0700, true);
             }
-            $lock = @fopen($directory . '/.cache-lock', 'c');
+            $lockPath = $directory . '/.cache-lock';
+            $lock = is_link($directory) || is_link($lockPath) ? false : @fopen($lockPath, 'c');
             if ($lock) {
                 try {
                     if (flock($lock, LOCK_EX)) {
@@ -392,33 +396,69 @@ final class MpeiSchedule
         $data = $raw === false ? null : json_decode($raw, true);
         return isset($data['at']) && is_int($data['at']) && is_array($data['items'] ?? null) ? $data : null;
     }
-    public static function collectExpired(float $deadline): int
+    /** Один проход под той же блокировкой, под которой публикуются новые файлы кеша. */
+    public static function collectExpired(float $deadline): array
     {
         $directory = Config::storage() . '/ruz';
-        $lock = is_dir($directory) && !is_link($directory) ? @fopen($directory . '/.cache-lock', 'c') : false;
-        if (!$lock) {
-            return 0;
+        $result = static fn(string $status, int $removed = 0, int $errors = 0): array => [
+            'status' => $status, 'removed' => $removed, 'errors' => $errors,
+            'complete' => $status === 'complete', 'partial' => $status !== 'complete' && $removed > 0,
+        ];
+        if (microtime(true) >= $deadline) {
+            return $result('time_limit');
         }
-        $count = 0;
+        if (is_link($directory)) {
+            return $result('scan_error');
+        }
+        if (!is_dir($directory)) {
+            return $result(file_exists($directory) ? 'scan_error' : 'complete');
+        }
+        if (!is_readable($directory) || (PHP_OS_FAMILY !== 'Windows' && !is_executable($directory))) {
+            return $result('scan_error');
+        }
+        $lockPath = $directory . '/.cache-lock';
+        $lock = is_link($lockPath) ? false : @fopen($lockPath, 'c');
+        if (!$lock) {
+            return $result('lock_error');
+        }
+        $attempted = $removed = $errors = 0;
         try {
-            if (!flock($lock, LOCK_EX | LOCK_NB)) {
-                return 0;
+            if (!flock($lock, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                return $result($wouldBlock ? 'lock_busy' : 'lock_error');
             }
+            $expiresBefore = time() - 172800;
             foreach (new \DirectoryIterator($directory) as $entry) {
-                if (microtime(true) >= $deadline || $count >= 200) {
-                    break;
+                if (microtime(true) >= $deadline) {
+                    return $result('time_limit', $removed, $errors);
                 }
-                if (
-                    preg_match('/^(?:[a-f0-9]{64}\.json|ruz-[a-z0-9.]+)$/iD', $entry->getFilename())
-                    && !$entry->isLink() && $entry->isFile() && $entry->getMTime() < time() - 172800
-                    && @unlink($entry->getPathname())
-                ) {
-                    $count++;
+                if (!preg_match('/^(?:[a-f0-9]{64}\.json|ruz-[a-z0-9.]+)$/iD', $entry->getFilename())) {
+                    continue;
+                }
+                $path = $entry->getPathname();
+                clearstatcache(true, $path);
+                $stat = @lstat($path);
+                if (!$stat || ($stat['mode'] & 0170000) !== 0100000 || $stat['mtime'] >= $expiresBefore) {
+                    continue;
+                }
+                // При ровно 200 попытках сначала проверяем, остался ли ещё просроченный файл.
+                if ($attempted === 200) {
+                    return $result('file_limit', $removed, $errors);
+                }
+                $attempted++;
+                if (@unlink($path)) {
+                    $removed++;
+                } else {
+                    clearstatcache(true, $path);
+                    if (@lstat($path) !== false) {
+                        $errors++;
+                    }
                 }
             }
+            return $result($errors ? 'removal_errors' : 'complete', $removed, $errors);
+        } catch (\UnexpectedValueException) {
+            return $result('scan_error', $removed, $errors);
         } finally {
             fclose($lock);
         }
-        return $count;
     }
 }

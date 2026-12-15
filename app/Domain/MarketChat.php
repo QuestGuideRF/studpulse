@@ -1,9 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
-
 use StudPulse\Database\DB;
-
 final class MarketChat
 {
     public static function send(string $user,string $id,array $body): array
@@ -22,7 +20,6 @@ final class MarketChat
         DB::run('UPDATE market_readers SET typing_until=NULL WHERE user_id=? AND order_id=?',[$user,$id]);
         return ['id'=>$event];
     }
-
     public static function presence(string $user,string $id,array $body): array
     {
         $o=MarketOrders::record($user,$id,forChat:true);
@@ -35,7 +32,6 @@ final class MarketChat
             [$seq,(int)(($body['typing']??false)===true),$user,$id]);
         return ['ok'=>true];
     }
-
     public static function messages(string $user,string $id,array $q): array
     {
         $o=MarketOrders::record($user,$id,forChat:true);
@@ -63,10 +59,9 @@ final class MarketChat
         }
         $peer=null;
         if (!$admin) {
-            $peer=DB::one("SELECT r.seen_seq,r.typing_until>NOW(6) typing,IF(p.public_activity=1,m.seen_at,NULL) seen_at,
+            $peer=DB::one("SELECT r.seen_seq,r.typing_until>NOW(6) typing,
                 (mine.seen_at IS NULL OR mine.seen_at<NOW()-INTERVAL 45 SECOND) touch_needed
-                FROM market_readers r LEFT JOIN market_members m ON m.user_id=r.user_id
-                LEFT JOIN market_contact_profiles p ON p.user_id=r.user_id LEFT JOIN market_members mine ON mine.user_id=? WHERE r.order_id=? AND r.user_id<>?",[$user,$id,$user]);
+                FROM market_readers r LEFT JOIN market_members mine ON mine.user_id=? WHERE r.order_id=? AND r.user_id<>?",[$user,$id,$user]);
             if (!empty($peer['touch_needed'])) {
                 DB::run('UPDATE market_members SET seen_at=NOW(6) WHERE user_id=? AND (seen_at IS NULL OR seen_at<NOW()-INTERVAL 45 SECOND)',[$user]);
             }

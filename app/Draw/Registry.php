@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Draw;
 use StudPulse\Database\DB;
-use StudPulse\Http\ApiError;
+use StudPulse\Http\{ApiError, Idempotency};
 use StudPulse\Security\Crypto;
 /**
  * Хранит соответствие объектов Draw и файлов Google Drive, а также данные о незавершённых загрузках.
@@ -37,17 +37,14 @@ final class Registry
     }
     public function saveDriveId(string $account, string $key, string $file, bool $confirmed): void
     {
-        DB::run(
-            'INSERT INTO draw_drive_item_ids(user_id,account_hash,item_hash,file_id,confirmed) VALUES(?,?,?,?,?) AS incoming
-            ON DUPLICATE KEY UPDATE file_id=incoming.file_id,confirmed=incoming.confirmed',
-            [
-                $this->user,
-                $account,
-                hash('sha256', $key),
-                $file,
-                (int) $confirmed,
-            ]
-        );
+        DB::transaction(function () use ($account, $key, $file, $confirmed): void {
+            Idempotency::requireActive($this->user);
+            DB::run(
+                'INSERT INTO draw_drive_item_ids(user_id,account_hash,item_hash,file_id,confirmed) VALUES(?,?,?,?,?) AS incoming
+                ON DUPLICATE KEY UPDATE file_id=incoming.file_id,confirmed=incoming.confirmed',
+                [$this->user, $account, hash('sha256', $key), $file, (int) $confirmed]
+            );
+        });
     }
     public function backups(string $account): array
     {

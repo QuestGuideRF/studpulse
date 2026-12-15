@@ -1,11 +1,9 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Domain;
-
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Http\ApiError;
-
 final class MarketAdmin
 {
     public static function level(string $user,bool $lock=false): int
@@ -13,12 +11,10 @@ final class MarketAdmin
         $m=Market::member($user,$lock);
         return $m['blocked']?0:match($m['role']){'owner'=>3,'admin'=>2,'moderator'=>1,default=>0};
     }
-
     public static function require(string $user,int $level,bool $lock=false): void
     {
         if (self::level($user,$lock)<$level) throw new ApiError(403,'MARKET_ADMIN','Недостаточно прав.');
     }
-
     private static function stats(array $q): array
     {
         $today=new \DateTimeImmutable('today',new \DateTimeZone('Europe/Moscow'));
@@ -35,8 +31,8 @@ final class MarketAdmin
             COALESCE(SUM(price),0) declared
             FROM market_orders WHERE status<>'archived' AND performer_user_id IS NOT NULL AND created_at>=? AND created_at<?",$range);
         $stats+=DB::one("SELECT COUNT(DISTINCT e.order_id) disputes FROM market_order_events e
-            WHERE e.event='dispute' AND e.created_at>=? AND e.created_at<?",$range);
-        $stats+=DB::one("SELECT COALESCE(SUM(t.state='sent'),0) unconfirmed,
+            WHERE e.event IN ('dispute','paymentProblem','withdrawMark') AND e.created_at>=? AND e.created_at<?",$range);
+        $stats+=DB::one("SELECT COALESCE(SUM(t.state IN ('sent','disputed')),0) unconfirmed,
             COALESCE(SUM(IF(t.state='confirmed' AND t.phase<>'refund',t.amount,0)),0) marked
             FROM market_direct_transfers t JOIN market_orders o ON o.id=t.order_id WHERE o.created_at>=? AND o.created_at<?",$range);
         $stats['categories']=DB::all("SELECT category,COUNT(*) orders_count FROM market_orders
@@ -44,9 +40,7 @@ final class MarketAdmin
             GROUP BY category ORDER BY orders_count DESC,category LIMIT 5",$range);
         $stats['users_active']=DB::one('SELECT COUNT(*) n FROM market_members WHERE seen_at>=? AND seen_at<?',$range)['n'];
         return $stats;
-
     }
-
     public static function panel(string $user,array $q): array
     {
         $tab=Input::text($q,'tab',24,false)?:'queue';
@@ -60,8 +54,9 @@ final class MarketAdmin
             'queue','listings'=>"SELECT l.id,l.title,l.revision,l.state,l.price,c.name category,c.state category_state FROM market_listings l
                 JOIN market_categories c ON c.id=l.category_id WHERE ".($tab==='queue'?"l.state='pending'":"l.state<>'deleted'")." ORDER BY l.updated_at DESC,l.id",
             'categories'=>"SELECT id,state,name FROM market_categories WHERE state<>'merged' ORDER BY state,name",
-            'orders','disputes'=>"SELECT id,title,status,price,support,version,updated_at FROM market_orders WHERE 1=1".
-                ($tab==='disputes'?" AND (status='disputed' OR support=1)":"")." ORDER BY updated_at DESC,id",
+            'orders','disputes'=>"SELECT o.id,o.title,o.status,o.price,o.support,o.version,o.updated_at,COALESCE(t.disputed,0) payment_disputed
+                FROM market_orders o LEFT JOIN market_direct_terms t ON t.order_id=o.id".
+                ($tab==='disputes'?" WHERE (o.status='disputed' OR o.support=1 OR (o.status<>'archived' AND t.disputed=1))":"")." ORDER BY o.updated_at DESC,o.id",
             'reviews'=>"SELECT r.*,u.display_name name FROM market_reviews r JOIN users u ON u.id=r.author_user_id ORDER BY r.created_at DESC,r.id",
             'reports'=>"SELECT p.*,r.comment,r.published,l.title,(SELECT COUNT(DISTINCT x.user_id) FROM market_reports x WHERE x.kind=p.kind AND x.target=p.target AND x.created_at>=NOW()-INTERVAL 7 DAY) reports_count FROM market_reports p LEFT JOIN market_reviews r ON p.kind='review' AND r.id=p.target
                 LEFT JOIN market_listings l ON p.kind='listing' AND l.id=p.target WHERE p.closed_at IS NULL ORDER BY p.created_at,p.id",
@@ -81,7 +76,6 @@ final class MarketAdmin
         }
         return $page;
     }
-
     public static function command(string $user,array $b): array
     {
         $a=Input::text($b,'action',30);
@@ -90,7 +84,7 @@ final class MarketAdmin
         $id=Input::id($b['id']??null);
         if ($id) $id=strtolower($id);
         if (!$id && !in_array($a,['category'],true)) Market::invalid('Укажите объект.');
-        $reason=Input::text($b,'reason',500,in_array($a,['reject','hide','block','resolve','settlementNote','supportClose','message','closeReport'],true));
+        $reason=Input::text($b,'reason',500,in_array($a,['reject','hide','block','resolve','resolvePayment','settlementNote','supportClose','message','closeReport'],true));
         $value=Input::text($b,'value',100,false);
         switch ($a) {
             case 'role':
@@ -155,6 +149,7 @@ final class MarketAdmin
             case 'message':
             case 'settlementNote':
             case 'resolve':
+            case 'resolvePayment':
             case 'supportClose':
                 MarketPayments::rejectContactText($reason);
                 $o=MarketOrders::record($user,$id,true);
@@ -164,6 +159,9 @@ final class MarketAdmin
                     MarketOrders::event($o,$user,'admin',$reason,$value);
                 } elseif ($a==='settlementNote') {
                     MarketOrders::event($o,$user,'resolve','Предложение администрации. '.$reason);
+                } elseif ($a==='resolvePayment') {
+                    if (filter_var($b['version']??null,FILTER_VALIDATE_INT)!==$o['version']) Market::changed();
+                    MarketPayments::resolve($o,$user,$value,$reason);
                 } elseif ($a==='supportClose' && $o['support']) {
                     DB::run('UPDATE market_orders SET support=0,version=version+1 WHERE id=?',[$id]);
                     MarketOrders::event($o,$user,'resolve',$reason);
@@ -173,9 +171,6 @@ final class MarketAdmin
                         'negotiating'=>'Продолжить согласование',default=>Market::invalid('Выберите решение.')};
                     if ($value==='completed') DB::run('UPDATE market_orders SET completed_at=NOW(6),warranty_until=NOW(6)+INTERVAL 48 HOUR WHERE id=?',[$id]);
                     if ($value==='cancelled') DB::run('DELETE FROM market_order_shares WHERE order_id=?',[$id]);
-                    if ($value==='negotiating') {
-                        DB::run('UPDATE market_direct_terms SET disputed=0 WHERE order_id=? AND refund_agreed IS NULL',[$id]);
-                    }
                     MarketOrders::move($o,$user,'resolve',$value,"$label. $reason");
                 }
                 break;

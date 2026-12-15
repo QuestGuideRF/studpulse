@@ -777,7 +777,7 @@ foreach (
             ],
             'share'=>['card'=>['type'=>'string','writeOnly'=>true],'phone'=>['type'=>'boolean'],'telegram'=>['type'=>'boolean'],
                 'bank'=>['type'=>'boolean'],'sbpPhone'=>['type'=>'boolean'],'revoke'=>['type'=>'boolean']],
-            'settlement'=>['action'=>['enum'=>['proposeTerms','acceptTerms','startWork','sent','received','paymentProblem','proposeRefund','acceptRefund','refundSent','refundReceived']],
+            'settlement'=>['action'=>['enum'=>['proposeTerms','acceptTerms','startWork','sent','received','withdrawMark','paymentProblem','proposeRefund','acceptRefund','refundSent','refundReceived']],
                 'version'=>['type'=>'integer'],'pattern'=>['enum'=>['prepay','after','partial','cash','custom']],
                 'method'=>['enum'=>['sbp','card','cash','other']],'advance'=>['type'=>'string'],'amount'=>['type'=>'string'],
                 'note'=>['type'=>'string'],'comment'=>['type'=>'string']],
@@ -786,7 +786,9 @@ foreach (
             'presence'=>['typing'=>['type'=>'boolean'],'seen'=>['type'=>'integer']],
             'favorite'=>['kind'=>['enum'=>['person','listing']],'save'=>['type'=>'boolean']],
             'reportReview'=>['reason'=>['type'=>'string']],
-            'admin'=>['action'=>['type'=>'string'],'id'=>['type'=>'string','format'=>'uuid'],'value'=>['type'=>'string'],'reason'=>['type'=>'string'],'version'=>['type'=>'integer'],'revision'=>['type'=>'integer']],
+            'admin'=>['action'=>['type'=>'string'],'id'=>['type'=>'string','format'=>'uuid'],
+                'value'=>['type'=>'string','description'=>'Решение resolvePayment принимает значения void, awaitReceipt и resume.'],
+                'reason'=>['type'=>'string'],'version'=>['type'=>'integer'],'revision'=>['type'=>'integer']],
             default => [],
         };
         $acceptsFiles = in_array($action, ['create', 'update', 'result', 'action', 'send', 'settlement'], true);

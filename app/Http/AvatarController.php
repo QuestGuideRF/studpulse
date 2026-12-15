@@ -39,8 +39,7 @@ final class AvatarController
     public static function stream(string $id): never
     {
         $image = DB::one(
-            "SELECT p.avatar_jpeg FROM user_profiles p JOIN users u ON u.id=p.user_id
-            WHERE p.user_id=? AND p.avatar_version IS NOT NULL AND u.status='active'",
+            "SELECT avatar_jpeg FROM users WHERE id=? AND avatar_version IS NOT NULL AND status='active'",
             [$id]
         )['avatar_jpeg'] ?? null;
         if (!$image) {

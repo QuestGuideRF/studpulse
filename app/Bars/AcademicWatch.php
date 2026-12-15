@@ -75,7 +75,8 @@ final class AcademicWatch
         $since = 'COALESCE(w.next_check_at,c.last_verified_at,u.created_at)';
         while (!$this->rateLimited && $report['attempted'] < 24 && microtime(true) + self::TASK_SECONDS <= $deadline) {
             $candidates = DB::all(
-                "SELECT u.*,resources.resource,p.preferences->'$.notifications' AS notifications $due
+                "SELECT u.id,u.external_subject,u.provider,u.display_name,u.app_role,u.university_verified_at,u.status,u.created_at,
+                    resources.resource,p.preferences->'$.notifications' AS notifications $due
                 ORDER BY CASE WHEN resources.resource IN ('grades','attendance')
                     THEN DATE_SUB($since,INTERVAL 5 MINUTE) ELSE $since END,u.id,resources.resource LIMIT 8"
             );

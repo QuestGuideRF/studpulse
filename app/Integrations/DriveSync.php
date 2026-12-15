@@ -38,7 +38,7 @@ final class DriveSync
     public static function manages(string $user, array $scope): bool
     {
         $row = DB::one(
-            "SELECT u.*,EXISTS(
+            "SELECT u.id,u.external_subject,u.provider,u.display_name,u.app_role,u.university_verified_at,u.status,u.created_at,EXISTS(
                 SELECT 1 FROM group_memberships m WHERE m.user_id=u.id AND m.group_id=? AND m.term_id=?
                 AND m.role IN ('headman','deputy') AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
             ) AS manages_group FROM users u WHERE u.id=? AND u.status='active'",
@@ -331,9 +331,6 @@ final class DriveSync
     public function start(Auth $auth, Request $request): array
     {
         $root = self::root($auth) ?? throw new ApiError(409, 'DRIVE_SYNC_FOLDER', 'Подключите папку библиотеки');
-        if ($choice === 'detach_delete') {
-            return self::detachDeletion($root, $ids, $confirmed);
-        }
         if (!self::hasScope(self::rootAccount($root))) {
             throw new ApiError(
                 403,
@@ -605,6 +602,30 @@ final class DriveSync
             if ($result !== null) {
                 return $result;
             }
+        }
+        $pending = DB::one(
+            "SELECT r.id,r.user_id FROM drive_sync_roots r
+            JOIN users u ON u.id=r.user_id AND u.status='active'
+            JOIN terms t ON t.id=r.term_id AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
+            JOIN academic_groups g ON g.id=r.group_id AND g.archived_at IS NULL
+            JOIN google_connections c ON c.user_id=r.user_id AND c.google_subject=r.account_key AND c.revoked_at IS NULL
+            WHERE r.active=1 AND JSON_CONTAINS(c.scopes,JSON_QUOTE(?))
+            AND r.id=(SELECT MIN(peer.id) FROM drive_sync_roots peer WHERE peer.group_id=r.group_id AND peer.term_id=r.term_id AND peer.active=1)
+            AND EXISTS(SELECT 1 FROM drive_sync_entries e WHERE e.root_id=r.id AND " . DriveSyncWorker::UNLINKED_PENDING . ")
+            AND NOT EXISTS(SELECT 1 FROM drive_sync_runs j WHERE j.root_id=r.id AND
+                (j.status IN ('pending','running','retry','paused') OR
+                 (j.initiator='recover' AND j.status='failed' AND j.finished_at>UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE)))
+            ORDER BY r.id LIMIT 1",
+            [GoogleDrive::SYNC_SCOPE]
+        );
+        if ($pending) {
+            try {
+                $run = self::enqueue($pending['id'], $pending['user_id'], 'recover', 'recover');
+            } catch (ApiError $error) {
+                if ($error->errorCode !== 'DRIVE_SYNC_FOLDER') throw $error;
+                return null;
+            }
+            return !empty($run['existing']) ? null : self::process($pending['id'], $run['id']);
         }
         return null;
     }

@@ -5,7 +5,7 @@ use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Security\{Auth, Crypto};
 use StudPulse\Domain\Backup;
-use StudPulse\Http\{ApiError, Request};
+use StudPulse\Http\{ApiError, Idempotency, Request};
 /**
  * Управляет OAuth-подключением Google Drive, токенами доступа и резервными копиями аккаунта.
  */
@@ -121,6 +121,10 @@ final class GoogleDrive
     public function callback(Auth $a, Request $r): array
     {
         $a->browserOnly();
+        return Idempotency::whileAccountActive($a->user['id'], fn(): array => $this->completeCallback($a, $r));
+    }
+    private function completeCallback(Auth $a, Request $r): array
+    {
         if (!$this->configured()) {
             throw new ApiError(503, 'GOOGLE_NOT_CONFIGURED', 'Google не настроен');
         }
@@ -450,7 +454,7 @@ final class GoogleDrive
         }
         return Backup::restore($a, $manifest);
     }
-    public function disconnect(Auth $a, bool $eraseAccount = false): array
+    public function disconnect(Auth $a, ?callable $finishErasure = null): array
     {
         $a->browserOnly();
         $user = $a->user['id'];
@@ -463,8 +467,8 @@ final class GoogleDrive
             );
         }
         try {
-            [$tokens, $cleanup, $copiesConfirmed] = DB::transaction(
-                function () use ($user, $eraseAccount): array {
+            [$tokens, $cleanup, $cleanupWarning] = DB::transaction(
+                function () use ($user, $finishErasure): array {
                     $c = DB::one(
                         'SELECT google_subject,tokens_encrypted,revoked_at FROM google_connections WHERE user_id=? FOR UPDATE',
                         [$user]
@@ -519,7 +523,7 @@ final class GoogleDrive
                         }
                     }
                     $copiesConfirmed = true;
-                    if ($eraseAccount) {
+                    if ($finishErasure) {
                         if (
                             $cleanup === 'none'
                             && DB::one(
@@ -543,13 +547,18 @@ final class GoogleDrive
                         );
                         $copiesConfirmed = $copiesConfirmed && !$remaining;
                     }
+                    if ($finishErasure) Idempotency::requireActive($user, exclusive: true);
                     $updated = $c && $c['revoked_at'] === null ? DB::one('SELECT tokens_encrypted FROM google_connections WHERE user_id=?', [$user]) : null;
                     DB::run('DELETE FROM google_connections WHERE user_id=?', [$user]);
                     DB::run(
                         "DELETE FROM oauth_states WHERE user_id=? AND provider IN ('google','google_sync','google_draw')",
                         [$user]
                     );
-                    return [$updated['tokens_encrypted'] ?? null, $cleanup, $copiesConfirmed];
+                    $cleanupWarning = !in_array($cleanup, ['none', 'trashed'], true) || !$copiesConfirmed;
+                    if ($finishErasure) {
+                        $finishErasure($cleanupWarning);
+                    }
+                    return [$updated['tokens_encrypted'] ?? null, $cleanup, $cleanupWarning];
                 }
             );
         } finally {
@@ -574,7 +583,7 @@ final class GoogleDrive
             'remoteRevocationConfirmed' => $revoked,
             'remoteFilesDeleted' => $cleanup === 'trashed',
             'folderCleanup' => $cleanup,
-            ...$eraseAccount ? ['copiesCleanupConfirmed' => $copiesConfirmed] : [],
+            ...$finishErasure ? ['driveCleanupWarning' => $cleanupWarning] : [],
         ];
     }
 }
