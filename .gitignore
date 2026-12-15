@@ -1,6 +1,5 @@
 .env
 .env.*
-!.env.example
 /storage/
 /vendor/
 /node_modules/
@@ -32,3 +31,8 @@
 /tmp/
 /.local/
 __pycache__/
+
+!/database/migrations/*.sql
+*.sql.bz2
+*.sqlite
+*.sqlite3
