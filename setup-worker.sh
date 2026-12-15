@@ -6,7 +6,6 @@ if [[ ! -f .env ]]; then
     echo "Создайте и заполните .env по инструкции в README.md, затем повторите настройку." >&2
     exit 1
 fi
-
 for command in flock timeout; do
     if ! command -v -- "$command" >/dev/null 2>&1; then
         printf 'Не найдена команда %s. Проверьте PHP_CLI_PATH, util-linux (flock) и GNU coreutils (timeout) на хостинге.\n' "$command" >&2
