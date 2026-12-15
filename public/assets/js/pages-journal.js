@@ -1,4 +1,4 @@
 import{esc as s}from"./ui.js?v=113";import{barsJournal as L}from"./pages-journal-bars.js?v=116";async function W(t){if(!t.state.user.group?.canManageContent)return"";const l=await t.api("/announcements").catch(()=>null);return l?(t.actions["form:announcement"]=async m=>{await t.api("/headman/announcements",{method:"POST",body:{title:m.get("title"),body:m.get("body")}}),t.toast("Объявление опубликовано"),await t.refresh()},`<details class="card card-pad"><summary>Объявления группы</summary>
     <form data-form="announcement" class="form-grid mt"><label class="field">Заголовок<input name="title" required maxlength="180"></label><label class="field">Текст<textarea name="body" required maxlength="20000"></textarea></label><button class="btn" type="submit">Опубликовать</button></form>
     ${l.items.map(m=>`<div class="setting-row"><div><h3>${s(m.title)}</h3><p>${s(m.body)}</p></div></div>`).join("")}
-  </details>`):""}export async function journal(t){const[l,m]=await Promise.all([t.api("/headman/classes"),W(t)]);return L(t,l,m)}
+  </details>`):""}export async function renderPage(t){const[l,m]=await Promise.all([t.api("/headman/classes"),W(t)]);return L(t,l,m)}

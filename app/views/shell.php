@@ -15,15 +15,15 @@
   <link rel="modulepreload" href="/assets/js/api.js?v=123">
   <link rel="modulepreload" href="/runtime-config.js">
   <link rel="modulepreload" href="/assets/js/offline.js?v=119">
-  <?php if (($path ?? '') === '/login') : ?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=133">
-  <?php else : ?>
-  <?php if (in_array($path ?? '', ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=141">
+  <?php if ($public) : ?>
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=135">
+  <?php elseif (in_array($path, ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=144">
   <?php endif; ?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=134">
+  <?php if (!$public || $path === '/offline') : ?>
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=136">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=159"></script>
+  <script type="module" src="/assets/js/app.js?v=168"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
