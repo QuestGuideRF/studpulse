@@ -7,11 +7,12 @@ use StudPulse\Http\ApiError;
  */
 final class BackupPdf
 {
-    public static function present(string $owner, array $book): bool
+    public static function present(string $owner, array $book, ?array &$index = null): bool
     {
+        $index ??= ArchiveUploads::pdfIndex($owner);
         return empty($book['archive_cleared_at'])
             && !empty($book['sha256'])
-            && ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true) !== null;
+            && ArchiveUploads::readyPdf($owner, $book['id'], $book['stamp'], $book['sha256'], verifiedOnly: true, candidates: $index[$book['id']] ?? []) !== null;
     }
     /**
      * Возвращает заблокированный поток, идентификатор загрузки и проверенный SHA-256.

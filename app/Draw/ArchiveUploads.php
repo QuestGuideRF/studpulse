@@ -9,6 +9,8 @@ use StudPulse\Storage\UploadPart;
 final class ArchiveUploads
 {
     public const CHUNK_BYTES = 524288;
+    // Только для копирования проверенных байтов из архива того же владельца, без тела HTTP.
+    public const REUSE_BYTES = 2097152;
     private const EXPIRES_AFTER = 86400;
     private const MAX_ACTIVE = 24;
     /**
@@ -164,7 +166,8 @@ final class ArchiveUploads
             throw new ApiError(422, 'DRAW_UPLOAD_CHUNK', 'Часть архива Draw повреждена или имеет неверный размер.');
         }
         [$start, $end, $total] = $range;
-        if ($end < $start || $total < 1 || $end >= $total || $end - $start >= self::CHUNK_BYTES) {
+        $limit = $sourceOffset === '' ? self::CHUNK_BYTES : self::REUSE_BYTES;
+        if ($end < $start || $total < 1 || $end >= $total || $end - $start >= $limit) {
             throw new ApiError(422, 'DRAW_UPLOAD_RANGE', 'Диапазон части архива Draw некорректен.');
         }
         $directory = ArchiveFiles::directory($owner) ?? throw new ApiError(404, 'DRAW_UPLOAD_MISSING', 'Временная загрузка Draw не найдена.');
@@ -263,6 +266,19 @@ final class ArchiveUploads
         }
         return $bytes ?? throw $unavailable();
     }
+    public static function pdfIndex(string $owner): array
+    {
+        $directory = ArchiveFiles::directory($owner);
+        if ($directory === null) return [];
+        $index = [];
+        foreach (glob($directory . '/.upload-*.json') ?: [] as $path) {
+            $metadata = self::readMetadata($path);
+            if (($metadata['purpose'] ?? null) === 'pdf' && $metadata['owner'] === $owner && !empty($metadata['pdfVerified'])) {
+                $index[$metadata['book']][] = $metadata;
+            }
+        }
+        return $index;
+    }
     public static function readyPdf(
         string $owner,
         string $book,
@@ -270,6 +286,7 @@ final class ArchiveUploads
         string $archiveSha,
         string $only = '',
         bool $verifiedOnly = false,
+        ?array $candidates = null,
     ): ?string {
         if ($only !== '' && !ArchiveFiles::validOwner($only)) {
             return null;
@@ -279,9 +296,9 @@ final class ArchiveUploads
             return null;
         }
         $candidate = null;
-        $paths = $only === '' ? glob($directory . '/.upload-*.json') ?: [] : [self::metadataPath($directory, $only)];
-        foreach ($paths as $metadataPath) {
-            $metadata = self::readMetadata($metadataPath);
+        $paths = $candidates ?? ($only === '' ? (glob($directory . '/.upload-*.json') ?: []) : [self::metadataPath($directory, $only)]);
+        foreach ($paths as $candidateMetadata) {
+            $metadata = is_array($candidateMetadata) ? $candidateMetadata : self::readMetadata($candidateMetadata);
             if (
                 ($metadata['purpose'] ?? null) !== 'pdf'
                 || !isset($metadata['sha256'])

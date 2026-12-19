@@ -76,9 +76,14 @@ final class Market
     {
         return DB::one('SELECT * FROM market_listings WHERE id=?' . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? self::unavailable();
     }
-    public static function member(string $id, bool $lock=false): array
+    public static function member(string $id, bool $lock=false, bool $home=false): array
     {
-        $row = DB::one("SELECT u.status,u.provider,u.university_verified_at,m.role,m.blocked,m.seen_at
+        $extra = $home ? ", (m.seen_at IS NULL OR m.seen_at<NOW()-INTERVAL 30 SECOND) AS needs_seen,
+            EXISTS(SELECT 1 FROM market_contact_profiles p WHERE p.user_id=u.id) AS profile_ready,
+            (SELECT COUNT(*) FROM market_readers r JOIN market_order_events e ON e.order_id=r.order_id
+              AND e.seq>r.seen_seq WHERE r.user_id=u.id AND (e.recipient IS NULL OR e.recipient=u.id)
+              AND NOT(e.actor_user_id <=> u.id)) AS unread" : '';
+        $row = DB::one("SELECT u.status,u.provider,u.university_verified_at,m.role,m.blocked,m.seen_at $extra
             FROM users u LEFT JOIN market_members m ON m.user_id=u.id WHERE u.id=?".($lock?' FOR SHARE':''), [$id]);
         if (!$row || $row['provider'] !== 'bars' || !$row['university_verified_at'] || $row['status'] !== 'active') {
             self::unavailable();
@@ -94,17 +99,19 @@ final class Market
         }
         return $row;
     }
-    public static function home(string $user): array
+    public static function home(string $user, bool $categories = true): array
     {
-        DB::run('INSERT INTO market_members(user_id,seen_at) VALUES(?,NOW(6))
-            ON DUPLICATE KEY UPDATE seen_at=IF(seen_at IS NULL OR seen_at<NOW()-INTERVAL 30 SECOND,NOW(6),seen_at)',[$user]);
-        $m = self::member($user);
+        $m = self::member($user, home: true);
+        if ($m['needs_seen']) {
+            DB::run('INSERT INTO market_members(user_id,seen_at) VALUES(?,NOW(6))
+                ON DUPLICATE KEY UPDATE seen_at=IF(seen_at IS NULL OR seen_at<NOW()-INTERVAL 30 SECOND,NOW(6),seen_at)', [$user]);
+        }
         return [
-            'role'=>$m['blocked']?'student':$m['role'], 'blocked'=>(bool)$m['blocked'],
-            'profileReady'=>MarketProfiles::ready($user),
-            'categories'=>DB::all("SELECT id,name FROM market_categories WHERE state='open' ORDER BY name"),
-            'unread'=>(int)DB::one("SELECT COUNT(*) n FROM market_readers r JOIN market_order_events e ON e.order_id=r.order_id
-                AND e.seq>r.seen_seq WHERE r.user_id=? AND (e.recipient IS NULL OR e.recipient=?) AND NOT(e.actor_user_id <=> ?)",[$user,$user,$user])['n']
+            'role' => $m['blocked'] ? 'student' : $m['role'],
+            'blocked' => (bool) $m['blocked'],
+            'profileReady' => (bool) $m['profile_ready'],
+            ...($categories ? ['categories' => DB::all("SELECT id,name FROM market_categories WHERE state='open' ORDER BY name")] : []),
+            'unread' => (int) $m['unread'],
         ];
     }
     public static function date(mixed $value): string

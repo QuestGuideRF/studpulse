@@ -212,7 +212,7 @@ foreach (
     if (str_starts_with($route, '/rating/group')) {
         $op['security'] = [['cookieAuth' => []]];
         $op['description'] = match ($route) {
-            '/rating/group' => 'Рейтинг подтверждённой группы за текущий семестр включает студентов из ведомости без аккаунта StudPulse. Для среднего используется опубликованный балл либо среднее доступных текущих баллов дисциплин. studyRating содержит сохранённый учебный рейтинг БАРС или null.',
+            '/rating/group' => 'Рейтинг подтверждённой группы за текущий семестр включает студентов из ведомости без аккаунта StudPulse. Для среднего балла и места приоритет имеют выставленные числовые КМ. Если их нет, рейтинг использует средний балл из групповой ведомости или среднее её текущих баллов по дисциплинам. averageSource указывает источник (assessments, bars_report, bars_current) либо null. studyRating содержит сохранённый учебный рейтинг БАРС или null.',
             '/rating/group/subject' => 'Рейтинг подтверждённой группы по выбранному предмету. score содержит текущий балл БАРС или null, grades — сохранённые оценки по предмету. Одинаковые баллы получают одинаковое место.',
             '/rating/group/report' => 'Обновить ведомость подтверждённой группы. БАРС проверяет полномочия старосты или заместителя. При успешном обновлении сохраняются источник и время, при ошибке остаются прежние оценки.',
             '/rating/group/me' => 'Личная карточка из БАРС с доступными оценками и прогрессом. fresh=1 принудительно обновляет ведомость.',
@@ -891,7 +891,7 @@ $schemas = [
         'type' => 'object',
         'required' => ['data', 'error', 'meta'],
         'properties' => [
-            'data' => [],
+            'data' => (object) [],
             'error' => ['type' => 'null'],
             'meta' => [
                 'type' => 'object',
@@ -1458,12 +1458,102 @@ foreach (
         unset($content);
     }
 }
+// Дополнительные представления не изменяют исходный контракт без параметров.
+foreach ([
+    'privacy/export' => ['download' => ['1']],
+    'grades' => ['view' => ['cards']],
+    'rating' => ['view' => ['cards']],
+    'attendance' => ['view' => ['cards']],
+    'settings' => ['view' => ['account'], 'preferences' => ['0', '1']],
+    'homework' => ['view' => ['cards', 'offline']],
+    'library' => ['view' => ['cards', 'picker', 'directory'], 'mine' => ['1']],
+    'notifications' => ['counts' => ['1'], 'journal' => ['1']],
+    'session' => ['journal' => ['defer']],
+    'notifications/unread' => ['journal' => ['1']],
+    'market/listings' => ['favorites' => ['1']],
+    'market/home' => ['include' => ['catalog'], 'categories' => ['0','1']],
+    'mail/inbox' => ['scan' => ['1'], 'after' => null],
+] as $route => $fields) {
+    $operation =& $paths['/api/v1/' . $route]['get'];
+    foreach ($fields as $name => $values) {
+        if (in_array($name, array_column($operation['parameters'] ?? [], 'name'), true)) continue;
+        $operation['parameters'][] = [
+            'in' => 'query', 'name' => $name,
+            'schema' => $values ? ['type' => 'string', 'enum' => $values] : ['type' => 'string', 'maxLength' => 48],
+        ];
+    }
+    unset($operation);
+}
+$paths['/api/v1/homework']['get']['parameters'][] = [
+    'in' => 'query', 'name' => 'q', 'schema' => ['type' => 'string', 'maxLength' => 100],
+];
+foreach ($paths['/api/v1/market/listings']['get']['parameters'] as $filter) {
+    if ($filter['in'] === 'query') $paths['/api/v1/market/home']['get']['parameters'][] = $filter;
+}
+
+$gradesSchema = [
+    'type' => 'object', 'required' => ['items', 'source', 'observedAt'],
+    'properties' => [
+        'items' => ['type' => 'array', 'items' => ['type' => 'object']],
+        'source' => ['type' => 'string'],
+        'observedAt' => ['type' => ['string', 'null']],
+        'details' => ['type' => 'object'],
+    ],
+];
+foreach ([
+    'grades' => $gradesSchema,
+    'session' => [
+        'type' => 'object', 'required' => ['user', 'csrf'],
+        'properties' => [
+            'user' => ['type' => ['object', 'null']],
+            'csrf' => ['type' => ['string', 'null']],
+            'settings' => ['type' => 'object'],
+        ],
+    ],
+    'sync/refresh' => [
+        'type' => 'object', 'required' => ['status', 'message'],
+        'properties' => [
+            'status' => ['type' => 'string', 'enum' => ['connected', 'stale', 'BLOCKED_EXTERNAL']],
+            'message' => ['type' => 'string'],
+            'grades' => $gradesSchema,
+        ],
+    ],
+] as $route => $dataSchema) {
+    $method = $route === 'sync/refresh' ? 'post' : 'get';
+    $paths['/api/v1/' . $route][$method]['responses']['200']['content']['application/json']['schema'] = [
+        'allOf' => [
+            ['$ref' => '#/components/schemas/Envelope'],
+            ['type' => 'object', 'properties' => ['data' => $dataSchema]],
+        ],
+    ];
+}
+
+$export =& $paths['/api/v1/privacy/export']['get'];
+$export['description'] = 'При download=1 возвращается файл JSON с данными текущего пользователя без оболочки ответа.';
+$export['responses']['200']['content']['application/json']['schema'] = [
+    'oneOf' => [
+        ['$ref' => '#/components/schemas/Envelope'],
+        ['type' => 'object', 'required' => ['format','version','exportedAt'],
+         'properties' => ['format' => ['const' => 'studpulse-personal-export'], 'version' => ['const' => 1]]],
+    ],
+];
+unset($export);
+$paths['/api/v1/mail/inbox']['get']['description'] = 'Поиск по заголовкам ограничен 400 письмами за запрос. Параметр scan=1 поддерживается для совместимости. Передайте nextScan как after для продолжения с теми же фильтрами, в том числе после пустой порции.';
+$paths['/api/v1/notifications']['get']['description'] = 'При counts=1 поле unread содержит счётчики и последние уведомления.';
+$paths['/api/v1/market/home']['get']['description'] = 'При include=catalog возвращает также catalog с фильтрами и пагинацией /market/listings. При categories=0 справочник не включается.';
+$paths['/api/v1/sync/refresh']['post']['requestBody']['content']['application/json']['schema'] = [
+    'type' => 'object', 'properties' => ['view' => ['type' => 'string', 'enum' => ['cards']]],
+];
+$paths['/api/v1/sync/refresh']['post']['description'] = 'При view=cards успешное обновление возвращает grades. Повторная квитанция может не содержать ведомость.';
+$paths['/api/v1/mail/sync']['post']['requestBody']['content']['application/json']['schema']['properties'] += [
+    'automatic' => ['type' => 'boolean'], 'checked' => ['type' => ['string', 'null']],
+];
 echo json_encode(
     [
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '0.1.0',
+            'version' => '125',
             'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
         ],
         'servers' => [['url' => '/']],

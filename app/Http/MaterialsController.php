@@ -189,11 +189,30 @@ final class MaterialsController
             $w .= ' AND m.visibility=?';
             $p[] = $_GET['visibility'];
         }
+        if (($_GET['mine'] ?? '') === '1') {
+            $w .= ' AND m.owner_user_id=?';
+            $p[] = $a->user['id'];
+        }
+        $view = $_GET['view'] ?? '';
+        $select = match ($view) {
+            'picker' => 'SELECT m.id,m.title FROM materials m',
+            'directory' => 'SELECT m.id,m.title,u.display_name AS author_name FROM materials m JOIN users u ON u.id=m.owner_user_id',
+            default => null,
+        };
+        if ($select === null) {
+            $cards = $view === 'cards';
+            $fields = $cards ? 'm.id,m.title,m.category,m.created_at,m.library_teacher' : 'm.*,g.canonical_code AS group_code';
+            $count = $cards
+                ? "EXISTS(SELECT 1 FROM material_files mf WHERE mf.material_id=m.id AND mf.file_status<>'deleted')"
+                : "(SELECT COUNT(*) FROM material_files mf WHERE mf.material_id=m.id AND mf.file_status<>'deleted')";
+            $select = "SELECT $fields,u.display_name AS author_name,COALESCE(s.title,m.course_title) AS subject_title,
+                $count AS file_count,
+                (SELECT MIN(cm.start_at) FROM material_lessons ml JOIN class_meetings cm ON cm.id=ml.meeting_id WHERE ml.material_id=m.id) AS lesson_start
+                FROM materials m JOIN users u ON u.id=m.owner_user_id LEFT JOIN subjects s ON s.id=m.subject_id";
+            if (!$cards) $select .= ' LEFT JOIN academic_groups g ON g.id=m.group_id';
+        }
         $rows = DB::all(
-            "SELECT m.*,u.display_name AS author_name,COALESCE(s.title,m.course_title) AS subject_title,g.canonical_code AS group_code,
-            (SELECT COUNT(*) FROM material_files mf WHERE mf.material_id=m.id AND mf.file_status<>'deleted') AS file_count,
-            (SELECT MIN(cm.start_at) FROM material_lessons ml JOIN class_meetings cm ON cm.id=ml.meeting_id WHERE ml.material_id=m.id) AS lesson_start
-            FROM materials m JOIN users u ON u.id=m.owner_user_id LEFT JOIN subjects s ON s.id=m.subject_id LEFT JOIN academic_groups g ON g.id=m.group_id
+            "$select
             WHERE $scope AND m.deleted_at IS NULL $w ORDER BY m.id LIMIT "
                 . ($limit + 1),
             $p
@@ -336,7 +355,7 @@ final class MaterialsController
                 $subject['id'] ?? null,
                 $visibility,
                 Input::text($r->body, 'title'),
-                Input::text($r->body, 'description', 50000, false),
+                Input::text($r->body, 'description', 50000, false, 65535),
                 $category,
                 $course === '' ? null : $course,
                 $track['subject'] ?? null,
@@ -367,7 +386,7 @@ final class MaterialsController
     {
         $material = Access::material($a, $id, true, lock: true);
         $title = array_key_exists('title', $r->body) ? Input::text($r->body, 'title') : $material['title'];
-        $description = array_key_exists('description', $r->body) ? Input::text($r->body, 'description', 50000, false) : $material['description'];
+        $description = array_key_exists('description', $r->body) ? Input::text($r->body, 'description', 50000, false, 65535) : $material['description'];
         $category = $this->category($r->body['category'] ?? $material['category']);
         DB::run(
             'UPDATE materials SET title=?,description=?,category=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?',

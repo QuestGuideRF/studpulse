@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Http;
 use StudPulse\Database\DB;
-use StudPulse\Bars\AcademicWatch;
+use StudPulse\Bars\{AcademicWatch, BarsJournal};
 use StudPulse\Domain\{Input, Notices};
 use StudPulse\Integrations\WebPush;
 use StudPulse\Integrations\{MpeiMailbox, MpeiMailConnections};
@@ -57,7 +57,11 @@ final class NotificationController
             }
         }
         unset($row);
-        return ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null];
+        $result = ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null];
+        if (($_GET['counts'] ?? '') === '1') {
+            $result['unread'] = $this->unread($a);
+        }
+        return $result;
     }
     public function unread(Auth $a): array
     {
@@ -68,6 +72,15 @@ final class NotificationController
         if ($a->apiToken || !$a->session) {
             $result['count'] = (int) DB::one($count, $params)['total'];
             return $result;
+        }
+        // При запуске учебной вкладки клиент заполняет меню вместе со счётчиками после показа данных.
+        if (($_GET['journal'] ?? '') === '1') {
+            $group = $a->membership['canonical_code'] ?? '';
+            $result['menu'] = [
+                'userId' => $user,
+                'journal' => $a->publicJournal(),
+                'journalHeadman' => $group !== '' ? BarsJournal::cachedHeadman($group) : null,
+            ];
         }
         $mailbox = null;
         if (MpeiMailbox::available()) {

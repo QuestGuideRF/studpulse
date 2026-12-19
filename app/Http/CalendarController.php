@@ -98,7 +98,7 @@ final class CalendarController
             throw new ApiError(410, 'FEED_EXPIRED', 'Подписка недоступна.');
         }
         $homework = $row['include_homework'] && $a->membership ? DB::all(
-            'SELECT * FROM homework WHERE group_id=? AND term_id=? AND deleted_at IS NULL AND due_at>=? AND due_at<?',
+            'SELECT id,title,due_at,updated_at,revision FROM homework WHERE group_id=? AND term_id=? AND deleted_at IS NULL AND due_at>=? AND due_at<?',
             [$a->membership['group_id'], $a->membership['term_id'], $from, $to]
         ) : [];
         header('Content-Type: text/calendar; charset=utf-8');

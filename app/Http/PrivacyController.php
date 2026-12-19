@@ -13,6 +13,63 @@ final class PrivacyController
     public function export(Auth $a): array
     {
         $a->browserOnly(true);
+        $sections = $this->sections($a);
+        if (($_GET['download'] ?? '') === '1') {
+            self::download($sections);
+        }
+        foreach ($sections as $name => $value) {
+            if ($value instanceof \Generator) {
+                $sections[$name] = iterator_to_array($value, false);
+            }
+        }
+        return $sections;
+    }
+    // Готовим файл до отправки заголовков. При ошибке БД или расшифровки
+    // клиент получит штатную ошибку API, а не обрезанный файл.
+    private static function download(array $sections): never
+    {
+        $file = fopen('php://temp/maxmemory:2097152', 'w+b');
+        if (!$file) {
+            throw new \RuntimeException('Не удалось подготовить выгрузку');
+        }
+        try {
+            $flags = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR;
+            $write = static function (string $chunk) use ($file): void {
+                if (fwrite($file, $chunk) !== strlen($chunk)) {
+                    throw new \RuntimeException('Ошибка записи выгрузки');
+                }
+            };
+            $separator = '{';
+            foreach ($sections as $name => $value) {
+                $write($separator . json_encode($name, $flags) . ':');
+                $separator = ',';
+                if (!$value instanceof \Generator) {
+                    $write(json_encode($value, $flags));
+                    continue;
+                }
+                $write('[');
+                $comma = '';
+                foreach ($value as $row) {
+                    $write($comma . json_encode($row, $flags));
+                    $comma = ',';
+                }
+                $write(']');
+            }
+            $write('}');
+            if (!rewind($file)) {
+                throw new \RuntimeException('Ошибка чтения выгрузки');
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Disposition: attachment; filename="studpulse-personal-export.json"');
+            header('Cache-Control: private, no-store');
+            fpassthru($file);
+        } finally {
+            fclose($file);
+        }
+        exit;
+    }
+    private function sections(Auth $a): array
+    {
         $user = $a->user['id'];
         $records = [];
         $owned = [
@@ -52,11 +109,7 @@ final class PrivacyController
         ];
         foreach ($owned as $key => [$table, $column]) {
             $fields = $owned[$key][2] ?? '*';
-            $records[$key] = DB::all("SELECT $fields FROM $table WHERE $column=?", [$user]);
-        }
-        $drafts = [];
-        foreach (DB::all('SELECT id,mailbox_key FROM mpei_mail_drafts WHERE user_id=?', [$user]) as $draft) {
-            $drafts[] = MpeiMailDrafts::get([$user, $draft['mailbox_key']], $draft['id']);
+            $records[$key] = DB::stream("SELECT $fields FROM $table WHERE $column=?", [$user]);
         }
         return [
             'format' => 'studpulse-personal-export',
@@ -70,41 +123,41 @@ final class PrivacyController
                 JSON_THROW_ON_ERROR
             ),
             ...$records,
-            'marketReviews' => DB::all('SELECT rating,comment,created_at FROM market_reviews WHERE author_user_id=?',[$user]),
-            'marketOrders' => DB::all(
+            'marketReviews' => DB::stream('SELECT rating,comment,created_at FROM market_reviews WHERE author_user_id=?',[$user]),
+            'marketOrders' => DB::stream(
                 'SELECT id,listing_id,title,description,price,due_at,status,accepted_at,created_at,updated_at
             FROM market_orders o WHERE customer_user_id=? OR (performer_user_id=? AND (status<>\'archived\' OR kind=\'task\' OR accepted_at IS NOT NULL
                 OR EXISTS(SELECT 1 FROM market_readers r WHERE r.order_id=o.id AND r.user_id=o.performer_user_id)))',
                 [$user, $user]
             ),
             'marketContacts' => MarketProfiles::export($user),
-            'marketPaymentTerms' => DB::all(
+            'marketPaymentTerms' => DB::stream(
                 "SELECT t.order_id,t.pattern,t.method,t.advance,t.note,t.agreed_at,t.disputed,t.refund_amount,t.refund_agreed
                  FROM market_direct_terms t JOIN market_orders o ON o.id=t.order_id
                  WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
             ),
-            'marketTransferMarks' => DB::all(
+            'marketTransferMarks' => DB::stream(
                 "SELECT t.order_id,t.phase,t.attempt,t.amount,t.state,t.sent_at,t.confirmed_at
                  FROM market_direct_transfers t JOIN market_orders o ON o.id=t.order_id
                  WHERE o.customer_user_id=? OR o.performer_user_id=?", [$user,$user]
             ),
-            'marketEvents' => DB::all(
+            'marketEvents' => DB::stream(
                 'SELECT order_id,event,comment,created_at FROM market_order_events WHERE actor_user_id=?',
                 [$user]
             ),
             'drawCatalog' => (new DrawController())->catalog($a)['items'],
             'drawNotebooks' => DrawController::records($user),
-            'materialFiles' => DB::all(
+            'materialFiles' => DB::stream(
                 'SELECT f.id,f.material_id,f.original_name,f.mime_type,f.size_bytes,f.version,f.file_status,f.created_at
                 FROM material_files f JOIN materials m ON m.id=f.material_id WHERE m.owner_user_id=?',
                 [$user]
             ),
-            'mailFolders' => DB::all(
+            'mailFolders' => DB::stream(
                 'SELECT folder,unread_total,checked_at,scanned_at FROM mpei_mail_folders WHERE user_id=?',
                 [$user]
             ),
             'mailMessages' => MpeiMailCache::exportEnvelopes($user),
-            'mailDrafts' => $drafts,
+            'mailDrafts' => MpeiMailDrafts::exportFor($user),
             'excluded' => [
                 'credentials',
                 'session_and_token_secrets',

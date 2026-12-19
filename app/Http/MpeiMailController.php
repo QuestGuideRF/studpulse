@@ -140,6 +140,10 @@ final class MpeiMailController
         $subject = trim($subject);
         $teacher = strtolower($teacher);
         $filters = compact('folder', 'state', 'teacher', 'subject', 'course', 'page');
+        $filters['after'] = $_GET['after'] ?? '';
+        if (!is_string($filters['after']) || strlen($filters['after']) > 48) {
+            throw new ApiError(422, 'MPEI_MAIL_FILTER', 'Некорректное продолжение поиска.');
+        }
         $connection = $this->connection($auth);
         [$login] = MpeiMailConnections::credentials($connection);
         $this->checkMailbox($login, $_GET['mailbox'] ?? null);
@@ -161,12 +165,16 @@ final class MpeiMailController
     {
         $folder = $this->folder($request->body['folder'] ?? 'inbox');
         $connection = $this->connection($auth);
-        [$login] = MpeiMailConnections::credentials($connection);
+        $credentials = MpeiMailConnections::credentials($connection);
+        [$login] = $credentials;
         $this->checkMailbox($login, $request->body['mailbox'] ?? null);
         $scope = $this->scope($auth, $login, $folder);
         RateLimit::check('mpei-mail-sync:' . $auth->user['id'], 22, 60);
         try {
-            return MpeiMailCache::locked($scope, fn(): array => MpeiMailCache::sync($connection, $scope));
+            return MpeiMailCache::locked($scope, fn(): array => MpeiMailCache::sync(
+                $connection, $scope, $credentials, ($request->body['automatic'] ?? false) === true,
+                is_string($request->body['checked'] ?? null) ? $request->body['checked'] : null
+            ));
         } catch (ApiError $error) {
             if ($error->errorCode === 'MPEI_MAIL_AUTH') {
                 MpeiMailConnections::remove($connection['session_id'], $connection['generation']);

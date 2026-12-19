@@ -408,11 +408,21 @@ final class Auth
                 )
         );
     }
-    /**
-     * Формирует данные пользователя для клиента. Дополнительная проверка журнала включается только там,
-     * где нужны актуальные полномочия.
-     */
-    public function publicUser(bool $checkJournal = false): ?array
+    /** Данные для меню. Доступ к самому журналу проверяет journal() при каждом запросе. */
+    public function publicJournal(): ?array
+    {
+        if (!$this->session || $this->apiToken) {
+            return null;
+        }
+        try {
+            $scope = $this->journal();
+            return ['role' => $scope['role'], 'code' => $scope['canonical_code']];
+        } catch (ApiError $error) {
+            return in_array($error->errorCode, ['JOURNAL_ROLE_REQUIRED', 'BARS_LOGIN_REQUIRED'], true)
+                ? null : ['unavailable' => true];
+        }
+    }
+    public function publicUser(bool $checkJournal = false, bool $deferJournal = false): ?array
     {
         if (!$this->user) {
             return null;
@@ -425,17 +435,8 @@ final class Auth
         $profile = $barsData['profile'] ?? null;
         $barsEmail = $profile['email'] ?? $barsData['studyCache']['grades']['value']['profile']['email'] ?? $barsData['studyCache']['navigation']['value']['profile']['email'] ?? null;
         $barsEmail = filter_var($barsEmail, FILTER_VALIDATE_EMAIL) ?: null;
-        $journal = null;
-        if ($checkJournal && $this->session && !$this->apiToken) {
-            try {
-                $scope = $this->journal();
-                $journal = ['role' => $scope['role'], 'code' => $scope['canonical_code']];
-            } catch (ApiError $error) {
-                if (!in_array($error->errorCode, ['JOURNAL_ROLE_REQUIRED', 'BARS_LOGIN_REQUIRED'], true)) {
-                    $journal = ['unavailable' => true];
-                }
-            }
-        }
+        $pending = $checkJournal && $deferJournal && $profile && $this->session && !$this->apiToken;
+        $journal = $checkJournal && !$pending ? $this->publicJournal() : null;
         $headman = $checkJournal && $this->session && !$this->apiToken && !empty($profile['group']) ? BarsJournal::cachedHeadman($profile['group']) : null;
         $offlineUntil = null;
         if ($this->session && !$this->apiToken) {
@@ -468,6 +469,8 @@ final class Auth
                 'validTo' => $this->membership['valid_to'],
             ] : null,
             'journal' => $journal,
+            ...($pending ? ['journalPending' => true] : []),
+            ...($pending && isset($barsData['navigation']) ? ['barsNavigationReady' => true] : []),
             'journalHeadman' => $headman,
             'offlineUntil' => $offlineUntil,
             'offlineContext' => $this->offlineContext(),

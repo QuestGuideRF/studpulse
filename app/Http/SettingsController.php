@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Http;
 use StudPulse\Database\DB;
+use StudPulse\Integrations\GoogleDrive;
 use StudPulse\Domain\{Preferences, Input, Access, LibraryGroup};
 use StudPulse\Security\{Auth, Crypto};
 /**
@@ -9,8 +10,17 @@ use StudPulse\Security\{Auth, Crypto};
  */
 final class SettingsController
 {
-    public function get(Auth $a): array
+    public function get(Auth $a, ?Request $request = null): array
     {
+        if ($request && ($_GET['view'] ?? '') === 'account') {
+            $a->browserOnly();
+            return [
+                'settings' => ($_GET['preferences'] ?? '') === '0' ? null : $this->get($a),
+                'sessions' => $this->sessions($a),
+                'tokens' => $this->tokens($a),
+                'google' => (new GoogleDrive())->status($a),
+            ];
+        }
         $r = DB::one('SELECT preferences,revision FROM user_preferences WHERE user_id=?', [$a->user['id']]);
         $preferences = $r
             ? Preferences::sanitizeStored(json_decode($r['preferences'], true, 32, JSON_THROW_ON_ERROR))
@@ -41,7 +51,7 @@ final class SettingsController
             throw new ApiError(422, 'REVISION_REQUIRED', 'Укажите версию настроек');
         }
         return DB::transaction(
-            function () use ($a, $p, $rev): array {
+            function () use ($a, $p, $rev, $current): array {
                 $user = $a->user['id'];
                 $encoded = json_encode($p, JSON_THROW_ON_ERROR);
                 $n = $rev === 0 ? DB::run(
@@ -57,14 +67,21 @@ final class SettingsController
                 if (!$n) {
                     throw new ApiError(409, 'VERSION_CONFLICT', 'Настройки изменены на другом устройстве');
                 }
-                if (empty($p['notifications']['academicUpdates'])) {
+                if (!empty($current['notifications']['academicUpdates']) && empty($p['notifications']['academicUpdates'])) {
                     DB::run(
                         'UPDATE bars_academic_watch SET observed_state=NULL,next_check_at=UTC_TIMESTAMP(6) WHERE user_id=? AND resource<>?',
                         [$user, \StudPulse\Bars\RatingHistory::RESOURCE]
                     );
                 }
                 // Успешная запись при revision=0 создаёт версию 1, UPDATE увеличивает её ровно на один.
-                return ['preferences' => Preferences::sanitizeStored($p), 'revision' => $rev + 1];
+                $invalidate = [];
+                if ($current['subgroups'] !== $p['subgroups']) {
+                    $invalidate[] = 'schedule';
+                }
+                if ($current['libraryGroupId'] !== $p['libraryGroupId']) {
+                    $invalidate[] = 'library';
+                }
+                return ['preferences' => Preferences::sanitizeStored($p), 'revision' => $rev + 1, 'invalidate' => $invalidate];
             }
         );
     }

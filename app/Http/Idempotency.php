@@ -82,6 +82,10 @@ final class Idempotency
             }
             $result = $handler();
             $cachedResponse = $result;
+            if ($r->path === '/api/v1/sync/refresh') {
+                // Повтор возвращает статус. Оценки остаются в персональном кеше БАРС.
+                unset($cachedResponse['grades']);
+            }
             if (
                 in_array($r->path, ['/api/v1/widgets', '/api/v1/widgets/access'], true)
                 && is_array($cachedResponse)

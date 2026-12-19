@@ -220,6 +220,13 @@ final class MpeiMailDrafts
     {
         return "$draft:$file:$part:";
     }
+    public static function exportFor(string $user): \Generator
+    {
+        foreach (DB::stream('SELECT user_id,mailbox_key,id,ciphertext,revision,sending,updated_at
+            FROM mpei_mail_drafts WHERE user_id=? ORDER BY id', [$user]) as $row) {
+            yield self::decode($row);
+        }
+    }
     private static function decode(array $row): array
     {
         $data = json_decode(Crypto::decrypt($row['ciphertext']), true, 16, JSON_THROW_ON_ERROR);

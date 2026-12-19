@@ -7,7 +7,7 @@ use StudPulse\Http\ApiError;
  */
 final class Input
 {
-    public static function text(array $data, string $key, int $max = 180, bool $required = true): string
+    public static function text(array $data, string $key, int $max = 180, bool $required = true, ?int $maxBytes = null): string
     {
         if (isset($data[$key]) && !is_string($data[$key])) {
             throw new ApiError(422, 'VALIDATION', 'Некорректное поле: ' . $key);
@@ -15,6 +15,9 @@ final class Input
         $s = trim($data[$key] ?? '');
         if ($required && $s === '' || mb_strlen($s) > $max || str_contains($s, "\0")) {
             throw new ApiError(422, 'VALIDATION', 'Проверьте поле: ' . $key);
+        }
+        if ($maxBytes !== null && strlen($s) > $maxBytes) {
+            throw new ApiError(422, 'VALIDATION', 'Слишком большой объём текста. Сократите описание.');
         }
         return $s;
     }

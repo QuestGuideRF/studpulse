@@ -342,7 +342,7 @@ final class WebPush
      * Обрабатывает ожидающие отправки после записи уведомлений. Итог доставки учитывает доступность
      * подписки и необходимость повторной попытки.
      */
-    public static function deliverPending(): array
+    public static function deliverPending(?float $stopAt = null): array
     {
         $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
         $materials = Notices::materialVisible('n', 'p.user_id');
@@ -388,11 +388,13 @@ final class WebPush
                 AND gm.valid_from<=UTC_TIMESTAMP(6) AND gm.valid_to>UTC_TIMESTAMP(6)
                 AND NOT EXISTS (SELECT 1 FROM headman_attendance_drafts ad
                     WHERE ad.class_draft_id=d.id AND ad.status IN ('recorded','submitted'))))";
+        // Меняем порядок кандидатов каждую минуту. При равенстве сортируем по ID.
         $devices = DB::all(
             "SELECT p.id,MAX(n.type='mpei_mail') AS has_mail $eligible GROUP BY p.id
-            ORDER BY SHA2(CONCAT(p.id,FLOOR(UNIX_TIMESTAMP()/60)),256) LIMIT 100"
+            ORDER BY CRC32(CONCAT(FLOOR(UNIX_TIMESTAMP()/60),p.id)),p.id LIMIT 100"
         );
-        $deadline = microtime(true) + 20;
+        $now = microtime(true);
+        $deadline = min($now + 20, max($now + 4, $stopAt ?? INF));
         $result = [
             'sent' => 0,
             'mailSent' => 0,

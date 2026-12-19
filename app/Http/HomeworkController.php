@@ -60,8 +60,17 @@ final class HomeworkController
         if (($_GET['status'] ?? '') === 'completed') {
             $where .= ' AND hc.user_id IS NOT NULL';
         }
+        // Для офлайн-списка нужны только срок и заголовок. Область доступа и порядок общие.
+        $fields = ($_GET['view'] ?? '') === 'cards'
+            ? 'h.id,h.title,h.due_at,LEFT(h.description,180) AS description'
+            : 'h.*';
+        $select = ($_GET['view'] ?? '') === 'offline'
+            ? 'SELECT h.id,h.title,h.due_at FROM homework h'
+            : 'SELECT ' . $fields . ',COALESCE(s.title,h.ruz_subject_title) AS subject_title,u.display_name AS author_name,
+                (hc.user_id IS NOT NULL) AS completed FROM homework h
+                LEFT JOIN subjects s ON s.id=h.subject_id JOIN users u ON u.id=h.author_user_id';
         $rows = DB::all(
-            "SELECT h.*,COALESCE(s.title,h.ruz_subject_title) AS subject_title,u.display_name AS author_name,(hc.user_id IS NOT NULL) AS completed FROM homework h LEFT JOIN subjects s ON s.id=h.subject_id JOIN users u ON u.id=h.author_user_id LEFT JOIN homework_completions hc ON hc.homework_id=h.id AND hc.user_id=? WHERE $scope AND h.deleted_at IS NULL $where ORDER BY COALESCE(h.due_at,'9999-12-31'),h.id LIMIT "
+            "$select LEFT JOIN homework_completions hc ON hc.homework_id=h.id AND hc.user_id=? WHERE $scope AND h.deleted_at IS NULL $where ORDER BY COALESCE(h.due_at,'9999-12-31'),h.id LIMIT "
                 . ($limit + 1),
             $params
         );
@@ -117,7 +126,7 @@ final class HomeworkController
             throw new ApiError(422, 'SUBJECT_MISMATCH', 'Выберите одну пару или предмет.');
         }
         $title = Input::text($b + ['title' => $old['title'] ?? ''], 'title');
-        $description = Input::text($b + ['description' => $old['description'] ?? ''], 'description', 20000, false);
+        $description = Input::text($b + ['description' => $old['description'] ?? ''], 'description', 20000, false, 65535);
         $dueAt = array_key_exists('dueAt', $b) ? Input::date($b['dueAt']) : $old['due_at'] ?? null;
         return [
             $title,

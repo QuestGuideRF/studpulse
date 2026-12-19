@@ -52,7 +52,10 @@ final class Router
         $auth = new Auth($r);
         if ($r->path === '/api/v1/session' && $r->method === 'GET') {
             $auth->refreshBarsMembership();
-            $session = ['user' => $auth->publicUser(true), 'csrf' => $auth->csrf()];
+            $session = [
+                'user' => $auth->publicUser(true, deferJournal: ($_GET['journal'] ?? '') === 'defer'),
+                'csrf' => $auth->csrf(),
+            ];
             if (($_GET['settings'] ?? '') === '1' && $auth->session && $auth->user) {
                 $session['settings'] = (new SettingsController())->get($auth);
             }
@@ -73,6 +76,11 @@ final class Router
                 continue;
             }
             $auth->require($scope);
+            // Открытая вкладка Draw может пережить замену сессионной cookie другой вкладкой.
+            $drawOwner = $r->header('X-Draw-Owner');
+            if ($drawOwner !== '' && $drawOwner !== $auth->user['id']) {
+                throw new ApiError(403, 'DRAW_OWNER', 'Аккаунт Draw изменился. Откройте блокноты заново.');
+            }
             if (str_starts_with($pattern, '/market/')) {
                 \StudPulse\Domain\Market::student($auth);
             }
@@ -165,6 +173,7 @@ final class Router
                         '/materials/{id}/drive',
                         '/push/test',
                         '/notifications/refresh',
+                        '/sync/refresh',
                         '/rating/group/report',
                         '/mail/connection',
                         '/mail/send',
@@ -226,7 +235,7 @@ final class Router
         $flags = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR;
         $json = json_encode($data, $flags);
         if ($campus || $r->method === 'GET' && $status === 200 && preg_match(
-            '~^/api/v1/(?:schedule|grades|subjects|rating|rating/group(?:/me|/subject)?|library(?:/subjects)?|materials/[a-f0-9-]{36})$~iD',
+            '~^/api/v1/(?:schedule|grades|attendance|subjects|rating|rating/group(?:/me|/subject)?|library(?:/subjects)?|materials/[a-f0-9-]{36})$~iD',
             $r->path
         )) {
             $etag = '"' . hash('sha256', $json) . '"';

@@ -26,6 +26,8 @@ final class DriveSyncWorker
     private string $bearer;
     private string $actor;
     private array $folderMetadata = [];
+    // Подсказка только для перехода к индивидуальной проверке. Отсутствие связи не кешируем.
+    private array $linkedRemovals = [];
     private const LINK_BATCH = 24;
     private const RECOVERY_BATCH = 6;
     public const UNLINKED_PENDING = "e.state='pending' AND e.material_id IS NULL AND e.local_file_id IS NULL
@@ -455,7 +457,36 @@ final class DriveSyncWorker
             }
             return ['linked', ['token' => $state['token'], 'reindex' => $state['reindex'] ?? false]];
         }
+        // Несвязанные удаления не меняют Drive или библиотеку. Проверяем непрерывную
+        // группу одним чтением. Перед первым связанным объектом оставляем точку возобновления.
         $id = DriveSync::id($change['fileId']);
+        if (!empty($change['removed']) && !isset($this->linkedRemovals[$id])) {
+            $removed = [];
+            for ($i = $index; $i < $index + 40 && !empty($state['batch'][$i]['removed']); ++$i) {
+                $remote = $i === $index ? $id : DriveSync::id($state['batch'][$i]['fileId']);
+                if ($remote === $this->root['folder_id']) break;
+                $removed[] = $remote;
+            }
+            if (count($removed) > 1) {
+                $ids = array_values(array_unique($removed));
+                $marks = implode(',', array_fill(0, count($ids), '?'));
+                $parameters = [$this->root['id'], ...$ids];
+                $this->linkedRemovals = array_column(DB::all(
+                    "SELECT remote_id FROM drive_sync_entries WHERE root_id=? AND remote_id IN ($marks)
+                     UNION ALL SELECT remote_id FROM drive_sync_folders WHERE root_id=? AND remote_id IN ($marks)",
+                    [...$parameters, ...$parameters]
+                ), 'remote_id', 'remote_id');
+                foreach ($removed as $remote) {
+                    if (isset($this->linkedRemovals[$remote])) break;
+                    unset($this->folderMetadata[$remote]);
+                    ++$index;
+                }
+                if ($index !== ($state['index'] ?? 0)) {
+                    $state['index'] = $index;
+                    return ['changes', $state];
+                }
+            }
+        }
         $state['index'] = $index + 1;
         if ($id === $this->root['folder_id']) {
             if (!empty($change['removed']) || !empty($change['file']['trashed'])) {

@@ -95,6 +95,25 @@ final class MpeiMailCache
         $skip = $filters['page'] * self::PAGE_SIZE;
         $chunk = $checks ? 100 : self::PAGE_SIZE + 1;
         $after = null;
+        // При переходе по старой ссылке с номером страницы курсор переносит остаток пропуска.
+        $remaining = 400;
+        $next = null;
+        if ($checks) {
+            if (($filters['after'] ?? '') !== '') {
+                if (!preg_match('/^(inbox|sent):([1-9][0-9]{0,9}):([1-9][0-9]{0,9})(?::([0-9]{1,6}))?$/D', $filters['after'], $match)
+                    || (!$hidden && $match[1] !== $folder)) {
+                    throw new ApiError(422, 'MPEI_MAIL_FILTER', 'Некорректное продолжение поиска.');
+                }
+                $skip = (int) ($match[4] ?? 0);
+                $after = DB::one(
+                    'SELECT m.received_at,m.uid,m.folder FROM mpei_mail_messages m JOIN mpei_mail_folders f
+                    USING (user_id,mailbox_key,folder,uid_validity)
+                    WHERE m.user_id=? AND m.mailbox_key=? AND m.folder=? AND m.uid_validity=? AND m.uid=?',
+                    [$user, $mailbox, $match[1], $match[2], $match[3]]
+                );
+                if (!$after) throw new ApiError(409, 'MPEI_MAIL_CURSOR', 'Состав папки изменился. Начните поиск заново.');
+            }
+        }
         $offset = $checks ? '' : ' OFFSET ' . $skip;
         do {
             $seek = '';
@@ -109,6 +128,7 @@ final class MpeiMailCache
                 }
                 array_push($bindings, $after['uid'], $after['uid'], $after['folder']);
             }
+            if ($checks && $remaining === 0) $chunk = 1;
             $rows = DB::all(
                 "SELECT m.folder,m.uid_validity,m.uid,m.unread,m.flagged,m.envelope,m.received_at $condition$seek
                 ORDER BY m.received_at DESC,m.uid DESC,m.folder LIMIT $chunk$offset",
@@ -122,6 +142,14 @@ final class MpeiMailCache
                     (int) $row['uid_validity'],
                     (int) $row['uid'],
                 ];
+                if ($checks && ($remaining === 0 || count($items) === self::PAGE_SIZE)) {
+                    $next = $last . ($skip ? ':' . $skip : '');
+                    break 2;
+                }
+                if ($checks) {
+                    $last = implode(':', [$row['folder'], $key[3], $key[4]]);
+                    --$remaining;
+                }
                 $item = self::unseal($row['envelope'], $key);
                 if ($checks && !self::matches($item, $filters)) {
                     continue;
@@ -144,11 +172,13 @@ final class MpeiMailCache
         } while ($checks && count($rows) === $chunk && count($items) <= self::PAGE_SIZE);
         return [
             'items' => array_slice($items, 0, self::PAGE_SIZE),
-            'hasMore' => count($items) > self::PAGE_SIZE,
+            'hasMore' => $next !== null || count($items) > self::PAGE_SIZE,
+            'nextScan' => $next,
             'hasUnread' => $validity > 0 && (bool) $state['has_unread'],
             'uidValidity' => $validity,
             'synchronized' => $hidden || $validity > 0,
             'complete' => $hidden || $validity > 0 && (int) $state['scan_before'] === 0,
+            'checked' => $state['checked_at'] ?? null,
             'lastSyncedAt' => isset($state['checked_at']) ? gmdate('c', strtotime($state['checked_at'] . ' UTC')) : null,
         ];
     }
@@ -220,7 +250,7 @@ final class MpeiMailCache
                     $envelope['preview'] = mb_substr(trim(preg_replace('/\s+/u', ' ', $message['text'])), 0, 180);
                     self::saveEnvelopes($scope, $key[3], [$envelope]);
                     DB::run(
-                        'UPDATE mpei_mail_folders SET uid_validity=? WHERE user_id=? AND mailbox_key=? AND folder=?',
+                        'UPDATE mpei_mail_folders SET uid_validity=?,checked_at=NULL WHERE user_id=? AND mailbox_key=? AND folder=?',
                         [$key[3], ...$scope]
                     );
                 }
@@ -252,10 +282,21 @@ final class MpeiMailCache
             [$cipher, ...$key]
         );
     }
-    public static function sync(array $connection, array $scope): array
-    {
-        [$login, $password] = MpeiMailConnections::credentials($connection);
+    public static function sync(
+        array $connection,
+        array $scope,
+        #[\SensitiveParameter] array $credentials,
+        bool $automatic = false,
+        ?string $checked = null
+    ): array {
+        [$login, $password] = $credentials;
         $state = self::state($scope);
+        if ($automatic && !empty($state['checked_at']) && !empty($state['scanned_at'])
+            && empty($state['scan_before']) && strtotime($state['checked_at'] . ' UTC') > time() - 30
+            && strtotime($state['next_sync_at'] . ' UTC') > time()) {
+            return ['more' => false, 'unread' => $state['unread_total'], 'uidValidity' => (int) $state['uid_validity'],
+                'checked' => $state['checked_at'], 'unchanged' => $checked === $state['checked_at']];
+        }
         $cursor = [
             'validity' => (int) ($state['uid_validity'] ?? 0),
             'nextUid' => (int) ($state['next_uid'] ?? 0),
@@ -268,16 +309,21 @@ final class MpeiMailCache
             $password,
             ['folder' => $scope[2], 'cursor' => $cursor, 'rescan' => $rescan]
         );
+        return self::applyBatch($connection, $scope, $batch, $state, $checked);
+    }
+    private static function applyBatch(array $connection, array $scope, array $batch, ?array $state, ?string $checked): array
+    {
         $validity = (int) $batch['uidValidity'];
-        $saved = DB::transaction(
-            static function () use ($connection, $scope, $batch, $validity): bool {
+        $now = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s.u');
+        $changed = DB::transaction(
+            static function () use ($connection, $scope, $batch, $validity, $now, $state): bool {
                 if (!self::active($connection, $scope[0])) {
-                    return false;
+                    throw new ApiError(403, 'MPEI_MAIL_CONNECT', 'Подключение к почте уже завершено.');
                 }
                 if ($batch['range'][0] <= $batch['range'][1]) {
                     $uids = array_map('intval', $batch['uids']);
                     $keep = $uids ? ' AND uid NOT IN (' . implode(',', $uids) . ')' : '';
-                    DB::run(
+                    $removed = DB::run(
                         'DELETE FROM mpei_mail_messages WHERE user_id=? AND mailbox_key=? AND folder=?
                     AND (uid_validity<>? OR (uid BETWEEN ? AND ?'
                             . $keep
@@ -285,7 +331,7 @@ final class MpeiMailCache
                         [...$scope, $validity, ...$batch['range']]
                     );
                 } else {
-                    DB::run(
+                    $removed = DB::run(
                         'DELETE FROM mpei_mail_messages WHERE user_id=? AND mailbox_key=? AND folder=? AND uid_validity<>?',
                         [...$scope, $validity]
                     );
@@ -294,23 +340,27 @@ final class MpeiMailCache
                 DB::run(
                     'INSERT INTO mpei_mail_folders(user_id,mailbox_key,folder,uid_validity,next_uid,scan_before,
                         unread_total,checked_at,scanned_at,next_sync_at)
-                     VALUES(?,?,?,?,?,?,?,UTC_TIMESTAMP(6),IF(?,UTC_TIMESTAMP(6),NULL),
+                     VALUES(?,?,?,?,?,?,?,?,IF(?,UTC_TIMESTAMP(6),NULL),
                         DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 MINUTE)) AS incoming
                      ON DUPLICATE KEY UPDATE
                         scanned_at=IF(mpei_mail_folders.uid_validity=incoming.uid_validity,
                             COALESCE(incoming.scanned_at,mpei_mail_folders.scanned_at),incoming.scanned_at),
                         uid_validity=incoming.uid_validity,next_uid=incoming.next_uid,scan_before=incoming.scan_before,
                         unread_total=incoming.unread_total,checked_at=incoming.checked_at,next_sync_at=incoming.next_sync_at',
-                    [...$scope, $validity, $batch['nextUid'], $batch['scanBefore'], $batch['unread'], (int) $batch['scanCompleted']]
+                    [...$scope, $validity, $batch['nextUid'], $batch['scanBefore'], $batch['unread'], $now, (int) $batch['scanCompleted']]
                 );
-                self::saveEnvelopes($scope, $validity, $batch['items']);
-                return true;
+                $sameFolder = $state !== null && $validity === (int) ($state['uid_validity'] ?? 0);
+                $written = self::saveEnvelopes($scope, $validity, $batch['items'], $sameFolder);
+                return !$sameFolder || $written || $removed->rowCount() > 0
+                    || (int) $state['scan_before'] !== (int) $batch['scanBefore']
+                    || (int) $state['unread_total'] !== (int) $batch['unread'];
             }
         );
-        if (!$saved) {
-            throw new ApiError(403, 'MPEI_MAIL_CONNECT', 'Подключение к почте уже завершено.');
-        }
-        return ['more' => $batch['more'], 'unread' => $batch['unread'], 'uidValidity' => $validity];
+        return [
+            'more' => $batch['more'], 'unread' => $batch['unread'], 'uidValidity' => $validity,
+            'checked' => $now,
+            'unchanged' => !$changed && $checked !== null && $checked === ($state['checked_at'] ?? null),
+        ];
     }
     /**
      * Выполняет поставленное в очередь обновление в пределах времени прохода и сохраняет состояние для
@@ -365,7 +415,7 @@ final class MpeiMailCache
                         || !isset($state['checked_at'])
                         || strtotime($state['checked_at'] . ' UTC') <= time() - 20 * 60
                     ) {
-                        self::sync($job, $scope);
+                        self::sync($job, $scope, $credentials);
                     } else {
                         DB::run(
                             'UPDATE mpei_mail_folders SET next_sync_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 20 MINUTE) WHERE user_id=? AND mailbox_key=? AND folder=?',
@@ -413,8 +463,8 @@ final class MpeiMailCache
              VALUES(?,?,?,?,UTC_TIMESTAMP(6)) AS incoming
              ON DUPLICATE KEY UPDATE next_sync_at=incoming.next_sync_at,
                 unread_total=COALESCE(incoming.unread_total,mpei_mail_folders.unread_total),
-                checked_at=IF(uid_validity<>?,NULL,checked_at)',
-            [...$scope, $scope[2] === 'inbox' ? $unread : null, $validity]
+                checked_at=NULL',
+            [...$scope, $scope[2] === 'inbox' ? $unread : null]
         );
         DB::run(
             'UPDATE mpei_mail_messages SET unread=0 WHERE user_id=? AND mailbox_key=? AND folder=?
@@ -454,11 +504,17 @@ final class MpeiMailCache
         );
         if ($delta !== 0) {
             DB::run(
-                'UPDATE mpei_mail_folders SET unread_total=GREATEST(0,CAST(unread_total AS SIGNED)+?)
+                'UPDATE mpei_mail_folders SET checked_at=NULL,unread_total=GREATEST(0,CAST(unread_total AS SIGNED)+?)
                 WHERE user_id=? AND mailbox_key=? AND folder=?',
                 [$delta, ...$scope]
             );
+        } else {
+            self::invalidateList($scope);
         }
+    }
+    private static function invalidateList(array $scope): void
+    {
+        DB::run('UPDATE mpei_mail_folders SET checked_at=NULL WHERE user_id=? AND mailbox_key=? AND folder=?', $scope);
     }
     public static function setVisible(array $key, bool $visible): void
     {
@@ -473,6 +529,7 @@ final class MpeiMailCache
             'UPDATE mpei_mail_messages SET visible=? WHERE user_id=? AND mailbox_key=? AND folder=? AND uid_validity=? AND uid=?',
             [(int) $visible, ...$key]
         );
+        self::invalidateList(array_slice($key, 0, 3));
     }
     private static function ensureFolder(array $scope): void
     {
@@ -498,35 +555,50 @@ final class MpeiMailCache
             $key
         );
     }
-    private static function saveEnvelopes(array $scope, int $validity, array $items): void
+    private static function saveEnvelopes(array $scope, int $validity, array $items, bool $compare = false): bool
     {
-        // В одной порции IMAP до 40 заголовков. Скрытие и кеш тела остаются локальными.
+        if (!$items) return false;
+        // Сравниваем только текущую порцию. Повторное шифрование даже тех же
+        // заголовков создаёт другие байты и лишнюю запись InnoDB.
+        $existing = [];
+        if ($compare) {
+            $marks = implode(',', array_fill(0, count($items), '?'));
+            $existing = array_column(DB::all(
+                "SELECT uid,unread,flagged,envelope FROM mpei_mail_messages
+                 WHERE user_id=? AND mailbox_key=? AND folder=? AND uid_validity=? AND uid IN ($marks)",
+                [...$scope, $validity, ...array_column($items, 'uid')]
+            ), null, 'uid');
+        }
         $rows = [];
         foreach ($items as $item) {
             $key = [...$scope, $validity, (int) $item['uid']];
+            $envelope = array_diff_key($item, ['unread' => true, 'flagged' => true]);
+            $row = $existing[$item['uid']] ?? null;
+            if ($row && (int) $row['unread'] === (int) $item['unread']
+                && (int) $row['flagged'] === (int) $item['flagged']
+                && self::unseal($row['envelope'], $key) === $envelope) continue;
             $date = !empty($item['date']) ? strtotime($item['date']) : false;
             $rows[] = [
                 ...$key,
                 $date === false ? null : gmdate('Y-m-d H:i:s', $date),
                 (int) $item['unread'],
                 (int) $item['flagged'],
-                self::seal(array_diff_key($item, ['unread' => true, 'flagged' => true]), $key),
+                self::seal($envelope, $key),
             ];
         }
-        DB::insertRows(
+        return DB::insertRows(
             'INSERT INTO mpei_mail_messages(user_id,mailbox_key,folder,uid_validity,uid,received_at,unread,flagged,envelope)',
             $rows,
             'AS incoming ON DUPLICATE KEY UPDATE received_at=incoming.received_at,
              unread=incoming.unread,flagged=incoming.flagged,envelope=incoming.envelope'
-        );
+        ) > 0;
     }
     private static function seal(array $value, array $key): string
     {
         return Crypto::encryptCache(json_encode(['key' => $key, 'value' => $value], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
-    public static function exportEnvelopes(string $user): array
+    public static function exportEnvelopes(string $user): \Generator
     {
-        $messages = [];
         $query = DB::stream(
             'SELECT mailbox_key,folder,uid_validity,uid,envelope,unread,flagged,visible
         FROM mpei_mail_messages WHERE user_id=?',
@@ -540,14 +612,13 @@ final class MpeiMailCache
                 (int) $row['uid_validity'],
                 (int) $row['uid'],
             ];
-            $messages[] = self::unseal($row['envelope'], $key) + [
+            yield self::unseal($row['envelope'], $key) + [
                 'folder' => $row['folder'],
                 'unread' => (bool) $row['unread'],
                 'flagged' => (bool) $row['flagged'],
                 'visible' => (bool) $row['visible'],
             ];
         }
-        return $messages;
     }
     private static function unseal(string $ciphertext, array $key): array
     {

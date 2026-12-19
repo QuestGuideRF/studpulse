@@ -92,7 +92,7 @@ final class MpeiMailConnections
      * Отбирает подключения для фонового опроса. Истёкшая запись или отключённый опрос исключают обращение
      * к ящику.
      */
-    public static function poll(): int
+    public static function poll(?float $stopAt = null): int
     {
         if (!Config::bool('MPEI_MAIL_ENABLED')) {
             return 0;
@@ -112,7 +112,8 @@ final class MpeiMailConnections
         JOIN users u ON u.id=s.user_id WHERE $active AND c.poll_enabled=1 AND c.expires_at>UTC_TIMESTAMP(6)
         AND c.next_check_at<=UTC_TIMESTAMP(6) ORDER BY c.next_check_at LIMIT 10"
         );
-        $deadline = microtime(true) + 10;
+        $now = microtime(true);
+        $deadline = min($now + 10, max($now + 2, $stopAt ?? INF));
         $count = 0;
         foreach ($rows as $row) {
             if (microtime(true) >= $deadline) {

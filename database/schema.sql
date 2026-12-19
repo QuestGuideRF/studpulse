@@ -645,7 +645,8 @@ ALTER TABLE `drive_sync_roots`
   ADD KEY `term_id` (`term_id`);
 ALTER TABLE `drive_sync_runs`
   ADD PRIMARY KEY (`id`),
-  ADD KEY `drive_sync_run_history` (`root_id`,`created_at`);
+  ADD KEY `drive_sync_run_history` (`root_id`,`created_at`),
+  ADD KEY `drive_sync_queue` (`status`);
 ALTER TABLE `drive_sync_versions`
   ADD PRIMARY KEY (`root_id`,`file_id`),
   ADD KEY `file_id` (`file_id`);
@@ -1086,12 +1087,10 @@ CREATE TABLE `draw_catalog` (
   PRIMARY KEY (`user_id`,`kind`,`id`),
   CONSTRAINT `draw_catalog_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_category_lock` (
   `id` int unsigned NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_members` (
   `user_id` char(36) NOT NULL,
   `role` enum('student','moderator','admin') NOT NULL DEFAULT 'student',
@@ -1101,7 +1100,6 @@ CREATE TABLE `market_members` (
   KEY `members_role` (`role`),
   CONSTRAINT `sp_members_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_categories` (
   `id` char(36) NOT NULL,
   `name` varchar(80) NOT NULL,
@@ -1114,7 +1112,6 @@ CREATE TABLE `market_categories` (
   KEY `categories_state_name` (`state`,`name`),
   CONSTRAINT `sp_categories_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_listings` (
   `id` char(36) NOT NULL,
   `owner_user_id` char(36) NOT NULL,
@@ -1142,7 +1139,6 @@ CREATE TABLE `market_listings` (
   CONSTRAINT `sp_listings_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`),
   CONSTRAINT `sp_listings_category_id` FOREIGN KEY (`category_id`) REFERENCES `market_categories` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_responses` (
   `id` char(36) NOT NULL,
   `listing_id` char(36) NOT NULL,
@@ -1158,7 +1154,6 @@ CREATE TABLE `market_responses` (
   CONSTRAINT `sp_responses_listing_id` FOREIGN KEY (`listing_id`) REFERENCES `market_listings` (`id`),
   CONSTRAINT `sp_responses_applicant_user_id` FOREIGN KEY (`applicant_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_orders` (
   `id` char(36) NOT NULL,
   `listing_id` char(36) NOT NULL,
@@ -1199,7 +1194,6 @@ CREATE TABLE `market_orders` (
   CONSTRAINT `sp_orders_customer_user_id` FOREIGN KEY (`customer_user_id`) REFERENCES `users` (`id`),
   CONSTRAINT `sp_orders_performer_user_id` FOREIGN KEY (`performer_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_order_events` (
   `id` char(36) NOT NULL,
   `seq` bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -1219,7 +1213,6 @@ CREATE TABLE `market_order_events` (
   CONSTRAINT `sp_order_events_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_order_events_actor_user_id` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_readers` (
   `order_id` char(36) NOT NULL,
   `user_id` char(36) NOT NULL,
@@ -1229,7 +1222,6 @@ CREATE TABLE `market_readers` (
   CONSTRAINT `sp_readers_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_readers_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_files` (
   `id` char(36) NOT NULL,
   `owner_user_id` char(36) NOT NULL,
@@ -1252,7 +1244,6 @@ CREATE TABLE `market_files` (
   CONSTRAINT `sp_files_order_id` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_files_event_id` FOREIGN KEY (`event_id`) REFERENCES `market_order_events` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_favorites` (
   `user_id` char(36) NOT NULL,
   `kind` enum('listing','person') NOT NULL,
@@ -1262,7 +1253,6 @@ CREATE TABLE `market_favorites` (
   KEY `favorites_user_id_kind_created_at` (`user_id`,`kind`,`created_at`),
   CONSTRAINT `sp_favorites_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_reviews` (
   `id` char(36) NOT NULL,
   `order_id` char(36) NOT NULL,
@@ -1281,7 +1271,6 @@ CREATE TABLE `market_reviews` (
   CONSTRAINT `sp_reviews_author_user_id` FOREIGN KEY (`author_user_id`) REFERENCES `users` (`id`),
   CONSTRAINT `sp_reviews_target_user_id` FOREIGN KEY (`target_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_reports` (
   `id` char(36) NOT NULL,
   `user_id` char(36) NOT NULL,
@@ -1295,7 +1284,6 @@ CREATE TABLE `market_reports` (
   UNIQUE KEY `reports_user_id_kind_target` (`user_id`,`kind`,`target`),
   CONSTRAINT `sp_reports_user_id` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_audit` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `actor_user_id` char(36) DEFAULT NULL,
@@ -1312,8 +1300,6 @@ CREATE TABLE `market_audit` (
   UNIQUE KEY `audit_chain_seq` (`chain_seq`),
   CONSTRAINT `sp_audit_actor_user_id` FOREIGN KEY (`actor_user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
-
 CREATE TABLE `market_audit_head` (
   `id` tinyint unsigned NOT NULL,
   `chain_seq` bigint unsigned NOT NULL,
@@ -1321,7 +1307,6 @@ CREATE TABLE `market_audit_head` (
   `legacy_count` bigint unsigned NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_order_source_files` (
   `file_id` char(36) NOT NULL,
   `order_id` char(36) NOT NULL,
@@ -1330,7 +1315,6 @@ CREATE TABLE `market_order_source_files` (
   CONSTRAINT `sp_order_source_file` FOREIGN KEY (`file_id`) REFERENCES `market_files` (`id`),
   CONSTRAINT `sp_order_source_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 INSERT IGNORE INTO market_audit_head(id,chain_seq,signature,legacy_count)
 SELECT 1,0,REPEAT('0',64),COUNT(*) FROM market_audit WHERE chain_seq IS NULL;
 CREATE TABLE `market_contact_profiles` (
@@ -1343,7 +1327,6 @@ CREATE TABLE `market_contact_profiles` (
   PRIMARY KEY (`user_id`),
   CONSTRAINT `sp_market_contact_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_order_shares` (
   `order_id` char(36) NOT NULL,
   `owner_id` char(36) NOT NULL,
@@ -1354,7 +1337,6 @@ CREATE TABLE `market_order_shares` (
   CONSTRAINT `sp_market_share_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_market_share_owner` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_direct_terms` (
   `order_id` char(36) NOT NULL,
   `pattern` enum('prepay','after','partial','cash','custom') DEFAULT NULL,
@@ -1371,7 +1353,6 @@ CREATE TABLE `market_direct_terms` (
   PRIMARY KEY (`order_id`),
   CONSTRAINT `sp_direct_terms_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TABLE `market_direct_transfers` (
   `order_id` char(36) NOT NULL,
   `phase` enum('advance','final','refund') NOT NULL,
@@ -1386,18 +1367,13 @@ CREATE TABLE `market_direct_transfers` (
   CONSTRAINT `sp_direct_transfer_order` FOREIGN KEY (`order_id`) REFERENCES `market_orders` (`id`),
   CONSTRAINT `sp_direct_transfer_amount` CHECK (amount > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
 CREATE TRIGGER market_audit_no_update BEFORE UPDATE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
 CREATE TRIGGER market_audit_no_delete BEFORE DELETE ON market_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Append-only market history';
-
 CREATE TRIGGER market_orders_immutable_terms BEFORE UPDATE ON market_orders FOR EACH ROW SET NEW.price=IF(NEW.price=OLD.price AND NEW.listing_id=OLD.listing_id AND NEW.customer_user_id=OLD.customer_user_id AND NEW.kind=OLD.kind AND BINARY NEW.title=BINARY OLD.title AND BINARY NEW.description=BINARY OLD.description AND BINARY NEW.subject=BINARY OLD.subject AND BINARY NEW.category=BINARY OLD.category AND NEW.source_files=OLD.source_files AND (NEW.duration_days <=> OLD.duration_days),OLD.price,NULL);
-
-
 INSERT INTO market_category_lock(id) VALUES(1);
 INSERT INTO market_categories(id,name,slug,state) VALUES
 (UUID(),'Онлайн-помощь','онлайнпомощь','open'),
 (UUID(),'Помощь лично','помощьлично','open');
-
 CREATE TABLE `km` (
   `id` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `group_id` char(36) NOT NULL,

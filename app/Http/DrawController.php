@@ -16,10 +16,11 @@ final class DrawController
             'SELECT ' . Archives::COLUMNS . ' FROM draw_notebooks WHERE user_id=? ORDER BY id',
             [$user]
         );
+        $pdfIndex = null;
         foreach ($rows as &$row) {
             $row['purged'] = $row['archive_cleared_at'] !== null;
             $row['archive_state'] = $row['purged'] ? null : Archives::state($user, $row);
-            $row['pdf_ready'] = $row['archive_state'] === 'available' && BackupPdf::present($user, $row);
+            $row['pdf_ready'] = $row['archive_state'] === 'available' && BackupPdf::present($user, $row, $pdfIndex);
             unset($row['archive_key'], $row['archive_cleared_at']);
         }
         return $rows;
@@ -228,6 +229,7 @@ final class DrawController
             Input::value('sha256', 64, params: $params),
             $purpose
         ) + [
+            'reuseBytes' => ArchiveUploads::REUSE_BYTES,
             'reuseRanges' => $purpose === 'server' && $expected !== '' && $current === $expected && !empty($row['archive_key']),
         ];
     }

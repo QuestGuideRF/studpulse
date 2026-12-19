@@ -95,7 +95,11 @@ final class MarketController
     public function home(Auth $auth): array
     {
         $user=Market::student($auth);
-        return Market::home($user);
+        $home = Market::home($user, ($_GET['categories'] ?? '') !== '0');
+        if (($_GET['include'] ?? '') === 'catalog') {
+            $home['catalog'] = Market::catalog($user, $_GET);
+        }
+        return $home;
     }
     public function profile(Auth $auth, string $id): array
     {
