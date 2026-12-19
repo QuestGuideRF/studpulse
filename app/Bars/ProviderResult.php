@@ -13,6 +13,7 @@ final readonly class ProviderResult implements \JsonSerializable
         public string $source,
         public ?string $observedAt,
         public array $details = [],
+        public bool $reused = false,
     ) {
     }
     public function observedTime(): ?DateTimeImmutable

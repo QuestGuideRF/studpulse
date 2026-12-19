@@ -177,9 +177,62 @@ final class StudyController
         $s['assessments'] = DB::all('SELECT * FROM assessments WHERE subject_id=?', [$id]);
         return $s;
     }
-    public function grades(Auth $a): mixed
+    public function grades(Auth $a): ProviderResult
     {
-        return ProviderFactory::make($a)->getGradesAndAssessments($a->membership['term_id'] ?? '');
+        $grades = ProviderFactory::make($a)->getGradesAndAssessments($a->membership['term_id'] ?? '');
+        return ($_GET['view'] ?? '') === 'cards' ? self::gradeCards($grades) : $grades;
+    }
+    /** Проекция для карточек после обработки истории, рейтинга и календаря полной ведомости. */
+    private static function gradeCards(ProviderResult $grades): ProviderResult
+    {
+        $details = $grades->details;
+        $courses = array_column($details['subjects'] ?? [], null, 'id');
+        $rows = [];
+        foreach ($grades->items as $index => $item) {
+            $id = $item['course_id'] ?? '';
+            $key = $item['assessment_id'] ?? $index;
+            if (!isset($courses[$id], $item['kind'], $item['assessment_title'])) {
+                $rows[$key] = $item;
+                continue;
+            }
+            if (isset($item['subject_id'])) {
+                $courses[$id]['subject_id'] = $item['subject_id'];
+            }
+            $row = ['course_id' => $id, 'assessment_title' => $item['assessment_title'], 'kind' => $item['kind']];
+            foreach (['grade_state', 'graded', 'marked_at', 'week', 'week_start', 'week_end', 'weight', 'max_score'] as $field) {
+                if (isset($item[$field])) {
+                    $row[$field] = $item[$field];
+                }
+            }
+            $score = $item['display_score'] ?? $item['raw_score'] ?? null;
+            if (!isset($item['marked_at']) && !empty($item['marked_time'])) {
+                $row['marked_time'] = $item['marked_time'];
+            }
+            if ($score !== null) {
+                $row['display_score'] = $score;
+            }
+            // Исходный текст нужен для пересдач и для неоднозначных записей старого кеша.
+            $source = $item['source_score'] ?? '';
+            if ($source !== '' && ($source !== $score || !array_key_exists('graded', $item))) {
+                $row['source_score'] = $source;
+            }
+            if (!empty($item['control_closed']) || !empty($item['control_event']['completed'])) {
+                $row['control_closed'] = true;
+            }
+            if (!empty($item['control_event']['cancelled'])) {
+                $row['graded'] = false;
+                $row['control_closed'] = true;
+            }
+            if (($item['source_weight'] ?? '') !== '' && $item['source_weight'] !== ($item['weight'] ?? '') . '%') {
+                $row['source_weight'] = $item['source_weight'];
+            }
+            if (!isset($item['max_score']) && !isset($item['week']) && !empty($item['source_maximum'])) {
+                $row['source_maximum'] = $item['source_maximum'];
+            }
+            $rows[$key] = $row;
+        }
+        $details['subjects'] = array_values($courses);
+        return new ProviderResult(array_values($rows), $grades->source, $grades->observedAt, $details);
     }
     public function rating(Auth $a): ProviderResult
     {
@@ -189,7 +242,7 @@ final class StudyController
         $grades = null;
         if ($provider instanceof BarsOfficialAdapter) {
             try {
-                $grades = $provider->getGradesAndAssessments($term, $force);
+                $grades = $provider->getGradesAndAssessments($term, $force, calendar: false);
             } catch (ApiError $error) {
                 if ($error->status === 401) {
                     throw $error;
@@ -210,25 +263,23 @@ final class StudyController
             $rating['semester'] = BarsStatistics::semesterKey($grades->details['semester'] ?? '');
         }
         $user = $a->user['id'];
-        RatingHistory::recordPoints($user, $result, $rating);
-        $history = RatingHistory::history($user, $rating['semester']);
-        return new ProviderResult(
-            $result->items,
-            $result->source,
-            $result->observedAt,
-            [...$result->details, ...$rating, 'history' => $history]
-        );
+        $history = RatingHistory::history($user, $rating['semester'], $result, $rating);
+        $details = [...$result->details, ...$rating, 'history' => $history];
+        $cards = ($_GET['view'] ?? '') === 'cards' && !empty($rating['metrics']);
+        if ($cards) unset($details['blocks']);
+        return new ProviderResult($cards ? [] : $result->items, $result->source, $result->observedAt, $details);
     }
     public function attendance(Auth $a): ProviderResult
     {
         $provider = ProviderFactory::make($a);
         $term = $a->membership['term_id'] ?? '';
         $result = $provider instanceof BarsOfficialAdapter ? $provider->getAttendance($term, $this->fresh($a, 'attendance')) : $provider->getAttendance($term);
-        if (isset($result->details['attendance'])) {
-            return $result;
-        }
         $details = $result->details;
-        $details['attendance'] = BarsStatistics::attendance($details['blocks'] ?? []);
+        $details['attendance'] ??= BarsStatistics::attendance($details['blocks'] ?? []);
+        if (($_GET['view'] ?? '') === 'cards'
+            && (!empty($details['attendance']['summaryAvailable']) || !empty($details['attendance']['detailsAvailable']))) {
+            unset($details['blocks']);
+        }
         return new ProviderResult($result->items, $result->source, $result->observedAt, $details);
     }
     public function attendanceQr(Auth $a, #[\SensitiveParameter] Request $r): array
@@ -339,7 +390,7 @@ final class StudyController
     {
         return $a->publicUser()['barsConnected'] ?? false ? 'connected' : 'disconnected';
     }
-    public function refresh(Auth $a): array
+    public function refresh(Auth $a, ?Request $request = null): array
     {
         RateLimit::check('sync:' . $a->user['id'], 1, 300);
         $p = ProviderFactory::make($a);
@@ -358,7 +409,11 @@ final class StudyController
                     $message,
                 ]
             );
-            return ['status' => $stale ? 'stale' : 'connected', 'message' => $message];
+            $response = ['status' => $stale ? 'stale' : 'connected', 'message' => $message];
+            if (!$stale && ($request?->body['view'] ?? null) === 'cards') {
+                $response['grades'] = self::gradeCards($grades);
+            }
+            return $response;
         }
         DB::run(
             "INSERT INTO sync_runs(id,user_id,provider,resource,trigger_type,ended_at,status,error_code,redacted_message)

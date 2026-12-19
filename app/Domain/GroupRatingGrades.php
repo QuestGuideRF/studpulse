@@ -65,12 +65,16 @@ final class GroupRatingGrades
                 continue;
             }
             [$mark, $retake, $attempts] = self::itemObservations($item);
-            if ($mark === null && $retake === null) {
+            $course = self::courseKey($courseIds, $title, self::itemCourseId($item));
+            $summary = in_array($kind, ['current', 'exam', 'final'], true);
+            if ($summary && $mark === null && $retake === null) {
+                if (isset($subjects[$course]) && ($item['grade_state'] ?? null) === 'missing') {
+                    $subjects[$course][$kind] = null;
+                }
                 continue;
             }
-            $course = self::courseKey($courseIds, $title, self::itemCourseId($item));
             $subjects[$course] ??= self::subject($title, []);
-            if (in_array($kind, ['current', 'exam', 'final'], true)) {
+            if ($summary) {
                 $score = $kind === 'current' ? self::current($mark) : $mark;
                 if ($score !== null) {
                     $subjects[$course][$kind] = $score;
@@ -96,12 +100,13 @@ final class GroupRatingGrades
             $seen[$course][$kind][$key] = true;
             $subjects[$course]['assessments'][] = [
                 'title' => mb_substr($name, 0, 200),
+                'kind' => $kind,
                 'mark' => $mark,
                 'retake' => $retake,
                 'attempts' => $attempts,
             ];
         }
-        $scores = self::currentScores($subjects);
+        $scores = self::assessmentScores($subjects);
         $subjects = array_values(
             array_filter(
                 $subjects,
@@ -155,6 +160,10 @@ final class GroupRatingGrades
     }
     public static function itemObservations(array $item): array
     {
+        if (in_array($item['grade_state'] ?? null, ['missing', 'unconfirmed', 'pending'], true)
+            || ($item['graded'] ?? null) === false || !empty($item['control_event']['cancelled'])) {
+            return [null, null, []];
+        }
         foreach (['source_score', 'display_score', 'raw_score'] as $field) {
             $marks = self::observations($item[$field] ?? null);
             if ($marks[0] !== null || $marks[1] !== null) {
@@ -164,8 +173,13 @@ final class GroupRatingGrades
         return [null, null, []];
     }
     /** Сопоставляет одноимённые работы по порядку, сохраняя отдельные работы с одинаковыми названиями. */
-    public static function mergeMarks(array $primary, array $secondary, bool $preserveAmbiguous = false): array
-    {
+    public static function mergeMarks(
+        array $primary,
+        array $secondary,
+        bool $preserveAmbiguous = false,
+        bool $fillMissing = false,
+        bool $preferPrimaryAssessments = false
+    ): array {
         foreach (['current', 'exam', 'final'] as $kind) {
             $primary[$kind] ??= $secondary[$kind] ?? null;
             if ($kind !== 'current' && $primary[$kind] === ($secondary[$kind] ?? null)) {
@@ -183,9 +197,14 @@ final class GroupRatingGrades
             mb_strtolower(trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', $title) ?? $title))
         );
         $positions = [];
+        // Названия КМ в личной и групповой ведомостях могут различаться.
+        $hasPrimaryAssessments = false;
         foreach ($assessments as $index => $entry) {
             if (is_string($entry['title'] ?? null)) {
                 $positions[$label($entry['title'])][] = $index;
+            }
+            if ($preferPrimaryAssessments && self::isAssessment($entry)) {
+                $hasPrimaryAssessments = true;
             }
         }
         $previous = is_array($secondary['assessments'] ?? null) ? $secondary['assessments'] : [];
@@ -211,7 +230,11 @@ final class GroupRatingGrades
             $seen[$key] = $number + 1;
             $index = $positions[$key][$number] ?? null;
             if ($index === null) {
-                $assessments[] = $entry;
+                if (!$hasPrimaryAssessments || !self::isAssessment($entry)) {
+                    $assessments[] = $entry;
+                }
+            } elseif ($fillMissing && !isset($assessments[$index]['mark']) && !isset($assessments[$index]['retake'])) {
+                $assessments[$index] = $entry;
             } elseif (($assessments[$index]['mark'] ?? null) === ($entry['mark'] ?? null)) {
                 $assessments[$index]['retake'] ??= $entry['retake'] ?? null;
                 if (empty($assessments[$index]['attempts']) && !empty($entry['attempts'])) {
@@ -248,7 +271,7 @@ final class GroupRatingGrades
             $value = self::current($subject['current'] ?? null);
             $scores = $id === null ? [] : $histogram[$id] ?? [];
             $subject['place'] = count($scores) < 2 || $value === null || ($ownKeys[$id] ?? 0) !== 1 ? null : 1 + count(array_filter($scores, static fn(float $candidate): bool => $candidate > $value));
-            unset($subject['subjectId'], $subject['rankKey'], $subject['reportSubject'], $subject['comparisonKey']);
+            $subject = self::publicSubject($subject);
         }
         unset($subject);
         return $subjects;
@@ -273,23 +296,68 @@ final class GroupRatingGrades
         $key = self::text($subject['comparisonKey'] ?? null);
         return $key === null ? null : 'title:' . $key;
     }
-    public static function reportAverage(array $subjects): ?float
+    public static function assessmentAverage(array $subjects): ?float
     {
-        return self::average(self::currentScores($subjects));
+        return self::average(self::assessmentScores($subjects));
     }
-    private static function currentScores(array $subjects): array
+    public static function reportCurrentAverage(array $subjects): ?float
     {
         $scores = [];
         foreach ($subjects as $subject) {
-            if (is_array($subject) && ($score = self::current($subject['current'] ?? null)) !== null) {
+            $score = self::current($subject['current'] ?? null);
+            // Без КМ ноль в сводке нельзя отличить от отсутствующего балла.
+            if ($score !== null && $score > 0) {
                 $scores[] = $score;
+            }
+        }
+        return self::average($scores);
+    }
+    /**
+     * Распознаёт сводные строки групповой ведомости и снимков, сохранённых до добавления поля kind.
+     */
+    public static function assessmentKind(string $title): string
+    {
+        return match (true) {
+            preg_match('/^(?:КН(?:\s*№?\s*\d+)?$|Контрольная\s+неделя(?:\s|$))/iu', $title) === 1 => 'control_week',
+            preg_match('/^(?:ТБ|(?:Баллы?\s+текущего|Текущий\s+балл)(?:\s.*)?)$/iu', $title) === 1 => 'current',
+            preg_match('~^(?:ПА|Оценка ПА|Промежуточная аттестация|Экзамен|Зач[её]т(?:\s+(?:с оценкой|без оценки))?|Защита\s+К[ПР](?:/КР)?)$~iu', $title) === 1 => 'exam',
+            preg_match('/^(?:ИБ|Итогов(?:ый балл|ая оценка)(?:\s*\(ИБ\))?)$/iu', $title) === 1 => 'final',
+            default => 'assessment',
+        };
+    }
+    private static function assessmentScores(array $subjects): array
+    {
+        $scores = [];
+        foreach ($subjects as $subject) {
+            foreach ($subject['assessments'] ?? [] as $assessment) {
+                $mark = self::current($assessment['mark'] ?? null);
+                if (self::isAssessment($assessment) && $mark !== null) {
+                    $scores[] = $mark;
+                }
             }
         }
         return $scores;
     }
+    private static function isAssessment(array $assessment): bool
+    {
+        return ($assessment['kind'] ?? self::assessmentKind((string) ($assessment['title'] ?? ''))) === 'assessment';
+    }
+    public static function publicSubject(array $subject): array
+    {
+        unset($subject['subjectId'], $subject['rankKey'], $subject['reportSubject'], $subject['comparisonKey']);
+        $subject['assessments'] = array_values(array_filter(
+            $subject['assessments'] ?? [],
+            static fn(array $item): bool => isset($item['mark']) || isset($item['retake'])
+        ));
+        return $subject;
+    }
     private static function average(array $scores): ?float
     {
-        return $scores ? round(array_sum($scores) / count($scores), 2) : null;
+        if (!$scores) {
+            return null;
+        }
+        sort($scores, SORT_NUMERIC);
+        return round(array_sum($scores) / count($scores), 2);
     }
     public static function current(mixed $mark): ?float
     {
@@ -325,13 +393,13 @@ final class GroupRatingGrades
     private static function mark(string $value): ?string
     {
         $value = trim(preg_replace('/\s+/u', ' ', $value) ?? '');
-        $value = trim(preg_replace('/\s*\(?\d{2}\.\d{2}\.\d{2,4}\)?$/uD', '', $value) ?? '');
+        $value = trim(preg_replace('/(?:\s*\(\s*|\s+)\d{1,2}\.\d{1,2}\.\d{2,4}\)?$/uD', '', $value) ?? '');
         if (preg_match('/^\d{1,4}(?:[.,]\d{1,8})?$/D', $value)) {
             $score = str_replace(',', '.', $value);
             return str_contains($score, '.') ? rtrim(rtrim($score, '0'), '.') : $score;
         }
         return match (str_replace('ё', 'е', mb_strtolower($value))) {
-            'зачет', 'зачтено' => 'Зачёт',
+            'к', 'зачет', 'зачтено' => 'Зачёт',
             'не зачет', 'незачет', 'не зачтено' => 'Незачёт',
             default => null,
         };

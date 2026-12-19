@@ -388,13 +388,19 @@ final class BarsSections
         }
         return $rows;
     }
-    private static function gradeHints(DOMXPath $xpath, DOMElement $cell): array
+    public static function gradeHints(DOMXPath $xpath, DOMElement $cell): array
     {
         $hints = [];
+        foreach (['week_start', 'week_end'] as $field) {
+            $day = BarsHtml::isoDate($cell->getAttribute('data-' . str_replace('_', '-', $field)));
+            if ($day !== null) {
+                $hints[$field] = $day;
+            }
+        }
         $markers = [
             $cell,
             ...$xpath->query(
-                './/*[@data-status or @data-graded or @data-max-score or @data-max or @data-km-number or @data-assessment-title or @title or @aria-label or @alt]',
+                './/*[@data-status or @data-graded or @data-marked-at or @data-max-score or @data-max or @data-km-number or @data-assessment-title or @title or @aria-label or @alt]',
                 $cell
             ),
         ];
@@ -421,8 +427,22 @@ final class BarsSections
             ) {
                 $hints['gradeHint'] = trim($match[0]);
             }
+            if ($marker->hasAttribute('data-marked-at')) {
+                $hints['marked_at'] ??= BarsHtml::isoDate($marker->getAttribute('data-marked-at'));
+            }
             if (in_array(strtolower($marker->getAttribute('data-graded')), ['true', '1'], true)) {
                 $hints['graded'] = true;
+            } elseif (in_array(strtolower($marker->getAttribute('data-graded')), ['false', '0'], true)
+                || preg_match('/^(?:pending|ungraded|ожидается|нет оценки|не (?:выставлен[ао]?|оцен[её]н[ао]?))$/iuD', $status)) {
+                $hints['graded'] = false;
+            } elseif (preg_match('/^(?:graded|выставлен[ао]?|оцен[её]н[ао]?|проставлен[ао]?)(?:\s|$)/iu', $status)) {
+                $hints['graded'] = true;
+            }
+            if (preg_match('/^(?:cancelled|canceled|completed|отмен[её]н[ао]?|заверш[её]н[ао]?)$/iuD', $status)) {
+                $hints['closed'] = true;
+                if (preg_match('/^(?:cancelled|canceled|отмен[её]н[ао]?)$/iuD', $status)) {
+                    $hints['graded'] = false;
+                }
             }
             $maximum = $marker->getAttribute('data-max-score') ?: $marker->getAttribute('data-max');
             if (preg_match('/^\d+(?:[.,]\d+)?$/D', $maximum)) {

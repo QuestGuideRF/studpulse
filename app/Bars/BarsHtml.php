@@ -309,7 +309,9 @@ final class BarsHtml
                     continue;
                 }
                 $values = array_map(self::text(...), $cells);
-                $title = preg_replace('/\s*\(критерии\)$/ui', '', $values[$columns['title'] ?? 0] ?? '');
+                // Итоговые строки часто сокращены до двух ячеек независимо от шапки таблицы.
+                $titleColumn = $count === 2 ? 0 : ($columns['title'] ?? 0);
+                $title = preg_replace('/\s*\(критерии\)$/ui', '', $values[$titleColumn] ?? '');
                 if (
                     $title === ''
                     || preg_match('/^(?:КМ|Контрольное мероприятие|Наименование(?: КМ)?)$/uiD', $title)
@@ -317,27 +319,40 @@ final class BarsHtml
                     continue;
                 }
                 $kind = self::gradeKind($title);
-                $scoreColumn = $count - 1;
+                $namedScore = $count > 2 && isset($columns['score'], $values[$columns['score']]);
+                $scoreColumn = $namedScore ? $columns['score'] : $count - 1;
                 $weight = $maximum = '';
                 if ($kind === 'control_week' && $count >= 3) {
-                    $maximum = $values[1];
-                    if ($count > 3 && ($columns['score'] ?? 0) >= 2 && isset($values[$columns['score']])) {
-                        $scoreColumn = $columns['score'];
-                    }
-                } elseif (in_array($kind, ['current', 'final', 'exam'], true) && $count !== 4) {
-                } elseif ($count === 4 || isset($columns['score'], $values[$columns['score']])) {
-                    $scoreColumn = isset($columns['score'], $values[$columns['score']]) ? $columns['score'] : 3;
-                    $legacyColumns = $count === 4 && !isset($columns['eventDate'])
+                    $maximum = $scoreColumn === 1 ? '' : $values[1];
+                } elseif ($count === 4 || $namedScore) {
+                    $legacyColumns = $count === 4 && $scoreColumn === 3 && !isset($columns['eventDate'])
+                        && !isset($columns['markedAt']) && !isset($columns['ordinal'])
                         && !isset($columns['controlNumber']) && !isset($columns['period']);
                     $weight = $values[$columns['weight'] ?? ($legacyColumns ? 1 : -1)] ?? '';
                     $maximum = $values[$columns['maximum'] ?? ($legacyColumns ? 2 : -1)] ?? '';
-                } elseif ($count !== 2) {
+                } elseif ($kind === 'assessment' && $count !== 2) {
                     continue;
                 }
                 $score = $values[$scoreColumn] ?? '';
                 [$mark, $markedAt] = self::score($score);
                 $scoreCell = $cells[$scoreColumn];
-                $sourceTime = $scoreCell->getAttribute('data-marked-at') ?: $xpath->query('.//time[@datetime]', $scoreCell)->item(0)?->getAttribute('datetime') ?? $values[$columns['markedAt'] ?? -1] ?? '';
+                $hints = BarsSections::gradeHints($xpath, $scoreCell);
+                $graded = $hints['graded'] ?? null;
+                $rowStatus = mb_strtolower(trim($row->getAttribute('data-status')));
+                if ($graded === null) {
+                    $graded = match (strtolower($row->getAttribute('data-graded'))) {
+                        '1', 'true' => true,
+                        '0', 'false' => false,
+                        default => match ($rowStatus) {
+                            'graded', 'выставлена', 'выставлено' => true,
+                            'ungraded', 'pending', 'ожидается', 'не выставлена' => false,
+                            default => null,
+                        },
+                    };
+                }
+                $sourceTime = $scoreCell->getAttribute('data-marked-at') ?: $row->getAttribute('data-marked-at')
+                    ?: $xpath->query('.//time[@datetime]', $scoreCell)->item(0)?->getAttribute('datetime')
+                        ?? $hints['marked_at'] ?? $values[$columns['markedAt'] ?? -1] ?? '';
                 $markedAt = self::isoDate($sourceTime) ?? $markedAt;
                 $markedTime = null;
                 if (
@@ -353,10 +368,20 @@ final class BarsHtml
                     }
                 }
                 $period = self::assessmentPeriod($maximum);
-                $timing = self::assessmentTiming($row, $values, $columns, $kind, $period, $title);
+                $timing = self::assessmentTiming($row, $values, $columns, $kind, $period, $title)
+                    + array_intersect_key($hints, ['week_start' => true, 'week_end' => true]);
                 $control = $kind === 'assessment' ? self::controlEvent($row, $values, $columns, $title, $timing) : null;
                 if ($kind === 'control_week' && !isset($timing['week']) && preg_match('/^\d{1,2}$/D', $maximum)) {
                     $timing['week'] = (int) $maximum;
+                }
+                if (!empty($control['cancelled']) || preg_match('/^(?:cancelled|canceled|отмен[её]н[ао]?)$/iuD', $rowStatus)) {
+                    $graded = false;
+                }
+                $state = self::gradeState($kind, $mark, $markedAt, $graded);
+                if ($state === 'credit') {
+                    $mark = 'К';
+                } elseif ($state !== 'recorded') {
+                    $mark = null;
                 }
                 if (in_array($kind, ['current', 'final', 'exam'], true)) {
                     $subject[$kind . '_score'] = $mark;
@@ -372,7 +397,11 @@ final class BarsHtml
                     'kind' => $kind,
                     'weight' => self::number(rtrim($weight, '%')),
                     'max_score' => $period || $kind === 'control_week' && isset($timing['week']) ? null : self::number($maximum),
-                    'raw_score' => self::number($mark),
+                    'raw_score' => $mark === null ? null : self::number($mark),
+                    'grade_state' => $state,
+                    'graded' => $graded,
+                    'control_closed' => !empty($hints['closed']) || !empty($control['cancelled']) || !empty($control['completed'])
+                        || (bool) preg_match('/^(?:cancelled|canceled|completed|отмен[её]н[ао]?|заверш[её]н[ао]?)$/iuD', $rowStatus),
                     'display_score' => $mark,
                     'marked_at' => $markedAt,
                     'marked_time' => $markedTime,
@@ -394,6 +423,57 @@ final class BarsHtml
             'profile' => self::profileFields($xpath),
             'ratings' => self::ratings($xpath),
         ];
+    }
+    private static function gradeState(string $kind, string $mark, ?string $date, ?bool $graded): string
+    {
+        if ($graded === false || preg_match('/^(?:[-–—−]+|нет оценки|не выставлен[ао]?|не оцен[её]н[ао]?|ожидается|pending|ungraded)?$/iuD', trim($mark))) {
+            return 'missing';
+        }
+        if (preg_match('/^(?:К|зач[её]т|зачтено)$/iuD', trim($mark))) {
+            return 'credit';
+        }
+        if (in_array($kind, ['assessment', 'control_week'], true) && !$date && !$graded
+            && preg_match('/^0+(?:[.,]0+)?$/D', trim($mark))) {
+            return 'unconfirmed';
+        }
+        return 'recorded';
+    }
+    /** Старый снимок остаётся неизменным в хранилище. Сохраняем исходный текст спорных значений. */
+    public static function gradeItems(array $items): array
+    {
+        foreach ($items as &$item) {
+            if (!is_array($item) || array_key_exists('graded', $item) && isset($item['grade_state'])) {
+                continue;
+            }
+            $source = $item['source_score'] ?? $item['display_score'] ?? $item['raw_score'] ?? '';
+            [$mark, $date] = self::score((string) $source);
+            $date = self::isoDate((string) ($item['marked_at'] ?? ''))
+                ?? self::isoDate((string) ($item['marked_time'] ?? '')) ?? $date;
+            $graded = is_bool($item['graded'] ?? null) ? $item['graded'] : null;
+            $state = self::gradeState(
+                $item['kind'] ?? 'assessment',
+                $mark,
+                $date,
+                !empty($item['control_event']['cancelled']) ? false : $graded
+            );
+            // В v123 подтверждённые нули у привязанных КМ уже прошли проверку парсера.
+            if (($item['grade_state'] ?? null) === 'recorded' && $state === 'unconfirmed'
+                && (($item['kind'] ?? '') === 'control_week' || isset($item['week']) || isset($item['week_start'])
+                    || isset($item['week_end']) || isset($item['control_event']['number']))) {
+                $state = 'recorded';
+            }
+            if (($item['grade_state'] ?? null) === 'missing' && $state !== 'credit') {
+                $state = 'missing';
+            }
+            $item['grade_state'] = $state;
+            if ($state !== 'recorded') {
+                $item['source_score'] ??= $source;
+                $item['raw_score'] = null;
+                $item['display_score'] = $state === 'credit' ? 'К' : null;
+            }
+        }
+        unset($item);
+        return $items;
     }
     private static function gradeColumns(\DOMXPath $xpath, \DOMElement $table): array
     {
@@ -632,7 +712,7 @@ final class BarsHtml
     }
     public static function gradeKind(string $title): string
     {
-        if (preg_match('/^Баллы?\s+текущего/ui', $title)) {
+        if (preg_match('/^(?:Баллы?\s+текущего|Текущий\s+балл)\b/ui', $title)) {
             return 'current';
         }
         if (preg_match('/^Итоговая\s+оценка/ui', $title)) {
@@ -646,18 +726,16 @@ final class BarsHtml
         }
         return 'assessment';
     }
-    private static function score(string $source): array
+    public static function score(string $source): array
     {
-        $current = preg_split('/\s*пересдан[ао]?\s*:\s*/ui', $source, 2)[0];
-        if (preg_match('/^(-?\d+(?:[.,]\d+)?)\s*\(?\s*(\d{2}\.\d{2}\.\d{2,4})\)?\s*$/uD', $current, $match)) {
+        $current = preg_split('/\s*(?:пересдан[ао]?|пересдача)\s*:\s*/ui', $source, 2)[0];
+        if (preg_match('/^(-?\d+(?:[.,]\d+)?|К|зач[её]т|зачтено)(?:\s*\(\s*|\s+)(\d{1,2}\.\d{1,2}\.\d{2,4})\)?\s*$/iuD', $current, $match)) {
             $date = self::isoDate($match[2]);
-            if ($date !== null) {
-                return [$current === $source ? $match[1] : $source, $date];
-            }
+            return [$match[1], $date];
         }
-        return [$source, null];
+        return [$current, null];
     }
-    private static function isoDate(string $value): ?string
+    public static function isoDate(string $value): ?string
     {
         $value = trim($value);
         if (preg_match('/^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}.*)?$/D', $value, $match)) {

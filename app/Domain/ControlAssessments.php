@@ -53,7 +53,7 @@ final class ControlAssessments
                 continue;
             }
             $subject = self::subjectKey($entry['subject'] ?? '');
-            $subgroup = mb_substr(mb_strtolower(ScheduleSubgroups::assessmentLabel($control['subgroup'] ?? $entry['kmSubgroup'] ?? '')), 0, 120);
+            $subgroup = self::subgroupKey($control['subgroup'] ?? $entry['kmSubgroup'] ?? '');
             $week = max(0, (int) ($entry['week'] ?? 0));
             $period = $entry['weekStart'] ?? $entry['weekEnd'] ?? $control['day'] ?? '';
             if ($week < 1 && $period >= $scope['begins_at'] && $period <= $scope['ends_at']) {
@@ -136,6 +136,10 @@ final class ControlAssessments
             return count($changed);
         });
     }
+    private static function subgroupKey(string $label): string
+    {
+        return mb_substr(mb_strtolower(ScheduleSubgroups::assessmentLabel($label)), 0, 120);
+    }
     private static function identity(array $row): string
     {
         return implode(':', [$row['subject_key'], $row['km_number'], $row['subgroup_key']]);
@@ -203,15 +207,92 @@ final class ControlAssessments
     {
         return (new DateTimeImmutable($scope['begins_at'], new DateTimeZone(self::MOSCOW)))->modify('monday this week');
     }
+    /** Та же нумерация недель, что и у КМ в РУЗ. Только для однозначной группы и семестра БАРС. */
+    public static function withCalendar(ProviderResult $source, string $user, ?array $scope = null): ProviderResult
+    {
+        if (empty($source->details['group']) || empty($source->details['semester'])) {
+            return $source;
+        }
+        $scope ??= GroupRating::scope($user);
+        if (!$scope || !self::inScope($scope, $source)) {
+            return $source;
+        }
+        $weeks = [];
+        $anchor = self::anchor($scope);
+        for ($week = 1; $week <= 99; ++$week) {
+            [$first, $last] = self::period($scope, $anchor, $week);
+            if ($first > $last) {
+                break;
+            }
+            $weeks[$week] = [$first, $last];
+        }
+        $items = $source->items;
+        $missing = [];
+        $subjects = null;
+        foreach ($items as $index => $item) {
+            // Ведомость БАРС содержит идентификатор курса, а карточка дисциплины использует subjects.id.
+            if (!isset($item['subject_id']) && !empty($item['subject_title']) && isset($scope['group_id'], $scope['term_id'])) {
+                $subjects ??= GroupRatingReport::subjectIds(GroupRatingReport::subjectCatalog($scope));
+                $items[$index]['subject_id'] = $subjects[GroupRatingReport::subjectTitleKey($item['subject_title'])] ?? null;
+            }
+            $event = $item['control_event'] ?? null;
+            if (empty($event['number']) || !empty($item['week']) || isset($item['week_start'], $item['week_end'])
+                || !empty($item['control_closed']) || !empty($event['cancelled']) || !empty($event['completed'])
+                || !empty($event['group']) && BarsGroupCode::key($event['group']) !== BarsGroupCode::key($scope['canonical_code'])) {
+                continue;
+            }
+            if (!empty($event['day'])) {
+                foreach ($weeks as $number => [$first, $last]) {
+                    if ($first <= $event['day'] && $event['day'] <= $last) {
+                        $items[$index]['week'] = $number;
+                        break;
+                    }
+                }
+                continue;
+            }
+            // В сводке БАРС неделя бывает указана отдельно от самой оценки.
+            $key = self::identity([
+                'subject_key' => self::subjectKey($item['subject_title'] ?? ''),
+                'km_number' => $event['number'],
+                'subgroup_key' => self::subgroupKey($event['subgroup'] ?? ''),
+            ]);
+            $missing[$key][] = $index;
+        }
+        if ($missing) {
+            $plan = DB::all(
+                'SELECT subject_key,km_number,subgroup_key,week,cancelled FROM km WHERE group_id=? AND term_id=?',
+                [$scope['group_id'], $scope['term_id']]
+            );
+            foreach ($plan as $entry) {
+                $indices = $missing[self::identity($entry)] ?? [];
+                // Не переносим общий план на неоднозначные строки нескольких курсов.
+                if (count($indices) !== 1 || !isset($weeks[$entry['week']])) {
+                    continue;
+                }
+                $items[$indices[0]]['week'] = (int) $entry['week'];
+                if ($entry['cancelled']) {
+                    $items[$indices[0]]['control_closed'] = true;
+                }
+            }
+        }
+        return new ProviderResult($items, $source->source, $source->observedAt,
+            $source->details + ['controlWeeks' => $weeks]);
+    }
+    private static function period(array $scope, DateTimeImmutable $anchor, int $week): array
+    {
+        $start = $anchor->modify('+' . ($week - 1) . ' weeks');
+        return [
+            max($scope['begins_at'], $start->format('Y-m-d')),
+            min($scope['ends_at'], $start->modify('+6 days')->format('Y-m-d')),
+        ];
+    }
     private static function events(array $scope, array $rows, array $scores = []): array
     {
         $anchor = self::anchor($scope);
         $events = [];
         foreach ($rows as $row) {
             $week = (int) $row['week'];
-            $start = $anchor->modify('+' . ($week - 1) . ' weeks');
-            $first = max($scope['begins_at'], $start->format('Y-m-d'));
-            $last = min($scope['ends_at'], $start->modify('+6 days')->format('Y-m-d'));
+            [$first, $last] = self::period($scope, $anchor, $week);
             if ($first <= $last) {
                 $subgroup = ScheduleSubgroups::comparisonLabel($row['subgroup_key']);
                 $events[] = [

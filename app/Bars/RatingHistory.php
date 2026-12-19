@@ -68,7 +68,7 @@ final class RatingHistory
                 $state = json_decode($row['observed_state'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
                 $sameTerm = BarsStatistics::semesterKey($state['context'] ?? '') === $context;
                 $priorAt = self::instant($state['observedAt'] ?? null);
-                if ($priorAt !== null && $priorAt >= $observed->getTimestamp()) {
+                if ($priorAt !== null && new DateTimeImmutable($state['observedAt'], new DateTimeZone('UTC')) >= $observed) {
                     return;
                 }
                 $old = $sameTerm && is_array($state['entries'] ?? null) ? array_filter($state['entries'], 'is_array') : [];
@@ -90,7 +90,7 @@ final class RatingHistory
                             [
                                 'version' => 2,
                                 'context' => $context,
-                                'observedAt' => $observed->format('c'),
+                                'observedAt' => $observed->format('Y-m-d\TH:i:s.uP'),
                                 'entries' => $entries,
                                 'events' => $events,
                                 'group' => $result->details['group'] ?? null,
@@ -139,16 +139,20 @@ final class RatingHistory
             numberedAssessment: (int) ($entry['week'] ?? 0) > 0 || !empty($entry['weekStart']) && !empty($entry['weekEnd'])
         );
     }
-    public static function recordPoints(string $user, ProviderResult $source, array $rating): void
+    public static function recordPoints(string $user, ProviderResult $source, array $rating, ?array $history = null): bool
     {
         $observed = $source->observedTime();
         $context = BarsStatistics::semesterKey($rating['semester'] ?? null);
         $metrics = $rating['metrics'] ?? null;
         if (!$observed || !empty($source->details['stale']) || $context === '' || !is_array($metrics)) {
-            return;
+            return false;
         }
         $day = $observed->setTimezone(new DateTimeZone(self::MOSCOW))->format('Y-m-d');
         $at = $observed->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+        $known = [];
+        foreach ($history ?? [] as $point) {
+            if ($point['date'] === $day) $known[$point['metric']] = $point;
+        }
         $rows = [];
         foreach ($metrics as $metric) {
             if (
@@ -159,8 +163,15 @@ final class RatingHistory
             ) {
                 continue;
             }
+            if (isset($known[$metric['id']])) {
+                $point = $known[$metric['id']];
+                if ($point['observed_at'] > $at || ($point['observed_at'] === $at && (float) $point['value'] === (float) $value)) {
+                    continue;
+                }
+            }
             $rows[] = [$user, $context, $metric['id'], $day, $value, $at];
         }
+        if (!$rows) return false;
         DB::insertRows(
             'INSERT INTO bars_rating_points(user_id,semester,metric,observed_date,value,observed_at)',
             $rows,
@@ -169,14 +180,23 @@ final class RatingHistory
                 value=IF(incoming.observed_at>=bars_rating_points.observed_at,incoming.value,bars_rating_points.value),
                 observed_at=GREATEST(bars_rating_points.observed_at,incoming.observed_at)'
         );
+        return true;
     }
-    public static function history(string $user, string $context): array
+    private static function pointRows(string $user, string $context): array
     {
-        $rows = DB::all(
+        return DB::all(
             'SELECT metric,observed_date AS date,value,observed_at,explanation_json FROM bars_rating_points
             WHERE user_id=? AND semester=? AND observed_date>=DATE_SUB(UTC_DATE(),INTERVAL 120 DAY) ORDER BY metric,observed_date',
             [$user, $context]
         );
+    }
+    public static function history(string $user, string $context, ?ProviderResult $source = null, ?array $rating = null): array
+    {
+        $rows = $source?->reused ? self::pointRows($user, $context) : null;
+        if ($source && $rating && self::recordPoints($user, $source, $rating, $rows)) {
+            $rows = null;
+        }
+        $rows ??= self::pointRows($user, $context);
         $points = $changes = [];
         foreach ($rows as $index => $row) {
             if ($row['metric'] === 'study') {
@@ -285,7 +305,7 @@ final class RatingHistory
                 'previousScore' => $previousScore,
                 'markedDate' => $markDate,
                 'markedTime' => $item['marked_time'] ?? null,
-                'ungraded' => $score === null && is_string($source) && preg_match('/^(?:[-–—−]+|нет оценки|не выставлен[ао]?)?$/uiD', trim($source)) === 1,
+                'ungraded' => ($item['grade_state'] ?? null) === 'missing' || $score === null && is_string($source) && preg_match('/^(?:[-–—−]+|нет оценки|не выставлен[ао]?)?$/uiD', trim($source)) === 1,
                 'weight' => $weight,
                 'maximum' => self::number($item['max_score'] ?? null),
                 'week' => $week,

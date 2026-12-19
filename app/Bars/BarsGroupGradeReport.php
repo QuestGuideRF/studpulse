@@ -146,7 +146,13 @@ final class BarsGroupGradeReport
         }
         return null;
     }
-    public static function reportRows(string $response): array
+    public static function parseSnapshot(string $response, array $roster): ?array
+    {
+        $evidence = [];
+        $rows = self::reportRows($response, $evidence);
+        return self::snapshot($rows, $roster, $evidence);
+    }
+    public static function reportRows(string $response, ?array &$evidence = null): array
     {
         if (str_starts_with($response, "PK\x03\x04")) {
             return self::xlsxRows($response);
@@ -170,9 +176,24 @@ final class BarsGroupGradeReport
                     $width = max(1, min(300 - $column, (int) $cell->getAttribute('colspan')));
                     $height = max(1, min(8, (int) $cell->getAttribute('rowspan')));
                     $label = BarsHtml::text($cell);
+                    $zero = str_starts_with($label, '0');
+                    $confirmed = false;
+                    if ($zero || $evidence !== null && ($cell->hasAttributes() || $cell->childElementCount)
+                        && preg_match('/^(?:\d|К$|зач)/iu', $label)) {
+                        $hints = BarsSections::gradeHints($page, $cell);
+                        if (($hints['graded'] ?? null) === false
+                            && ($evidence !== null || preg_match('/^0+(?:[.,]0+)?$/D', $label))) {
+                            $label = '';
+                        } elseif ($evidence !== null && $zero) {
+                            $confirmed = !empty($hints['graded']) || isset($hints['marked_at']);
+                        }
+                    }
                     for ($r = $rowIndex; $r < $rowIndex + $height; $r++) {
                         for ($c = $column; $c < $column + $width; $c++) {
                             $grid[$r][$c] = $label;
+                            if ($confirmed) {
+                                $evidence[count($grids)][$r][$c] = true;
+                            }
                         }
                     }
                     $column += $width;
@@ -191,7 +212,7 @@ final class BarsGroupGradeReport
      * Разбирает оценки и отдельные показатели ведомости. Нераспознанная ячейка
      * делает снимок частичным, даже если остальные оценки студента прочитаны.
      */
-    public static function snapshot(array $grids, array $roster): ?array
+    public static function snapshot(array $grids, array $roster, array $evidence = []): ?array
     {
         $names = [];
         foreach ($roster as $student) {
@@ -202,7 +223,7 @@ final class BarsGroupGradeReport
         $scores = [];
         $metrics = [];
         $unrecognized = [];
-        foreach ($grids as $rows) {
+        foreach ($grids as $grid => $rows) {
             $columns = [];
             $metricColumns = [];
             $matched = [];
@@ -235,6 +256,9 @@ final class BarsGroupGradeReport
                     $number = $metric === 'average' ? GroupRatingGrades::current($value) : BarsStatistics::ratingValue($value);
                     if ($number !== null) {
                         $metrics[$student][$metric] = $number;
+                    } elseif ($metric === 'average' && self::emptyMark($value)
+                        && !array_key_exists('average', $metrics[$student] ?? [])) {
+                        $metrics[$student]['average'] = null;
                     }
                 }
                 $occurrences = [];
@@ -246,15 +270,28 @@ final class BarsGroupGradeReport
                     [$final, $finalRetake, $finalAttempts] = GroupRatingGrades::observations($row[$finalColumn ?? -1] ?? '');
                     $assessments = [];
                     foreach ($controls as $at => $label) {
-                        [$mark, $retake, $attempts] = GroupRatingGrades::observations($row[$at] ?? '');
-                        if ($mark !== null || $retake !== null) {
-                            $assessments[] = ['title' => $label, 'mark' => $mark, 'retake' => $retake, 'attempts' => $attempts];
+                        $cell = $row[$at] ?? '';
+                        [$mark, $retake, $attempts] = GroupRatingGrades::observations($cell);
+                        if ($mark === null && $retake === null && !self::emptyMark($cell)) {
+                            continue;
                         }
+                        // При выгрузке XLSX признаки из HTML недоступны. Для КМ проверяем дату самой оценки.
+                        if ($mark === '0' && empty($evidence[$grid][$index][$at])
+                            && BarsHtml::score($cell)[1] === null) {
+                            $mark = $retake = null;
+                            $attempts = [];
+                        }
+                        $assessments[] = [
+                            'title' => $label,
+                            'kind' => GroupRatingGrades::assessmentKind($label),
+                            'mark' => $mark,
+                            'retake' => $retake,
+                            'attempts' => $attempts,
+                        ];
                     }
                     foreach ([...array_keys($controls), $currentColumn, $examColumn, $finalColumn] as $at) {
-                        $value = trim($row[$at ?? -1] ?? '');
-                        if ($value !== '' && !preg_match('/^(?:[-–—−]+|нет оценки|не выставлен[ао]?|неявка|н\/?а)$/iuD', $value)
-                            && GroupRatingGrades::marks($value) === [null, null]) {
+                        $value = $row[$at ?? -1] ?? '';
+                        if (!self::emptyMark($value) && GroupRatingGrades::marks($value) === [null, null]) {
                             $unrecognized[$student] = true;
                         }
                     }
@@ -277,7 +314,7 @@ final class BarsGroupGradeReport
                             'assessments' => $assessments,
                         ];
                         if (isset($scores[$student][$rankKey])) {
-                            $subject = GroupRatingGrades::mergeMarks($scores[$student][$rankKey], $subject);
+                            $subject = GroupRatingGrades::mergeMarks($scores[$student][$rankKey], $subject, fillMissing: true);
                         }
                         $scores[$student][$rankKey] = $subject;
                     }
@@ -294,6 +331,10 @@ final class BarsGroupGradeReport
             'metrics' => $metrics,
             'incomplete' => $unrecognized !== [] || count($scores) < count($roster),
         ] : null;
+    }
+    private static function emptyMark(string $cell): bool
+    {
+        return preg_match('/^(?:[-–—−]+|нет оценки|не выставлен[ао]?|не оцен[её]н[ао]?|ожидается|неявка|н\/?а|pending|ungraded)?$/iuD', trim($cell)) === 1;
     }
     private static function metricColumns(array $row): array
     {
@@ -424,19 +465,9 @@ final class BarsGroupGradeReport
     }
     private static function columnKind(string $label, bool $withinSubject): ?string
     {
-        if (preg_match('/^(?:ТБ|Текущий\s+балл(?:\s*\(ТБ\))?)$/iuD', $label)) {
-            return 'current';
-        }
-        if (
-            preg_match(
-                '~^(?:ПА|Оценка ПА|Промежуточная аттестация|Экзамен|Зач[её]т(?:\s+(?:с оценкой|без оценки))?|Защита\s+К[ПР](?:/КР)?)$~iuD',
-                $label
-            )
-        ) {
-            return 'exam';
-        }
-        if (preg_match('/^(?:ИБ|Итогов(?:ый балл|ая оценка)(?:\s*\(ИБ\))?)$/iuD', $label)) {
-            return 'final';
+        $kind = GroupRatingGrades::assessmentKind($label);
+        if ($kind !== 'assessment') {
+            return $kind === 'control_week' ? 'assessment' : $kind;
         }
         if (
             preg_match(

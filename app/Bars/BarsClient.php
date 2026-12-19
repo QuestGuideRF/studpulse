@@ -253,7 +253,7 @@ final class BarsClient
         $snapshot = $this->fetchGroupReport(
             $page,
             $scope,
-            static fn(array $rows): ?array => BarsGroupGradeReport::snapshot($rows, $roster),
+            static fn(string $body): ?array => BarsGroupGradeReport::parseSnapshot($body, $roster),
             preferComplete: true
         );
         return $snapshot['scores'] ?? null;
@@ -263,7 +263,9 @@ final class BarsClient
         return $this->fetchGroupReport(
             BarsGroupAttendanceReport::PATH,
             $scope,
-            static fn(array $rows): ?array => BarsGroupAttendanceReport::summaries($rows, $roster, $scope['canonical_code'])
+            static fn(string $body): ?array => BarsGroupAttendanceReport::summaries(
+                BarsGroupGradeReport::reportRows($body), $roster, $scope['canonical_code']
+            )
         );
     }
     /**
@@ -304,7 +306,7 @@ final class BarsClient
                     reportGroup: $group,
                     reportPage: $reportPage
                 );
-                $downloaded = $parse(BarsGroupGradeReport::reportRows($download['html']));
+                $downloaded = $parse($download['html']);
                 if ($downloaded !== null && (!$preferComplete || empty($downloaded['incomplete']))) {
                     return $downloaded;
                 }
@@ -314,7 +316,7 @@ final class BarsClient
                 }
             }
         }
-        $inline = $body === '' ? null : $parse(BarsGroupGradeReport::reportRows($body));
+        $inline = $body === '' ? null : $parse($body);
         return $downloaded !== null && ($inline === null || !empty($inline['incomplete'])) ? $downloaded : $inline;
     }
     public function journalPage(string $path, ?string $referer = null): \DOMXPath

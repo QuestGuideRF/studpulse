@@ -113,24 +113,9 @@ final class GroupRating
         $rows = self::rows($scope, $report, $catalog, includeStudyRating: true);
         [$subjects] = self::subjectData($scope, $rows, $catalog);
         return [
-            'items' => self::ranked($scope, $rows, null, places: $report['places'] ?? []),
+            'items' => self::ranked($scope, $rows, null),
             'subjects' => array_values($subjects),
         ];
-    }
-    public static function places(array $scope, array $report): array
-    {
-        $places = [];
-        foreach (self::standings(self::rows($scope, $report, []), 'average_score') as $row) {
-            if ($row['position'] !== null) {
-                $places[self::standingKey($row)] = $row['position'];
-            }
-        }
-        return $places;
-    }
-    private static function standingKey(array $row): string
-    {
-        $external = GroupRatingReport::externalKey($row['external_subject'] ?? null);
-        return $external === null ? 'user:' . $row['user_id'] : 'bars:' . $external;
     }
     public static function subjectBoard(array $scope, string $subject, ?array $report): ?array
     {
@@ -215,7 +200,7 @@ final class GroupRating
             GROUP BY m.user_id
             HAVING COUNT(DISTINCT m.group_id,m.term_id)=1 AND MAX(m.group_id=c.group_id AND m.term_id=c.term_id)=1
         )
-        SELECT c.*,r.average_score,r.observed_at,r.subjects_json,r.absence_count AS absences,
+        SELECT c.*,r.observed_at,r.subjects_json,r.absence_count AS absences,
             r.attendance_json,r.attendance_observed_at $fields
         FROM candidates c JOIN verified v ON v.user_id=c.user_id
         LEFT JOIN group_rating_profiles r ON r.user_id=c.user_id AND r.group_id=c.group_id AND r.term_id=c.term_id",
@@ -225,12 +210,6 @@ final class GroupRating
     }
     private static function standings(array $rows, string $field): array
     {
-        if ($field === 'average_score') {
-            foreach ($rows as &$row) {
-                $row[$field] = GroupRatingGrades::current($row[$field] ?? null);
-            }
-            unset($row);
-        }
         usort(
             $rows,
             static fn(array $left, array $right): int =>
@@ -279,8 +258,7 @@ final class GroupRating
                     $subjects[$id] ??= ['id' => $id, 'title' => $subject['title']];
                     if ($id === $requested) {
                         $selected[] = $subject;
-                        unset($subject['subjectId'], $subject['rankKey'], $subject['reportSubject'], $subject['comparisonKey']);
-                        $grades[$row['user_id']][] = $subject;
+                        $grades[$row['user_id']][] = GroupRatingGrades::publicSubject($subject);
                     }
                 }
             }
@@ -296,27 +274,33 @@ final class GroupRating
         );
         return [$subjects, $scores, $grades];
     }
-    private static function ranked(array $scope, array $rows, ?string $target, ?array $ownSubjects = null, array $catalog = [], array $places = []): array
+    private static function ranked(array $scope, array $rows, ?string $target, ?array $ownSubjects = null, array $catalog = []): array
     {
         $subjectIds = $target !== null ? GroupRatingReport::subjectIds($catalog) : [];
         $cohort = [];
         foreach ($rows as &$row) {
+            $subjects = $row['subjects'] ?? self::decode($row['subjects_json'] ?? null);
+            $assessmentAverage = GroupRatingGrades::assessmentAverage($subjects);
+            $row['ranking_average'] = $assessmentAverage ?? $row['report_average'] ?? null;
+            $row['average_source'] = $assessmentAverage !== null
+                ? 'assessments'
+                : ($row['ranking_average'] === null ? null : $row['report_average_source']);
             if ($target !== null) {
-                $subjects = $row['subjects'] ?? self::decode($row['subjects_json'] ?? null);
                 $row['subjects'] = GroupRatingReport::bindSubjectIds($subjects, $subjectIds);
                 $cohort[$row['user_id']] = $row['subjects'];
             }
         }
         unset($row);
         $items = [];
-        foreach (self::standings($rows, 'average_score') as $row) {
+        foreach (self::standings($rows, 'ranking_average') as $row) {
             if ($target !== null && $row['user_id'] !== $target) {
                 continue;
             }
             $profile = [
                 'id' => $row['user_id'],
                 'name' => $row['display_name'],
-                'average' => $row['average_score'],
+                'average' => $row['ranking_average'],
+                'averageSource' => $row['average_source'],
                 'position' => $row['position'],
                 'observedAt' => empty($row['observed_at']) ? null : gmdate('c', strtotime($row['observed_at'] . ' UTC')),
                 'studyRating' => BarsStatistics::ratingValue($row['study_rating'] ?? null),
@@ -331,12 +315,6 @@ final class GroupRating
                 $profile['subjects'] = GroupRatingGrades::subjectPlaces($subjects, [$target => $subjects] + $cohort);
                 $count = isset($row['absences']) ? (int) $row['absences'] : null;
                 $profile['attendance'] = self::decode($row['attendance_json'] ?? null) ?: ($count === null ? null : ['total' => $count, 'subjects' => []]);
-            } else {
-                $saved = $places[self::standingKey($row)] ?? [];
-                $previous = $saved[1] ?? null;
-                if ($previous !== null && ($saved[0] ?? null) === $row['position'] && $previous !== $row['position']) {
-                    $profile['positionChange'] = $previous - $row['position'];
-                }
             }
             $items[] = $profile;
         }
@@ -451,7 +429,7 @@ final class GroupRating
             error_log('StudPulse group attendance snapshot: ' . (int) ($error->errorInfo[1] ?? 0));
         }
     }
-    public static function capture(string $user, ProviderResult $result): ?array
+    public static function capture(string $user, ProviderResult $result, ?callable $isLatest = null): ?array
     {
         $time = $result->observedTime();
         if (
@@ -462,20 +440,27 @@ final class GroupRating
             return null;
         }
         $data = GroupRatingGrades::summarize($result);
+        // Пустая или нераспознанная страница не должна затирать предыдущие данные.
+        // Явные пустые оценки в прочитанной ведомости, напротив, заменяют прежние баллы.
         if (!$data['subjects']) {
-            return null;
+            $states = array_column($result->items, 'grade_state');
+            if (!$states || count($states) !== count($result->items) || array_diff($states, ['missing', 'unconfirmed'])) {
+                return null;
+            }
         }
         $observed = $time->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         try {
             return DB::transaction(
-                static function () use ($user, $result, $data, $observed): ?array {
+                static function () use ($user, $result, $data, $observed, $isLatest): ?array {
                     DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
                     $scope = self::scope($user);
                     if (!$scope || !self::matchesTerm($scope, $result->details['semester'])) {
                         return null;
                     }
                     $row = self::profileForWrite($user, $scope);
-                    if (isset($row['observed_at']) && $row['observed_at'] >= $observed) {
+                    // DATETIME хранит секунды. При совпадении сверяем версию с кешем под блокировкой профиля.
+                    if (isset($row['observed_at']) && ($row['observed_at'] > $observed
+                        || $row['observed_at'] === $observed && (!$isLatest || !$isLatest()))) {
                         return $scope;
                     }
                     DB::run(

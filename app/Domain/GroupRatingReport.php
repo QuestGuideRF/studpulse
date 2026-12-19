@@ -24,9 +24,7 @@ final class GroupRatingReport
             [$scope['group_id'], $scope['term_id']]
         );
         if ($report !== null) {
-            $stored = json_decode($report['roster'], true, 32, JSON_THROW_ON_ERROR);
-            $report['roster'] = $stored['entries'] ?? $stored ?? [];
-            $report['places'] = $stored['places'] ?? null;
+            $report['roster'] = self::entries($report);
         }
         return $report;
     }
@@ -34,7 +32,7 @@ final class GroupRatingReport
     {
         $error = $report['last_error'] ?? null;
         $reportAt = $report['report_at'] ?? null;
-        $hasGrades = self::hasScores(array_column($report ? self::entries($report) : [], 'subjects'));
+        $hasGrades = self::hasScores($report ? self::entries($report) : []);
         $state = match ($error) {
             'BARS_LOGIN_REQUIRED' => 'auth',
             'BARS_GROUP_REPORT_ACCESS' => 'no_source',
@@ -236,21 +234,33 @@ final class GroupRatingReport
             error_log('StudPulse group report ' . $stage . ': ' . $code . ' HTTP ' . $status);
         }
     }
-    private static function hasScores(array $scores): bool
+    private static function hasScores(array $entries): bool
     {
-        foreach ($scores as $subjects) {
-            if (is_array($subjects) && $subjects !== []) {
+        foreach ($entries as $entry) {
+            if (self::publishedAverage($entry) !== null) {
                 return true;
+            }
+            foreach (is_array($entry['subjects'] ?? null) ? $entry['subjects'] : [] as $subject) {
+                if (isset($subject['current']) || isset($subject['exam']) || isset($subject['final'])
+                    || isset($subject['examRetake']) || isset($subject['finalRetake'])
+                    || GroupRatingGrades::publicSubject($subject)['assessments'] !== []) {
+                    return true;
+                }
             }
         }
         return false;
     }
     private static function coverage(array $attempt): int
     {
-        $count = count($attempt['metrics'] ?? []);
+        $count = 0;
+        foreach ($attempt['metrics'] ?? [] as $metrics) {
+            if (isset($metrics['average']) || isset($metrics['studyRating'])) {
+                $count++;
+            }
+        }
         foreach ($attempt['scores'] ?? [] as $subjects) {
             foreach ($subjects as $subject) {
-                $count += 1 + count($subject['assessments'] ?? []);
+                $count += 1 + count(GroupRatingGrades::publicSubject($subject)['assessments']);
             }
         }
         return $count;
@@ -329,14 +339,15 @@ final class GroupRatingReport
             if ($preserved) {
                 $attempt['error'] ??= 'BARS_GROUP_REPORT_INCOMPLETE';
             }
-            foreach (['average', 'studyRating'] as $metric) {
-                $value = $attempt['metrics'][$id][$metric] ?? null;
-                if ($value === null && ($metric === 'studyRating' || GroupRatingGrades::reportAverage($grades) === null)) {
-                    $value = $old[$metric] ?? null;
-                }
-                if ($value !== null) {
-                    $entry[$metric] = $value;
-                }
+            $metrics = $attempt['metrics'][$id] ?? [];
+            // Формат ведомости может не содержать столбец среднего балла.
+            $average = array_key_exists('average', $metrics) ? $metrics['average'] : ($old['average'] ?? null);
+            $studyRating = $metrics['studyRating'] ?? $old['studyRating'] ?? null;
+            if ($average !== null) {
+                $entry['average'] = $average;
+            }
+            if ($studyRating !== null) {
+                $entry['studyRating'] = $studyRating;
             }
             if (isset($attempt['attendance'][$id])) {
                 $entry['attendance'] = $attempt['attendance'][$id];
@@ -348,21 +359,7 @@ final class GroupRatingReport
             $entries[$key] = $entry;
         }
         $reportAt = $attempt['error'] === null ? $now : ($previous['report_at'] ?? null);
-        $places = $previous['places'] ?? [];
-        if ($attempt['error'] === null) {
-            $oldPlaces = array_map(static fn(array $place): int => $place[0], $places);
-            if (!isset($previous['places']) && !empty($previous['report_at']) && empty($previous['last_error'])) {
-                $oldPlaces = GroupRating::places($scope, $previous);
-            }
-            $entries = array_values($entries);
-            $places = [];
-            foreach (GroupRating::places($scope, ['roster' => $entries, 'report_at' => $reportAt]) as $key => $position) {
-                $places[$key] = isset($oldPlaces[$key]) && $oldPlaces[$key] !== $position
-                    ? [$position, $oldPlaces[$key]]
-                    : [$position];
-            }
-        }
-        $roster = ['entries' => array_values($entries), 'places' => (object) $places];
+        $roster = array_values($entries);
         DB::transaction(static function () use (
             $scope,
             $attempt,
@@ -468,8 +465,10 @@ final class GroupRatingReport
             $linked = $local[$external] ?? null;
             $subjects = is_array($entry['subjects'] ?? null) ? $entry['subjects'] : [];
             $attendance = self::preferredAttendance($entry, null);
-            $reportAverage = GroupRatingGrades::current($entry['average'] ?? null) ?? GroupRatingGrades::reportAverage($subjects);
             $studyRating = BarsStatistics::ratingValue($entry['studyRating'] ?? null);
+            $published = self::publishedAverage($entry);
+            $reportAverage = $published ?? GroupRatingGrades::reportCurrentAverage($subjects);
+            $averageSource = $published !== null ? 'bars_report' : 'bars_current';
             $gradesAt = $entry['gradesAt'] ?? $report['report_at'] ?? null;
             if ($linked === null) {
                 $id = self::studentId($scope, (string) $entry['externalId']);
@@ -477,8 +476,9 @@ final class GroupRatingReport
                     'user_id' => $id,
                     'display_name' => is_string($entry['name'] ?? null) ? $entry['name'] : '',
                     'external_subject' => (string) $entry['externalId'],
-                    'average_score' => $reportAverage,
                     'study_rating' => $studyRating,
+                    'report_average' => $reportAverage,
+                    'report_average_source' => $averageSource,
                     'observed_at' => $gradesAt,
                     'subjects' => $subjects,
                     'attendance_json' => $attendance === null ? null : json_encode($attendance, JSON_THROW_ON_ERROR),
@@ -490,11 +490,9 @@ final class GroupRatingReport
             $row =& $accounts[$linked];
             $reportAt = $gradesAt;
             $row['study_rating'] ??= $studyRating;
+            $row['report_average'] = $reportAverage;
+            $row['report_average_source'] = $averageSource;
             $preferReport = $reportAt !== null && ($row['observed_at'] === null || $reportAt >= $row['observed_at']);
-            if ($reportAverage !== null && ($row['average_score'] === null || $preferReport)) {
-                $row['average_score'] = $reportAverage;
-                $row['observed_at'] = $reportAt;
-            }
             if ($subjects) {
                 $personal = json_decode($row['subjects_json'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
                 $personal = is_array($personal) ? $personal : [];
@@ -502,7 +500,9 @@ final class GroupRatingReport
                     ? self::mergeSubjects($subjects, $personal, $subjectIds)
                     : self::mergeSubjects($personal, $subjects, $subjectIds);
                 $row['subjects'] = $merged;
-                $row['observed_at'] ??= $reportAt;
+                if ($preferReport) {
+                    $row['observed_at'] = $reportAt;
+                }
             }
             if (
                 $attendance !== null
@@ -515,6 +515,11 @@ final class GroupRatingReport
             unset($row);
         }
         return array_values($accounts);
+    }
+    private static function publishedAverage(array $entry): ?float
+    {
+        $average = GroupRatingGrades::current($entry['average'] ?? null);
+        return $average !== null && $average > 0 ? round($average, 2) : null;
     }
     private static function mergeSubjects(array $primary, array $secondary, array $subjectIds, bool $preserveAmbiguous = false): array
     {
@@ -545,7 +550,12 @@ final class GroupRatingReport
             if (count($matches) !== 1 || count($indexes) !== 1) {
                 continue;
             }
-            $primary[$matches[0]] = GroupRatingGrades::mergeMarks($primary[$matches[0]], $secondary[$indexes[0]], $preserveAmbiguous);
+            $primary[$matches[0]] = GroupRatingGrades::mergeMarks(
+                $primary[$matches[0]],
+                $secondary[$indexes[0]],
+                $preserveAmbiguous,
+                preferPrimaryAssessments: !$preserveAmbiguous
+            );
         }
         return $primary;
     }
