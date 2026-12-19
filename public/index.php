@@ -1,21 +1,15 @@
 <?php
-
 declare(strict_types=1);
-
 // Входная точка HTTP. Выдаёт оболочку приложения, служебные ответы и передаёт запросы API маршрутизатору.
-
 use StudPulse\Config;
 use StudPulse\Http\{Request, Router, ApiError};
 use StudPulse\Security\Auth;
-
 ini_set('display_errors', '0');
-
 try {
     require dirname(__DIR__) . '/app/bootstrap.php';
 } catch (\Throwable $error) {
     Router::error($error);
 }
-
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 if (PHP_SAPI === 'cli-server' && $path !== '/') {
     $candidate = realpath(__DIR__ . $path);
@@ -87,7 +81,6 @@ if ($path === '/api/openapi.json') {
     exit;
 }
 $request = null;
-
 try {
     $request = new Request();
     if (preg_match('~^/calendar/feed/([a-f0-9-]{36})/([A-Za-z0-9_-]{43})\.ics$~', $path, $feed)) {
@@ -100,7 +93,6 @@ try {
         if (($a->user['app_role'] ?? '') !== 'system_admin') {
             throw new ApiError(403, 'FORBIDDEN', 'Защищённая проверка готовности');
         }
-
         $checks = ['configuration' => 'ready', 'database' => 'ready', 'schema' => 'ready', 'storage' => 'ready'];
         try {
             Config::validate();
@@ -136,7 +128,6 @@ try {
     }
     if ($path === '/auth/google/callback') {
         $a = new Auth($request);
-
         try {
             $connection = (new StudPulse\Integrations\GoogleDrive())->callback($a, $request);
             if (!empty($connection['draw'])) {
@@ -157,7 +148,6 @@ try {
                 default => 'failed',
             };
         }
-
         header('Location: /settings?google=' . $result . '#integrations', true, 303);
         exit;
     }

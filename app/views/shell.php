@@ -11,19 +11,29 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=124">
-  <link rel="modulepreload" href="/assets/js/api.js?v=123">
+  <link rel="stylesheet" href="/assets/css/app.css?v=126">
+  <link rel="modulepreload" href="/assets/js/api.js?v=128">
   <link rel="modulepreload" href="/runtime-config.js">
-  <link rel="modulepreload" href="/assets/js/offline.js?v=119">
+  <link rel="modulepreload" href="/assets/js/offline.js?v=122">
   <?php if ($public) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=135">
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=141">
+  <?php elseif ($path === '/notifications') : ?>
+  <link rel="modulepreload" href="/assets/js/pages-notifications.js?v=125">
   <?php elseif (in_array($path, ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=144">
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=153">
+  <?php if (in_array($path, ['/grades', '/bars'], true)) : ?>
+  <link rel="modulepreload" href="/assets/js/pages-bars.js?v=132">
+  <?php elseif (in_array($path, ['/attendance', '/rating'], true)) : ?>
+  <link rel="modulepreload" href="/assets/js/pages-statistics.js?v=130">
+  <?php endif; ?>
   <?php endif; ?>
   <?php if (!$public || $path === '/offline') : ?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=136">
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=143">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=168"></script>
+  <?php if ($path === '/mail') : ?>
+  <link rel="stylesheet" id="mail-styles" href="/assets/css/mail.css?v=125">
+  <?php endif; ?>
+  <script type="module" src="/assets/js/app.js?v=179"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>
