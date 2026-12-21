@@ -36,6 +36,7 @@ final class BarsOfficialAdapter extends UnavailableAdapter
                 'getMySchedule',
                 'getSubjects',
                 'getGradesAndAssessments',
+                'decideExamAuto',
                 'getRating',
                 'getAttendance',
                 'verifyAttendanceQr',
@@ -142,23 +143,21 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         return $this->gradesResult($this->gradebook($force, completeControls: true), $calendar);
     }
     /** Проверка, одна отправка и контрольное чтение под общей блокировкой сессии БАРС. */
-    public function acceptExamAuto(string $course, string $offer): ProviderResult
+    public function decideExamAuto(string $course, string $offer, string $decision): ProviderResult
     {
-        if (BarsExamAuto::VERIFIED_PATH === '') {
-            throw new ApiError(409, 'BARS_AUTO_UNAVAILABLE', 'БАРС не предоставил проверенную форму подтверждения.');
-        }
+        $expected = $decision === 'accept' ? 'accepted' : 'declined';
         $this->gradebookCaptured = false;
         $this->gradebookSummary = null;
         $confirmed = false;
-        $entry = $this->read('grades', function (BarsClient $client, array &$state) use ($course, $offer, &$confirmed): array {
+        $entry = $this->read('grades', function (BarsClient $client, array &$state) use ($course, $offer, $decision, $expected, &$confirmed): array {
             $student = $state['profile']['id'] ?? '';
             if ($student === '' || $student !== ($this->auth->user['external_subject'] ?? null)) {
                 throw new ApiError(403, 'BARS_PROFILE_SCOPE', 'Подключите собственный профиль БАРС.');
             }
-            $before = $client->gradebook($student, $forms);
+            $before = $client->gradebook($student, $forms, $course);
             $auto = self::courseAuto($before, $course);
             unset($state['studyCache']['section:v2:rating-study']);
-            if (($auto['status'] ?? '') === 'accepted') {
+            if (($auto['status'] ?? '') === $expected) {
                 $confirmed = true;
                 return $this->loadGradebook($client, $state, true, true, $before);
             }
@@ -169,25 +168,38 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             // до сетевого вызова, чтобы даже обрыв процесса не привёл к повторной записи.
             if (Idempotency::reserveExamAuto($this->auth->user['id'], $auto['ref'], $offer)) {
                 try {
-                    $client->submitExamAuto($student, $forms[$course]);
+                    $client->submitExamAuto($student, $forms[$course], $decision);
                 } catch (ApiError) {
                     // После тайм-аута и перенаправления проверяем результат тем же чтением, что после HTTP 200.
                 }
                 $after = $client->gradebook($student);
+                // После решения кнопка может исчезнуть. Перечитываем именно исходную форму,
+                // не считаем исчезновение кнопки или HTTP 200 подтверждением.
+                if (self::courseAuto($after, $course) === null) {
+                    $modal = $client->examModal($student, $course, $forms[$course]['sheet']);
+                    if (in_array($modal['public']['status'] ?? '', ['accepted', 'declined'], true)) {
+                        foreach ($after['subjects'] as &$subject) {
+                            if ($subject['id'] === $course) {
+                                $subject['exam_auto'] = $modal['public'];
+                            }
+                        }
+                        unset($subject);
+                    }
+                }
             } else {
                 // Другой запрос мог уже записать подтверждённый результат в кеш.
                 // Не заменяем его запоздавшей копией предложения.
                 throw new ApiError(409, 'BARS_AUTO_UNKNOWN', 'Запрос уже отправлен. Проверьте ведомость БАРС.');
             }
             $actual = self::courseAuto($after, $course);
-            $confirmed = ($actual['status'] ?? '') === 'accepted' && $actual['ref'] === $auto['ref'];
+            $confirmed = ($actual['status'] ?? '') === $expected && $actual['ref'] === $auto['ref'];
             return $this->loadGradebook($client, $state, true, true, $after);
         }, force: true, mutation: true);
         $this->gradebookEntry = $entry;
         $this->gradebookForced = true;
         $grades = $this->gradesResult($entry, true);
         if (!$confirmed) {
-            throw new ApiError(502, 'BARS_AUTO_UNKNOWN', 'БАРС не подтвердил принятие. Проверьте ведомость.');
+            throw new ApiError(502, 'BARS_AUTO_UNKNOWN', 'БАРС не подтвердил выбранное решение. Проверьте ведомость.');
         }
         return $grades;
     }
@@ -623,7 +635,18 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     }
     private function loadGradebook(BarsClient $client, array &$state, bool $completeControls, bool $force, ?array $grades = null): array
     {
-        $grades ??= $client->gradebook($state['profile']['id']);
+        if ($grades === null) {
+            // После отказа ссылка ПА может остаться пустой. Старый снимок лишь подсказывает,
+            // какие формы перечитать. Подтверждение всегда берём из текущего ответа БАРС.
+            $recheck = [];
+            foreach ($state['studyCache']['grades']['value']['subjects'] ?? [] as $subject) {
+                $auto = $subject['exam_auto'] ?? null;
+                if (isset($auto['ref']) && in_array($auto['status'], ['accepted', 'declined', 'unknown'], true)) {
+                    $recheck[$auto['ref']] = true;
+                }
+            }
+            $grades = $client->gradebook($state['profile']['id'], recheck: $recheck);
+        }
         // Сводка может содержать прежние результаты даже в том же семестре.
         if ($force) {
             unset($state['studyCache'][self::SUMMARY_CACHE]);
@@ -683,7 +706,7 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             }
         }
         $observed = gmdate('c', $entry['at']);
-        if (isset($entry['fetchedAt'], $entry['value']['subjects'])) {
+        if (isset($entry['fetchedAt'])) {
             $observed = \DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $entry['fetchedAt']))
                 ->format('Y-m-d\TH:i:s.uP');
         }

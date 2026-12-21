@@ -186,19 +186,21 @@ final class StudyController
             : $provider->getGradesAndAssessments($term);
         return ($_GET['view'] ?? '') === 'cards' ? self::gradeCards($grades) : $grades;
     }
-    public function acceptExamAuto(Auth $a, Request $r): array
+    public function decideExamAuto(Auth $a, Request $r): array
     {
         $a->browserOnly();
         $course = $r->body['courseId'] ?? null;
         $offer = $r->body['offer'] ?? null;
-        if (count($r->body) !== 3 || ($r->body['confirm'] ?? null) !== true
+        $decision = $r->body['decision'] ?? null;
+        if (count($r->body) !== 4 || ($r->body['confirm'] ?? null) !== true
+            || !in_array($decision, ['accept', 'decline'], true)
             || !is_string($course) || !preg_match('/^[a-f0-9]{64}$/D', $course)
             || !is_string($offer) || !preg_match('/^[a-f0-9]{64}$/D', $offer)) {
             throw new ApiError(422, 'BARS_AUTO_INPUT', 'Подтвердите предложение в карточке дисциплины.');
         }
         RateLimit::check('bars-auto:' . $a->user['id'], 6);
-        $grades = $this->bars($a)->acceptExamAuto($course, $offer);
-        return ['confirmed' => true, 'grades' => self::gradeCards($grades)];
+        $grades = $this->bars($a)->decideExamAuto($course, $offer, $decision);
+        return ['confirmed' => true, 'decision' => $decision, 'grades' => self::gradeCards($grades)];
     }
     /** Проекция для карточек после обработки истории, рейтинга и календаря полной ведомости. */
     private static function gradeCards(ProviderResult $grades): ProviderResult

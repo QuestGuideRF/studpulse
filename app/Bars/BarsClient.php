@@ -161,24 +161,63 @@ final class BarsClient
         }
         return $confirmation;
     }
-    public function gradebook(string $studentId, ?array &$forms = null): array
+    public function gradebook(
+        string $studentId,
+        ?array &$forms = null,
+        ?string $priority = null,
+        array $recheck = [],
+    ): array
     {
         $xpath = $this->studyPage($studentId);
-        $result = BarsHtml::gradebook($xpath, $studentId, $forms);
+        $result = BarsHtml::gradebook($xpath, $studentId, $sheets, $recheck);
         $result['links'] = BarsSections::links($xpath, $studentId);
+        $forms = [];
+        // При записи сначала проверяем только выбранную ведомость. Сбой дополнительного
+        // чтения не должен лишать студента оценок по другим предметам.
+        $until = min($this->deadline ?? INF, microtime(true) + 6);
+        foreach ($result['subjects'] as &$subject) {
+            $course = $subject['id'];
+            if (!isset($sheets[$course]) || $priority !== null && $priority !== $course) {
+                continue;
+            }
+            $remaining = (int) ($until - microtime(true));
+            if ($remaining < 1) {
+                break;
+            }
+            try {
+                $form = $this->examModal($studentId, $course, $sheets[$course], min(4, $remaining));
+            } catch (ApiError) {
+                break;
+            }
+            if ($form && (!isset($form['fields']) || $subject['exam_auto']['status'] === 'notice')) {
+                $subject['exam_auto'] = $form['public'];
+                if (isset($form['fields'])) {
+                    $forms[$course] = $form;
+                }
+            }
+        }
+        unset($subject);
         return $result;
     }
-    /** Только обычная POST-форма с проверенным путём. Результат проверяется отдельным чтением ведомости. */
-    public function submitExamAuto(string $studentId, #[\SensitiveParameter] array $fields): void
+
+    public function examModal(string $studentId, string $course, string $sheet, int $timeout = 5): ?array
     {
-        if (BarsExamAuto::VERIFIED_PATH === '' || !$fields) {
-            throw new ApiError(409, 'BARS_AUTO_UNAVAILABLE', 'Действие недоступно.');
+        $path = BarsExamAuto::path($sheet);
+        $response = $this->request($path, timeout: $timeout, referer: self::studyPath($studentId));
+        if ($response['url'] !== self::ORIGIN . $path) {
+            return null;
         }
+        return BarsExamAuto::modal(BarsHtml::document($response['html']), $course, $sheet);
+    }
+
+    public function submitExamAuto(string $studentId, #[\SensitiveParameter] array $form, string $decision): void
+    {
         $this->request(
-            BarsExamAuto::VERIFIED_PATH, $fields, timeout: 8,
-            referer: self::studyPath($studentId), nativeForm: true
+            BarsExamAuto::path($form['sheet']), BarsExamAuto::submission($form, $decision),
+            timeout: 8, referer: self::studyPath($studentId), nativeForm: true
         );
     }
+
     public function navigation(string $studentId): array
     {
         $xpath = $this->studyPage($studentId);
@@ -527,7 +566,7 @@ final class BarsClient
                         $reportGroup === null ? 'Accept: text/html, application/json' : 'Accept: text/html, application/json, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         'Accept-Language: ru',
                         'Referer: ' . self::ORIGIN . ($referer ?? '/bars_web/'),
-                        ...$nativeForm ? ['Cache-Control: no-cache'] : ($referer !== null ? ['X-Requested-With: XMLHttpRequest', 'Cache-Control: no-cache'] : []),
+                        ...$referer !== null ? ['X-Requested-With: XMLHttpRequest', 'Cache-Control: no-cache'] : [],
                         ...$body !== null ? ['Content-Type: ' . $contentType, 'Origin: ' . self::ORIGIN] : [],
                     ],
                     CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$html): int {

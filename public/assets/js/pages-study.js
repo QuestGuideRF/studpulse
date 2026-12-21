@@ -22,55 +22,58 @@ import {
 } from "./offline.js?v=124";
 import { endpoint } from "./api.js?v=130";
 const scheduleTools = () => import("./schedule-tools.js?v=118");
-async function openScheduleQr(e, t) {
-  const { openQrScanner: a } = await import("./pages-qr.js?v=116");
-  t.isConnected && !document.querySelector("dialog[open]") && a(e);
+async function openScheduleQr(ctx, button) {
+  const { openQrScanner } = await import("./pages-qr.js?v=116");
+  button.isConnected && !document.querySelector("dialog[open]") && openQrScanner(ctx);
 }
-function Ee(e) {
-  const [t, a] = e.split("-").map(Number),
-    s = a >= 9 ? `${t}-09-01` : a >= 2 ? `${t}-02-01` : t - 1 + "-09-01",
-    n = (Date.parse(weekDays(e)[0]) - Date.parse(weekDays(s)[0])) / 6048e5;
-  return Math.floor(n) + 1;
+function academicWeek(date) {
+  const [year, month] = date.split("-").map(Number),
+    start = month >= 9 ? `${year}-09-01` : month >= 2 ? `${year}-02-01` : year - 1 + "-09-01",
+    week = (Date.parse(weekDays(date)[0]) - Date.parse(weekDays(start)[0])) / 6048e5;
+  return Math.floor(week) + 1;
 }
-export async function renderPage(e, t) {
+export async function renderPage(ctx, path) {
   if (
-    (("/grades" === t || "/bars" === t || t.startsWith("/subjects/") || t.startsWith("/teachers/")) &&
-      (e.actions.ruzTeacher = async (t) => {
+    (("/grades" === path ||
+      "/bars" === path ||
+      path.startsWith("/subjects/") ||
+      path.startsWith("/teachers/")) &&
+      (ctx.actions.ruzTeacher = async (t) => {
         const { bindRuzTeacher: a } = await scheduleTools();
         if (t.isConnected) {
-          a(e);
-          return e.actions.ruzTeacher(t);
+          a(ctx);
+          return ctx.actions.ruzTeacher(t);
         }
       }),
-    "/schedule" === t)
+    "/schedule" === path)
   )
-    return (async function (e) {
-      e.actions.openScheduleQr = (t) => openScheduleQr(e, t);
-      const t = new URLSearchParams(location.search),
-        a = t.get("date"),
-        s = /^\d{4}-\d{2}-\d{2}$/.test(a || "") ? a : dayKey(),
-        n = dayKey(),
-        i = weekDays(s),
-        o = (t) => e.navigate(`/schedule?date=${t}`),
-        r = (e) => o(shiftDay(i[0], 7 * e)),
-        c = (e) => o(shiftDay(s, e));
-      e.actions.prevDay = () => c(-1);
-      e.actions.nextDay = () => c(1);
-      e.actions.prevWeek = () => r(-1);
-      e.actions.nextWeek = () => r(1);
-      e.actions.today = () => e.navigate(`/schedule?date=${dayKey()}`);
-      e.actions.day = (t) => e.navigate(`/schedule?date=${t.dataset.value}`);
+    return (async function (ctx) {
+      ctx.actions.openScheduleQr = (t) => openScheduleQr(ctx, t);
+      const params = new URLSearchParams(location.search),
+        requestedDate = params.get("date"),
+        date = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate || "") ? requestedDate : dayKey(),
+        today = dayKey(),
+        days = weekDays(date),
+        goToDay = (t) => ctx.navigate(`/schedule?date=${t}`),
+        shiftWeek = (e) => goToDay(shiftDay(days[0], 7 * e)),
+        changeDay = (e) => goToDay(shiftDay(date, e));
+      ctx.actions.prevDay = () => changeDay(-1);
+      ctx.actions.nextDay = () => changeDay(1);
+      ctx.actions.prevWeek = () => shiftWeek(-1);
+      ctx.actions.nextWeek = () => shiftWeek(1);
+      ctx.actions.today = () => ctx.navigate(`/schedule?date=${dayKey()}`);
+      ctx.actions.day = (t) => ctx.navigate(`/schedule?date=${t.dataset.value}`);
       const l = async (t) => {
         const { openLessonMaterials: a } = await import("./pages-workspace.js?v=148");
-        await a(e, t);
+        await a(ctx, t);
       };
-      let u;
-      e.actions.lessonMaterials = (e) => l(e.dataset.value);
+      let schedule;
+      ctx.actions.lessonMaterials = (e) => l(e.dataset.value);
       let h,
         v,
         m = false,
         p = "";
-      const [{ bindRuzTeacher: f, markControlLessons: g }, b] = await Promise.all([
+      const [{ bindRuzTeacher, markControlLessons }, b] = await Promise.all([
         scheduleTools(),
         (async function (e, t, a = t) {
           const s = e.state.cacheOwner,
@@ -97,66 +100,82 @@ export async function renderPage(e, t) {
             }
             throw e;
           }
-        })(e, i[0], i[6]).catch((e) => {
+        })(ctx, days[0], days[6]).catch((e) => {
           if ("BLOCKED_EXTERNAL" === e.code) return null;
           if (!e.code?.startsWith("RUZ_")) throw e;
           return (p = e.message), null;
         }),
       ]);
-      f(e);
-      b && ({ result: u, offline: m, savedAt: h, hasSaved: v } = b);
-      const w = !m || u?.details?.offlineDays?.includes(s);
-      u && (u = { ...u, items: u.items.filter((e) => dayKey(dateValue(e.start_at)) === s) });
+      bindRuzTeacher(ctx);
+      b && ({ result: schedule, offline: m, savedAt: h, hasSaved: v } = b);
+      const w = !m || schedule?.details?.offlineDays?.includes(date);
+      schedule &&
+        (schedule = {
+          ...schedule,
+          items: schedule.items.filter((e) => dayKey(dateValue(e.start_at)) === date),
+        });
       const y = (e, t) =>
-        (t ? '<p class="notice neutral">Показано сохранённое расписание РУЗ. Обновление недоступно.</p>' : "") +
-        lessonsHtml(e, "", !m, true);
+        (t
+          ? '<p class="notice neutral">Показано сохранённое расписание РУЗ. Обновление недоступно.</p>'
+          : "") + lessonsHtml(e, "", !m, true);
       const cardSignature = (items, stale) =>
         JSON.stringify([items, stale], (name, value) => (name === "last_synced_at" ? undefined : value));
-      let S = cardSignature(u?.items || [], !!u?.details?.stale);
-      const _ = new Map((u?.items || []).map((e) => [e.id, e])),
-        L = (e, t = Date.now()) => {
-          const a = lessonState(e, t);
-          if ("cancelled" === a) return "Занятие отменено";
-          if ("past" === a) return "Занятие завершено";
-          const s = Number(dateValue(e.start_at)),
-            n = Number(dateValue(e.end_at)),
-            i = Math.ceil(("current" === a ? n - t : s - t) / 6e4),
-            o = Math.floor(i / 1440),
-            r = Math.floor(i / 60) % 24,
-            c = [o && `${o} дн.`, r && `${r} ч`, (i % 60) + " мин"].filter(Boolean).join(" ");
-          return "current" === a ? `Занятие идёт · до конца ${c}` : `До начала ${c}`;
+      let signature = cardSignature(schedule?.items || [], !!schedule?.details?.stale);
+      const byId = new Map((schedule?.items || []).map((e) => [e.id, e])),
+        lessonCountdown = (lesson, now = Date.now()) => {
+          const state = lessonState(lesson, now);
+          if ("cancelled" === state) return "Занятие отменено";
+          if ("past" === state) return "Занятие завершено";
+          const start = Number(dateValue(lesson.start_at)),
+            end = Number(dateValue(lesson.end_at)),
+            minutes = Math.ceil(("current" === state ? end - now : start - now) / 6e4),
+            days = Math.floor(minutes / 1440),
+            hours = Math.floor(minutes / 60) % 24,
+            parts = [days && `${days} дн.`, hours && `${hours} ч`, (minutes % 60) + " мин"]
+              .filter(Boolean)
+              .join(" ");
+          return "current" === state ? `Занятие идёт · до конца ${parts}` : `До начала ${parts}`;
         };
-      e.actions.lessonTeacherDetails = (t) => {
-        const a = _.get(t.dataset.value);
+      ctx.actions.lessonTeacherDetails = (t) => {
+        const a = byId.get(t.dataset.value);
         if (a?.teacher_name)
           return "ruz" !== a.source && a.teacher_id
-            ? e.navigate(`/teachers/${encodeURIComponent(a.teacher_id)}`)
-            : e.actions.ruzTeacher({ dataset: { value: a.teacher_name, date: dayKey(dateValue(a.start_at)) } });
+            ? ctx.navigate(`/teachers/${encodeURIComponent(a.teacher_id)}`)
+            : ctx.actions.ruzTeacher({
+                dataset: { value: a.teacher_name, date: dayKey(dateValue(a.start_at)) },
+              });
       };
-      e.actions.lessonDetails = async (t) => {
-        const a = _.get(t.dataset.value);
+      ctx.actions.lessonDetails = async (t) => {
+        const a = byId.get(t.dataset.value);
         a &&
-          e.modal(
+          ctx.modal(
             a.subject_title,
-            `<div class="stack lesson-details">\n      <p class="muted">${esc([a.class_type, a.subgroup_name].filter(Boolean).join(" · "))}</p>\n      <p>${esc(formatDate(a.start_at, { weekday: "long" }))} · ${esc(time(a.start_at))}–${esc(time(a.end_at))}</p>\n      <p class="badge accent" data-lesson-timing="${esc(a.id)}">${esc(L(a))}</p>\n      <div class="row">${a.official_room_code ? (m ? esc(a.official_room_code) : ruzRoomLink(a.official_room_code)) : ""}${m ? esc(a.teacher_name) : lessonTeacherButton(a)}</div>\n      ${m ? "" : lessonMaterialsButton(a)}\n      ${m ? "" : drawLessonLink(a)}\n    </div>`
+            `<div class="stack lesson-details">
+      <p class="muted">${esc([a.class_type, a.subgroup_name].filter(Boolean).join(" · "))}</p>
+      <p>${esc(formatDate(a.start_at, { weekday: "long" }))} · ${esc(time(a.start_at))}–${esc(time(a.end_at))}</p>
+      <p class="badge accent" data-lesson-timing="${esc(a.id)}">${esc(lessonCountdown(a))}</p>
+      <div class="row">${a.official_room_code ? (m ? esc(a.official_room_code) : ruzRoomLink(a.official_room_code)) : ""}${m ? esc(a.teacher_name) : lessonTeacherButton(a)}</div>
+      ${m ? "" : lessonMaterialsButton(a)}
+      ${m ? "" : drawLessonLink(a)}
+    </div>`
           );
       };
-      e.onChange = (t) => {
-        "schedule-date" === t.target.id && t.target.value && e.navigate(`/schedule?date=${t.target.value}`);
+      ctx.onChange = (t) => {
+        "schedule-date" === t.target.id && t.target.value && ctx.navigate(`/schedule?date=${t.target.value}`);
       };
-      e.mounted = () => {
-        const a = document.querySelector("#schedule-content");
-        g(a, u?.items || []);
+      ctx.mounted = () => {
+        const container = document.querySelector("#schedule-content");
+        markControlLessons(container, schedule?.items || []);
         const n = (t) => {
           if (t.target.closest("button,a,input,select,textarea")) return;
           const a = t.target.closest("[data-lesson-card]");
-          a && e.actions.lessonDetails({ dataset: { value: a.dataset.lessonCard } });
+          a && ctx.actions.lessonDetails({ dataset: { value: a.dataset.lessonCard } });
         };
-        let o = [...a.querySelectorAll("[data-lesson-card]")];
+        let o = [...container.querySelectorAll("[data-lesson-card]")];
         const r = () => {
           const e = Date.now();
           for (const t of o) {
-            const a = _.get(t.dataset.lessonCard),
+            const a = byId.get(t.dataset.lessonCard),
               s = lessonState(a, e),
               n = t.querySelector(".lesson-progress");
             if (((n.hidden = "current" !== s), !n.hidden)) {
@@ -168,55 +187,58 @@ export async function renderPage(e, t) {
             t.classList.toggle("past", "past" === s);
           }
           const t = document.querySelector("dialog[open] [data-lesson-timing]");
-          t && _.has(t.dataset.lessonTiming) && (t.textContent = L(_.get(t.dataset.lessonTiming), e));
+          t &&
+            byId.has(t.dataset.lessonTiming) &&
+            (t.textContent = lessonCountdown(byId.get(t.dataset.lessonTiming), e));
         };
-        let d;
+        let pendingWeek;
         r();
-        const h = () => {
-          if (!d || !e.isCurrent() || document.querySelector("dialog[open]")) return;
-          const { week: t, fallback: n } = d;
-          d = null;
-          const i = a.querySelector("[data-schedule-lessons]");
-          if (!i?.isConnected || !belongsToOfflineOwner(e.state.cacheOwner, t)) return;
-          const c = t.details?.academicWeeks?.[s] ?? Ee(s),
-            l = a.closest(".schedule-overview")?.querySelector(".schedule-week-number");
+        const flushWeek = () => {
+          if (!pendingWeek || !ctx.isCurrent() || document.querySelector("dialog[open]")) return;
+          const { week: t, fallback: n } = pendingWeek;
+          pendingWeek = null;
+          const i = container.querySelector("[data-schedule-lessons]");
+          if (!i?.isConnected || !belongsToOfflineOwner(ctx.state.cacheOwner, t)) return;
+          const c = t.details?.academicWeeks?.[date] ?? academicWeek(date),
+            l = container.closest(".schedule-overview")?.querySelector(".schedule-week-number");
           l &&
             l.textContent !== String(c) &&
             ((l.querySelector("strong").textContent = c),
             (l.title = c + "-я учебная неделя"),
             l.setAttribute("aria-label", l.title));
-          const u = a.querySelector(".schedule-utilities .muted");
+          const u = container.querySelector(".schedule-utilities .muted");
           u && t.details?.group && (u.textContent = t.details.group);
-          const h = t.items.filter((e) => dayKey(dateValue(e.start_at)) === s),
+          const h = t.items.filter((e) => dayKey(dateValue(e.start_at)) === date),
             v = !(!t.details?.stale && !n),
             m = cardSignature(h, v);
-          if (m !== S) {
-            S = m;
-            _.clear();
-            for (const e of h) _.set(e.id, e);
+          if (m !== signature) {
+            signature = m;
+            byId.clear();
+            for (const e of h) byId.set(e.id, e);
             i.innerHTML = y(h, v);
-            g(i, h);
+            markControlLessons(i, h);
             o = [...i.querySelectorAll("[data-lesson-card]")];
             r();
           }
         };
-        document.addEventListener("close", h, true);
-        const observation = (week) => Date.parse(week?.details?.dayObservedAt?.[s] ?? week?.observedAt) || 0;
-        let newest = observation(u);
+        document.addEventListener("close", flushWeek, true);
+        const observation = (week) =>
+          Date.parse(week?.details?.dayObservedAt?.[date] ?? week?.observedAt) || 0;
+        let newest = observation(schedule);
         let sequence = 0;
         const applyWeek = (week, fallback, request) => {
-          if (!week || !e.isCurrent() || !belongsToOfflineOwner(e.state.cacheOwner, week)) return;
+          if (!week || !ctx.isCurrent() || !belongsToOfflineOwner(ctx.state.cacheOwner, week)) return;
           const seen = observation(week);
           if (seen < newest || (seen === newest && request !== sequence)) return;
           newest = seen;
-          d = { week, fallback };
-          h();
+          pendingWeek = { week, fallback };
+          flushWeek();
         };
-        e.refreshSchedule = async () => {
-          if (!a.isConnected || m) return;
+        ctx.refreshSchedule = async () => {
+          if (!container.isConnected || m) return;
           const request = ++sequence;
           let fallback = false;
-          const week = await e.api(`/schedule?from=${i[0]}&to=${i[6]}`, {
+          const week = await ctx.api(`/schedule?from=${days[0]}&to=${days[6]}`, {
             revalidate: true,
             onCachedFallback: () => {
               fallback = true;
@@ -225,67 +247,67 @@ export async function renderPage(e, t) {
           applyWeek(week, fallback, request);
         };
         const stopWatching = watchSchedule(async (days) => {
-          if (!e.isCurrent()) return;
+          if (!ctx.isCurrent()) return;
           if (!days) {
             ++sequence;
-            d = null;
-            return e.refresh();
+            pendingWeek = null;
+            return ctx.refresh();
           }
-          if (m || !days.includes(s)) return;
+          if (m || !days.includes(date)) return;
           const request = ++sequence;
-          const cached = await readPlanCache(e.state.cacheOwner, s);
+          const cached = await readPlanCache(ctx.state.cacheOwner, date);
           if (cached) applyWeek(cached.data, false, request);
         });
         const resume = () => {
-          if (!navigator.onLine || document.hidden || !e.isCurrent()) return;
-          if (m) return e.refresh();
-          e.refreshSchedule().catch(() => {});
+          if (!navigator.onLine || document.hidden || !ctx.isCurrent()) return;
+          if (m) return ctx.refresh();
+          ctx.refreshSchedule().catch(() => {});
         };
         document.addEventListener("visibilitychange", resume);
         const v = setInterval(r, 1e3);
-        a.addEventListener("click", n);
-        let p = null;
+        container.addEventListener("click", n);
+        let touchStart = null;
         const f = (e) => {
-            p = e.changedTouches[0];
+            touchStart = e.changedTouches[0];
           },
           $ = (e) => {
-            if (!p) return;
+            if (!touchStart) return;
             const t = e.changedTouches[0],
-              a = t.clientX - p.clientX,
-              s = t.clientY - p.clientY;
-            p = null;
-            Math.abs(a) > 80 && Math.abs(a) > 1.5 * Math.abs(s) && c(a < 0 ? 1 : -1);
+              a = t.clientX - touchStart.clientX,
+              s = t.clientY - touchStart.clientY;
+            touchStart = null;
+            Math.abs(a) > 80 && Math.abs(a) > 1.5 * Math.abs(s) && changeDay(a < 0 ? 1 : -1);
           },
           b = (e) => {
             /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) ||
               document.querySelector("dialog[open]") ||
-              ("ArrowLeft" === e.key && c(-1), "ArrowRight" === e.key && c(1));
+              ("ArrowLeft" === e.key && changeDay(-1), "ArrowRight" === e.key && changeDay(1));
           };
-        a.addEventListener("touchstart", f, { passive: !0 });
-        a.addEventListener("touchend", $, { passive: !0 });
+        container.addEventListener("touchstart", f, { passive: true });
+        container.addEventListener("touchend", $, { passive: true });
         document.addEventListener("keydown", b);
-        e.cleanup = () => {
+        ctx.cleanup = () => {
           stopWatching();
           document.removeEventListener("visibilitychange", resume);
           clearInterval(v);
-          document.removeEventListener("close", h, !0);
-          a.removeEventListener("click", n);
+          document.removeEventListener("close", flushWeek, true);
+          container.removeEventListener("click", n);
           document.removeEventListener("keydown", b);
-          a?.removeEventListener("touchstart", f);
-          a?.removeEventListener("touchend", $);
+          container?.removeEventListener("touchstart", f);
+          container?.removeEventListener("touchend", $);
         };
-        const w = t.get("materialLesson");
+        const w = params.get("materialLesson");
         if (!m && /^[a-f0-9-]{36}$/i.test(w || "")) {
           const t = new URL(location.href);
           t.searchParams.delete("materialLesson");
           history.replaceState(history.state, "", t);
-          l(w).catch((t) => e.toast(t.message, !0));
+          l(w).catch((t) => ctx.toast(t.message, true));
         }
       };
       const j =
-          !m || (u && w)
-            ? u
-              ? y(u.items, u.details?.stale)
+          !m || (schedule && w)
+            ? schedule
+              ? y(schedule.items, schedule.details?.stale)
               : p
                 ? empty(
                     "Расписание недоступно",
@@ -295,24 +317,51 @@ export async function renderPage(e, t) {
                   )
                 : blocked("Расписание")
             : empty(v ? "Дата вне сохранённого расписания" : "Нет сохранённых данных", "", "wifi"),
-        E =
-          u?.details?.group ||
-          e.state.user.universityProfile?.group ||
-          e.state.user.group?.code ||
+        group =
+          schedule?.details?.group ||
+          ctx.state.user.universityProfile?.group ||
+          ctx.state.user.group?.code ||
           "Группа не указана",
-        R = u?.details?.academicWeeks?.[s] ?? Ee(s);
-      return `<div class="schedule-overview">\n    ${heading("Расписание", "", `\n      ${m ? "" : `<a class="schedule-shortcut" href="/attendance/scan" data-action="openScheduleQr">${icon("qr")}<span>QR</span></a>`}\n      <span class="schedule-shortcut schedule-week-number" role="img" aria-label="${R}-я учебная неделя" title="${R}-я учебная неделя"><strong>${R}</strong></span>\n      ${m ? "" : `<a class="schedule-shortcut" href="/map">${icon("map")}<span>Карта</span></a>`}\n\n    `)}\n    ${m ? `<div class="notice neutral mb">${icon("wifi")}<span>Офлайн · сохранённые данные${h ? ` · Последняя синхронизация ${esc(formatDate(h, { hour: "2-digit", minute: "2-digit" }))}` : ""}</span></div>` : ""}\n    <div class="schedule-days">\n      <button class="icon-btn" data-action="prevWeek" aria-label="Предыдущая неделя">${icon("left")}</button>\n      ${weekStrip(s)}\n      <button class="icon-btn" data-action="nextWeek" aria-label="Следующая неделя">${icon("chevron")}</button>\n    </div>\n    <section id="schedule-content" aria-label="Занятия">\n      <div class="schedule-day-head"><h2>${esc(formatDate(s, { weekday: "long" }))}</h2>\n      <button class="btn ${s === n ? "soft" : ""}" data-action="today">Сегодня</button></div>\n      <div data-schedule-lessons>${j}</div>\n      <div class="schedule-utilities"><span class="muted">${esc(E)}</span><label><span class="sr-only">Выбрать дату</span><input class="date-input" id="schedule-date" type="date" value="${esc(s)}"></label>${u && !m ? `<a class="icon-btn" href="${endpoint(`/calendar.ics?from=${i[0]}&to=${shiftDay(i[6], 21)}`)}" download aria-label="Скачать календарь">${icon("download")}</a>` : ""}</div>\n    </section>\n  </div>`;
-    })(e);
-  if ("/grades" === t) return ne(e);
-  if ("/rating" === t) {
+        weekNumber = schedule?.details?.academicWeeks?.[date] ?? academicWeek(date);
+      return `<div class="schedule-overview">
+    ${heading(
+      "Расписание",
+      "",
+      `
+      ${m ? "" : `<a class="schedule-shortcut" href="/attendance/scan" data-action="openScheduleQr">${icon("qr")}<span>QR</span></a>`}
+      <span class="schedule-shortcut schedule-week-number" role="img" aria-label="${weekNumber}-я учебная неделя" title="${weekNumber}-я учебная неделя"><strong>${weekNumber}</strong></span>
+      ${m ? "" : `<a class="schedule-shortcut" href="/map">${icon("map")}<span>Карта</span></a>`}
+
+    `
+    )}
+    ${m ? `<div class="notice neutral mb">${icon("wifi")}<span>Офлайн · сохранённые данные${h ? ` · Последняя синхронизация ${esc(formatDate(h, { hour: "2-digit", minute: "2-digit" }))}` : ""}</span></div>` : ""}
+    <div class="schedule-days">
+      <button class="icon-btn" data-action="prevWeek" aria-label="Предыдущая неделя">${icon("left")}</button>
+      ${weekStrip(date)}
+      <button class="icon-btn" data-action="nextWeek" aria-label="Следующая неделя">${icon("chevron")}</button>
+    </div>
+    <section id="schedule-content" aria-label="Занятия">
+      <div class="schedule-day-head"><h2>${esc(formatDate(date, { weekday: "long" }))}</h2>
+      <button class="btn ${date === today ? "soft" : ""}" data-action="today">Сегодня</button></div>
+      <div data-schedule-lessons>${j}</div>
+      <div class="schedule-utilities"><span class="muted">${esc(group)}</span><label><span class="sr-only">Выбрать дату</span><input class="date-input" id="schedule-date" type="date" value="${esc(date)}"></label>${schedule && !m ? `<a class="icon-btn" href="${endpoint(`/calendar.ics?from=${days[0]}&to=${shiftDay(days[6], 21)}`)}" download aria-label="Скачать календарь">${icon("download")}</a>` : ""}</div>
+    </section>
+  </div>`;
+    })(ctx);
+  if ("/grades" === path) return showGrades(ctx);
+  if ("/rating" === path) {
     const t = new URLSearchParams(location.search);
-    return `<div class="rating-overview">${("bars" !== t.get("view") && (t.has("view") || !t.has("metric"))) || t.has("student") || t.has("subject") ? await (await import("./group-rating.js?v=140")).renderGroupRating(e, t) : await ie(e, "/rating?view=bars")}</div>`;
+    return `<div class="rating-overview">${("bars" !== t.get("view") && (t.has("view") || !t.has("metric"))) || t.has("student") || t.has("subject") ? await (await import("./group-rating.js?v=140")).renderGroupRating(ctx, t) : await showRating(ctx, "/rating?view=bars")}</div>`;
   }
-  return "/attendance" === t
-    ? re(e)
-    : "/bars" === t
-      ? (await loadBars()).barsCabinet(e, { attendance: re, grades: ne, "rating-study": ie })
-      : t.startsWith("/subjects/")
+  return "/attendance" === path
+    ? showAttendance(ctx)
+    : "/bars" === path
+      ? (await loadBars()).barsCabinet(ctx, {
+          attendance: showAttendance,
+          grades: showGrades,
+          "rating-study": showRating,
+        })
+      : path.startsWith("/subjects/")
         ? (async function (e, t) {
             const a = await e.api(`/subjects/${t}`),
               s = new URLSearchParams(location.search).get("tab") || "overview";
@@ -337,7 +386,7 @@ export async function renderPage(e, t) {
             else if ("topics" === s)
               n = `<section class="card">${a.topics.length ? a.topics.map((e, t) => `<div class="list-item"><span class="badge accent">${t + 1}</span><div class="list-item-main"><h3>${esc("string" == typeof e ? e : e.title)}</h3></div></div>`).join("") : empty("Темы не предоставлены", "Содержимое курса появится при доступном разрешённом источнике.", "book")}</section>`;
             else if ("grades" === s) {
-              const [a, { renderGradeBook: s }] = await Promise.all([P(e, "grades"), loadBars()]);
+              const [a, { renderGradeBook: s }] = await Promise.all([loadResource(e, "grades"), loadBars()]);
               n = `<section class="card card-pad">${a ? s(e, a, "Оценки", t) : blocked("Оценки")}</section>`;
             } else if (["homework", "materials"].includes(s))
               n = await (await import("./pages-workspace.js?v=148")).renderEmbedded(e, s, t);
@@ -365,53 +414,60 @@ export async function renderPage(e, t) {
                   `<a class="tab ${e === s ? "active" : ""}" href="${"notes" === e ? "/notes?subject=" + t : "/subjects/" + t + "?tab=" + e}" ${e === s ? 'aria-current="page"' : ""}>${a}</a>`
               )
               .join("")}</nav></div>${n}`;
-          })(e, t.split("/")[2])
-        : t.startsWith("/teachers/")
+          })(ctx, path.split("/")[2])
+        : path.startsWith("/teachers/")
           ? (async function (e, t) {
               const a = new URLSearchParams(location.search).get("date") || dayKey(),
                 s = await e.api(`/teachers/${t}?from=${a}&to=${shiftDay(a, 6)}`),
                 n = s.teacher;
               e.actions.day = (a) => e.navigate(`/teachers/${t}?date=${a.dataset.value}`);
               return `${heading(n.name, n.department || "Кафедра не предоставлена")}<div class="notice neutral mb">${icon("shield")}<span>Показаны только разрешённые занятия вашей группы. Полное расписание преподавателя и закрытые контакты не раскрываются.</span></div><div class="card"><div class="card-head"><h2>Занятия на неделю</h2></div>${lessonsHtml(s.schedule.items)}${freshness(s.schedule)}</div>`;
-            })(e, t.split("/")[2])
-          : t.startsWith("/rooms/")
+            })(ctx, path.split("/")[2])
+          : path.startsWith("/rooms/")
             ? (async function (e, t) {
                 const a = await e.api(`/rooms/${t}`);
                 return `${heading(a.official_room_code, a.building_name)}<div class="card card-pad"><div class="icon-box mb">${icon("pin")}</div><h2>${esc(a.building_name)}</h2><p class="annotation">${esc(a.address)}</p><div class="row wrap mt"><a class="btn" href="/map?room=${encodeURIComponent(a.official_room_code || "")}">${icon("pin")}На карте кампуса</a>${a.building_verified ? `<a class="btn primary" href="${((s = a.address), (n = a.lat), (i = a.lon), `https://yandex.ru/maps/?mode=routes&rtext=~${encodeURIComponent(n && i ? `${n},${i}` : s)}`)}" target="_blank" rel="noreferrer">${icon("map")}Маршрут до корпуса</a>` : ""}</div>${a.building_verified ? "" : '<div class="notice amber mt">Расположение не подтверждено. Маршрут не построен.</div>'}<p class="annotation">${a.location_verified && null !== a.floor ? `Этаж: ${esc(a.floor)}` : "Положение аудитории внутри здания не подтверждено. Схема этажа не предоставлена."}</p></div>`;
                 var s, n, i;
-              })(e, t.split("/")[2])
+              })(ctx, path.split("/")[2])
             : "";
 }
-async function P(e, t) {
-  if (e.statistics?.resource === t) return e.statistics.data;
+async function loadResource(ctx, resource) {
+  if (ctx.statistics?.resource === resource) return ctx.statistics.data;
   try {
-    return await e.api(`/${t}`);
+    return await ctx.api(`/${resource}`);
   } catch (e) {
     if ("BLOCKED_EXTERNAL" === e.code) return null;
     throw e;
   }
 }
-function studyModule(e) {
-  let t;
+function studyModule(modulePath) {
+  let promise;
   return () =>
-    (t ??= import(e).catch((e) => {
-      t = void 0;
+    (promise ??= import(modulePath).catch((e) => {
+      promise = void 0;
       throw e;
     }));
 }
-const loadBars = studyModule("./pages-bars.js?v=135"),
+const loadBars = studyModule("./pages-bars.js?v=136"),
   loadStatistics = studyModule("./pages-statistics.js?v=131");
-async function ne(e) {
-  const [{ renderGradeBook: t }, a] = await Promise.all([loadBars(), P(e, "grades")]);
-  return `<div class="grades-overview">${a ? t(e, a) : heading("Оценки", "Результаты обучения") + `<div class="card">${blocked("Оценки")}</div>`}</div>`;
+async function showGrades(ctx) {
+  const [{ renderGradeBook }, grades] = await Promise.all([loadBars(), loadResource(ctx, "grades")]);
+  return `<div class="grades-overview">${grades ? renderGradeBook(ctx, grades) : heading("Оценки", "Результаты обучения") + `<div class="card">${blocked("Оценки")}</div>`}</div>`;
 }
-async function ie(e, t = "/rating") {
-  const [{ renderRating: a, ratingTabs: s }, n] = await Promise.all([loadStatistics(), P(e, "rating")]);
+async function showRating(ctx, path = "/rating") {
+  const [{ renderRating, ratingTabs }, rating] = await Promise.all([
+    loadStatistics(),
+    loadResource(ctx, "rating"),
+  ]);
   return (
-    (t.startsWith("/rating") ? s("bars") : "") + (n ? a(e, n, t) : heading("Рейтинг") + blocked("Рейтинг"))
+    (path.startsWith("/rating") ? ratingTabs("bars") : "") +
+    (rating ? renderRating(ctx, rating, path) : heading("Рейтинг") + blocked("Рейтинг"))
   );
 }
-async function re(e, t = "/attendance") {
-  const [{ renderAttendance: a }, s] = await Promise.all([loadStatistics(), P(e, "attendance")]);
-  return a(e, s, t);
+async function showAttendance(ctx, path = "/attendance") {
+  const [{ renderAttendance }, attendance] = await Promise.all([
+    loadStatistics(),
+    loadResource(ctx, "attendance"),
+  ]);
+  return renderAttendance(ctx, attendance, path);
 }

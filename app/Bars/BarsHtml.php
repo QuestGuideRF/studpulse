@@ -274,7 +274,12 @@ final class BarsHtml
         }
         return array_values($profiles);
     }
-    public static function gradebook(string|\DOMXPath $html, string $studentId, ?array &$forms = null): array
+    public static function gradebook(
+        string|\DOMXPath $html,
+        string $studentId,
+        ?array &$forms = null,
+        array $recheck = [],
+    ): array
     {
         $xpath = is_string($html) ? self::document($html) : $html;
         $container = $xpath->query('//*[@id="div-Student_SemesterSheet__Mark"]')->item(0);
@@ -336,9 +341,17 @@ final class BarsHtml
                 } elseif ($kind === 'assessment' && $count !== 2) {
                     continue;
                 }
-                $score = $values[$scoreColumn] ?? '';
-                [$mark, $markedAt] = self::score($score);
                 $scoreCell = $cells[$scoreColumn];
+                $score = $values[$scoreColumn] ?? '';
+                if ($kind === 'exam' && $xpath->query('.//a[@data-ss-exam-auto-id]', $scoreCell)->length) {
+                    // Подпись решения БАРС не является оценкой за ПА.
+                    $copy = $scoreCell->cloneNode(true);
+                    foreach ($xpath->query('.//a[@data-ss-exam-auto-id]', $copy) as $link) {
+                        $link->parentNode->removeChild($link);
+                    }
+                    $score = self::text($copy);
+                }
+                [$mark, $markedAt] = self::score($score);
                 if ($kind === 'exam') {
                     $examCells[] = $scoreCell;
                 }
@@ -421,7 +434,7 @@ final class BarsHtml
                 ];
             }
             if ($semester !== null && count($examCells) === 1 && $subject['assessment_type'] !== 'Защита КП/КР') {
-                $auto = BarsExamAuto::inspect($xpath, $heading, $examCells[0], $studentId, $subject, $forms);
+                $auto = BarsExamAuto::inspect($xpath, $heading, $examCells[0], $subject, $forms, $recheck);
                 if ($auto !== null) {
                     $subject['exam_auto'] = $auto;
                 }
@@ -430,8 +443,9 @@ final class BarsHtml
         }
         if ($forms) {
             $counts = array_count_values(array_column($subjects, 'id'));
+            $sheetCounts = array_count_values($forms);
             foreach ($subjects as &$course) {
-                if ($counts[$course['id']] > 1) {
+                if ($counts[$course['id']] > 1 || ($sheetCounts[$forms[$course['id']] ?? ''] ?? 0) > 1) {
                     unset($course['exam_auto'], $forms[$course['id']]);
                 }
             }

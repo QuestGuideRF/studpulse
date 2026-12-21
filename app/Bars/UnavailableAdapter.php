@@ -60,6 +60,10 @@ class UnavailableAdapter implements BarsProvider
     {
         $this->blocked();
     }
+    public function decideExamAuto(string $course, string $offer, string $decision): ProviderResult
+    {
+        $this->blocked();
+    }
     public function getRating(string $term): ProviderResult
     {
         $this->blocked();

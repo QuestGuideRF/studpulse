@@ -2,45 +2,33 @@ import { esc } from "./ui.js?v=116";
 import { icon } from "./icons.js?v=115";
 import { readCachedData, saveCachedData } from "./offline.js?v=124";
 
-// Ключ курса уже включает профиль и семестр. Запоздавшая ведомость не должна
-// снова предлагать действие, результат которого вкладка уже видела.
-const accepted = new Set();
+const decisions = new Map();
 const pending = new Set();
 const channelName = "studpulse-exam-auto";
+const labels = { accepted: "Автомат принят", declined: "Отказ от автомата подтверждён" };
 
 function canSend(ctx, grades) {
   return (
-    navigator.onLine && !ctx.offlineData && !grades.details?.stale && ctx.state?.user?.barsConnected !== false
+    navigator.onLine && !ctx.offlineData && !grades.details?.stale && ctx.state.user?.barsConnected !== false
   );
 }
 
 export function autoButton(course, ctx, grades) {
   const { id, exam_auto: auto } = course;
-  const status = accepted.has(id) ? "accepted" : auto?.status;
+  const status = decisions.get(auto?.ref) ?? auto?.status;
   const button = (label, action = "") =>
     `<button type="button" class="grade-auto-trigger" data-value="${esc(id)}"
-            ${action ? `data-action="${action}"` : "disabled"}><span>${label}</span>${action ? icon("chevron") : ""}</button>`;
-  if (status === "accepted") return button("Автомат принят");
-  if (pending.has(id)) return button("Подтверждение…");
-  if (status === "unknown")
-    return (
-      button("Действие недоступно") +
-      '<p class="muted small">Принятие не подтверждено. Проверьте ведомость БАРС.</p>'
-    );
-  if (status === "available" && auto.offer) {
-    return canSend(ctx, grades) ? button("Подтвердить автомат", "askExamAuto") : button("Действие недоступно");
-  }
-  // Текст метки БАРС сам по себе не даёт права отправить форму.
-  const hint =
-    status === "notice" && canSend(ctx, grades)
-      ? '<p class="muted small">В ведомости БАРС есть отметка «получить оценку ПА».</p>'
-      : "";
-  return hint + button("А что с автоматом?", "gradeAuto");
+       ${action ? `data-action="${action}"` : "disabled"}><span>${label}</span>${action ? icon("chevron") : ""}</button>`;
+  if (labels[status]) return button(labels[status]);
+  if (pending.has(id)) return button("Проверяем решение…");
+  if (status === "unknown") return button("Проверьте решение в БАРС");
+  if (status === "available" && auto.offer && canSend(ctx, grades)) return button("Автомат", "askExamAuto");
+  return button("А что с автоматом?", "gradeAuto");
 }
 
 export function bindExamAuto(ctx, grades, courses) {
-  for (const course of courses.values()) {
-    if (course.exam_auto?.status === "accepted") accepted.add(course.id);
+  for (const { exam_auto: auto } of courses.values()) {
+    if (labels[auto?.status]) decisions.set(auto.ref, auto.status);
   }
   if (![...courses.values()].some((course) => course.exam_auto?.status === "available")) return;
 
@@ -50,95 +38,89 @@ export function bindExamAuto(ctx, grades, courses) {
   const current = () => sameUser() && ctx.isCurrent?.() !== false;
   const refresh = (data) => ctx.refresh({ statistics: { resource: "grades", data } });
   const signal = ctx.reads?.signal;
-  let prompt;
   let channel;
-  const updateButtons = () => {
-    for (const btn of document.querySelectorAll(
-      '[data-action="askExamAuto"],[data-action="confirmExamAuto"]'
-    )) {
-      const id = btn.dataset.value;
-      const done = accepted.has(id);
-      const busy = pending.has(id);
-      btn.disabled = done || busy || !canSend(ctx, grades);
-      const normal = btn.dataset.action === "askExamAuto" ? "Подтвердить автомат" : "Подтвердить";
-      (btn.querySelector("span") || btn).textContent = done
-        ? "Автомат принят"
-        : busy
-          ? "Подтверждение…"
-          : btn.disabled
-            ? "Действие недоступно"
-            : normal;
+  let prompt;
+
+  function available(id) {
+    const auto = courses.get(id)?.exam_auto;
+    return (
+      current() &&
+      canSend(ctx, grades) &&
+      auto?.status === "available" &&
+      auto.offer &&
+      !pending.has(id) &&
+      !decisions.has(auto.ref)
+    );
+  }
+
+  function updateButtons() {
+    for (const button of document.querySelectorAll('[data-action="askExamAuto"], [data-exam-decision]')) {
+      const id = button.dataset.value;
+      button.disabled = !available(id);
+      const status = decisions.get(courses.get(id)?.exam_auto?.ref);
+      if (labels[status] && button.dataset.action === "askExamAuto") button.textContent = labels[status];
     }
-  };
+  }
+
   window.addEventListener("offline", updateButtons, { signal });
   window.addEventListener("online", updateButtons, { signal });
   if (typeof BroadcastChannel !== "undefined") {
     channel = new BroadcastChannel(channelName);
     signal?.addEventListener("abort", () => channel.close(), { once: true });
-    channel.onmessage = async ({ data: id }) => {
-      if (!current() || !courses.has(id)) return;
-      accepted.add(id);
-      updateButtons();
+    channel.onmessage = async ({ data }) => {
+      if (!current() || !data?.ref || courses.get(data.id)?.exam_auto?.ref !== data.ref) return;
       const cached = await readCachedData(owner, "/grades");
-      if (
-        current() &&
-        cached?.data?.details?.subjects?.some((s) => s.id === id && s.exam_auto?.status === "accepted")
-      ) {
-        await refresh(cached.data);
-      }
+      const auto = cached?.data?.details?.subjects?.find((course) => course.id === data.id)?.exam_auto;
+      if (!current() || auto?.ref !== data.ref || !labels[auto.status]) return;
+      decisions.set(auto.ref, auto.status);
+      updateButtons();
+      await refresh(cached.data);
     };
   }
 
-  ctx.actions.askExamAuto = (btn) => {
-    const course = courses.get(btn.dataset.value);
-    if (!course || course.exam_auto?.status !== "available" || !current()) return;
-    if (accepted.has(course.id) || pending.has(course.id) || !canSend(ctx, grades)) return updateButtons();
-    const grade = course.exam_auto.grade;
+  function showDecision(id, declining = false) {
+    if (!available(id)) return updateButtons();
+    const { title, exam_auto: auto } = courses.get(id);
+    const action = (name, label) =>
+      `<button type="button" class="btn" data-action="chooseExamAuto" data-exam-decision="${name}" data-value="${esc(id)}">${label}</button>`;
     ctx.modal(
-      "Подтверждение автомата",
-      `<div class="stack">
-            <p>Принять автомат по дисциплине «${esc(course.title)}»?</p>
-            ${grade != null ? `<p>Оценка БАРС — <strong>${esc(grade)}</strong></p>` : ""}
-            <div class="row">
-                <button type="button" class="btn" data-action="closeModal">Отмена</button>
-                <button type="button" class="btn primary" data-action="confirmExamAuto" data-value="${esc(course.id)}">Подтвердить</button>
-            </div></div>`
+      declining ? "Ты точно хочешь отказаться от автомата?" : "Автомат",
+      `<div class="stack"><p>${esc(title)} · Оценка <strong>${esc(auto.grade)}</strong></p>
+       <p>Решение можно принять до ${esc(auto.until)} включительно.</p>
+       <p>Чтобы отозвать согласие или отказ, потребуется заявление начальнику курса.</p>
+       <div class="row">${
+         declining
+           ? action("decline", "Да") + action("back", "Нет")
+           : action("accept", "Согласиться") + action("ask", "Отказаться")
+       }</div></div>`
     );
-    prompt = document.querySelector('#modal [data-action="confirmExamAuto"]');
-  };
+    prompt = document.querySelector("#modal [data-exam-decision]")?.parentElement;
+  }
 
-  ctx.actions.confirmExamAuto = async (btn) => {
-    const id = btn.dataset.value;
-    const auto = courses.get(id)?.exam_auto;
-    if (
-      btn !== prompt ||
-      !btn.closest("dialog")?.open ||
-      !current() ||
-      !canSend(ctx, grades) ||
-      !auto?.offer ||
-      pending.has(id) ||
-      accepted.has(id)
-    )
-      return;
+  ctx.actions.askExamAuto = (button) => showDecision(button.dataset.value);
+  ctx.actions.chooseExamAuto = async (button) => {
+    const { value: id, examDecision: decision } = button.dataset;
+    if (!prompt?.contains(button) || !button.closest("dialog")?.open || !available(id)) return;
+    if (decision === "ask" || decision === "back") return showDecision(id, decision === "ask");
+    if (decision !== "accept" && decision !== "decline") return;
+    const auto = courses.get(id).exam_auto;
     prompt = null;
     pending.add(id);
     updateButtons();
-    btn.setAttribute("aria-disabled", "true");
     let snapshot;
     let error;
     try {
-      // Только прямой POST по второму нажатию. Не добавляем в очередь синхронизации.
-      const result = await ctx.api("/grades/auto", {
-        method: "POST",
-        body: { courseId: id, offer: auto.offer, confirm: true },
-      });
-      if (result.confirmed === true) snapshot = result.grades;
-    } catch (failure) {
-      error = failure;
-    }
-    try {
+      // После потери ответа допустимо лишь контрольное чтение. В офлайн-очередь решение не попадает.
+      try {
+        const result = await ctx.api("/grades/auto", {
+          method: "POST",
+          body: { courseId: id, offer: auto.offer, decision, confirm: true },
+        });
+        if (result.confirmed === true && result.decision === decision) snapshot = result.grades;
+      } catch (failure) {
+        error = failure;
+      }
       if (!sameUser()) return;
-      // При потере ответа или повторной квитанции допустимо лишь контрольное чтение.
       if (!snapshot && navigator.onLine && ![401, 403, 422, 429].includes(error?.status)) {
         snapshot = await ctx.api("/grades?view=cards&fresh=1").catch(() => null);
       }
@@ -152,37 +134,26 @@ export function bindExamAuto(ctx, grades, courses) {
         });
         snapshot = newer?.data ?? snapshot;
       }
-      const done = snapshot?.details?.subjects?.some(
-        (s) => s.id === id && s.exam_auto?.status === "accepted" && s.exam_auto.ref === auto.ref
-      );
-      if (done) {
-        accepted.add(id);
-        if (channel && !signal?.aborted) {
-          channel.postMessage(id);
-        } else if (typeof BroadcastChannel !== "undefined") {
+      const result = snapshot?.details?.subjects?.find((course) => course.id === id)?.exam_auto;
+      const verified = result?.ref === auto.ref && labels[result.status];
+      if (verified) {
+        decisions.set(auto.ref, result.status);
+        if (typeof BroadcastChannel !== "undefined") {
           const notice = new BroadcastChannel(channelName);
-          notice.postMessage(id);
+          notice.postMessage({ id, ref: auto.ref });
           notice.close();
         }
       }
       if (!current()) return;
-      if (btn.isConnected && btn.closest("dialog")?.open) ctx.closeModal();
-      if (!done && !snapshot) {
-        // При недоступной ведомости не оставляем на экране активное старое предложение.
+      if (button.isConnected && button.closest("dialog")?.open) ctx.closeModal();
+      if (!snapshot) {
         snapshot = structuredClone(grades);
-        const subject = snapshot.details.subjects.find((s) => s.id === id);
+        const subject = snapshot.details.subjects.find((course) => course.id === id);
         if (subject) subject.exam_auto = { status: "unknown" };
       }
-      ctx.toast(
-        done
-          ? "Автомат принят"
-          : error?.status
-            ? error.message
-            : "Принятие не подтверждено. Проверьте ведомость БАРС.",
-        !done
-      );
+      ctx.toast(verified || error?.message || "БАРС не подтвердил решение. Проверьте ведомость.", !verified);
       pending.delete(id);
-      if (snapshot) await refresh(snapshot);
+      await refresh(snapshot);
     } finally {
       pending.delete(id);
       if (current()) updateButtons();

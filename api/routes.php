@@ -36,7 +36,7 @@ return [
     ['GET', '/subjects', 'schedule:read', StudyController::class, 'subjects', 'auth'],
     ['GET', '/subjects/{id}', 'schedule:read', StudyController::class, 'subject', 'id'],
     ['GET', '/grades', 'grades:read', StudyController::class, 'grades', 'auth'],
-    ['POST', '/grades/auto', 'grades:read', StudyController::class, 'acceptExamAuto', 'request'],
+    ['POST', '/grades/auto', 'grades:read', StudyController::class, 'decideExamAuto', 'request'],
     ['GET', '/rating', 'grades:read', StudyController::class, 'rating', 'auth'],
     ['GET', '/rating/group', 'grades:read', GroupRatingController::class, 'board', 'auth'],
     ['GET', '/rating/group/subject', 'grades:read', GroupRatingController::class, 'subject', 'auth'],

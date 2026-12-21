@@ -16,6 +16,7 @@ interface BarsProvider
     public function getSubjects(string $term): ProviderResult;
     public function getSubjectTopics(string $id): ProviderResult;
     public function getGradesAndAssessments(string $term): ProviderResult;
+    public function decideExamAuto(string $course, string $offer, string $decision): ProviderResult;
     public function getRating(string $term): ProviderResult;
     public function getAttendance(string $term): ProviderResult;
     public function getHeadmanPermissions(): ProviderResult;
