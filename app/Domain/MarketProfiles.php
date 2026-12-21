@@ -12,138 +12,138 @@ final class MarketProfiles
     }
     public static function requireReady(string $user): void
     {
-        if (!self::ready($user)) throw new ApiError(409,'MARKET_PROFILE','Укажите контактный телефон в настройках СтудМаркета.');
+        if (!self::ready($user)) throw new ApiError(409, 'MARKET_PROFILE', 'Укажите контактный телефон в настройках СтудМаркета.');
     }
     public static function requireProfiles(string ...$users): void
     {
-        $users=array_values(array_unique($users));
+        $users = array_values(array_unique($users));
         if (!$users) return;
-        $ids=implode(',',array_fill(0,count($users),'?'));
-        $ready=DB::all("SELECT user_id FROM market_contact_profiles WHERE user_id IN ($ids) ORDER BY user_id FOR SHARE",$users);
-        if (count($ready)!==count($users)) {
-            throw new ApiError(409,'MARKET_PROFILE','Для оформления заказа обе стороны должны указать контактный телефон.');
+        $ids = implode(',', array_fill(0, count($users), '?'));
+        $ready = DB::all("SELECT user_id FROM market_contact_profiles WHERE user_id IN ($ids) ORDER BY user_id FOR SHARE", $users);
+        if (count($ready) !== count($users)) {
+            throw new ApiError(409, 'MARKET_PROFILE', 'Для оформления заказа обе стороны должны указать контактный телефон.');
         }
     }
-    public static function settings(string $user,bool $details=false): array
+    public static function settings(string $user, bool $details = false): array
     {
-        $fields=$details?'contacts,':'';
-        $row=DB::one("SELECT {$fields}user_id FROM market_contact_profiles WHERE user_id=?",[$user]);
-        $out=['configured'=>$row!==null,'person'=>Market::person($user)];
-        if ($details) $out['contacts']=$row?self::decrypt($row['contacts'],$user):[];
+        $fields = $details ? 'contacts,' : '';
+        $row = DB::one("SELECT {$fields}user_id FROM market_contact_profiles WHERE user_id=?", [$user]);
+        $out = ['configured' => $row !== null, 'person' => Market::person($user)];
+        if ($details) $out['contacts'] = $row ? self::decrypt($row['contacts'], $user): [];
         return $out;
     }
     public static function export(string $user): array
     {
-        $profile=DB::one('SELECT contacts,created_at FROM market_contact_profiles WHERE user_id=?',[$user]);
+        $profile = DB::one('SELECT contacts,created_at FROM market_contact_profiles WHERE user_id=?', [$user]);
         if (!$profile) return [];
-        $profile['contacts']=self::decrypt($profile['contacts'],$user);
+        $profile['contacts'] = self::decrypt($profile['contacts'], $user);
         return $profile;
     }
-    private static function decrypt(string $cipher,string $user,?string $order=null): array
+    private static function decrypt(string $cipher, string $user, ? string $order = null): array
     {
-        $data=json_decode(Crypto::decrypt($cipher),true,8,JSON_THROW_ON_ERROR);
-        if (($data['user']??null)!==$user || ($data['order']??null)!==$order || !is_array($data['fields']??null)) {
+        $data = json_decode(Crypto::decrypt($cipher), true, 8, JSON_THROW_ON_ERROR);
+        if (($data['user'] ?? null) !== $user || ($data['order'] ?? null) !== $order || !is_array($data['fields'] ?? null)) {
             throw new \RuntimeException('Market contact binding mismatch');
         }
         return $data['fields'];
     }
-    private static function encrypt(array $fields,string $user,?string $order=null): string
+    private static function encrypt(array $fields, string $user, ? string $order = null): string
     {
-        return Crypto::encrypt(json_encode(['user'=>$user,'order'=>$order,'fields'=>$fields],JSON_THROW_ON_ERROR));
+        return Crypto::encrypt(json_encode(['user' => $user, 'order' => $order, 'fields' => $fields], JSON_THROW_ON_ERROR));
     }
-    public static function save(string $user,array $body): array
+    public static function save(string $user, array $body): array
     {
-        $fields=['phone'=>self::phone(Input::text($body,'phone',35)),
-            'telegram'=>self::telegram(Input::text($body,'telegram',100,false)),
-            'bank'=>Input::text($body,'bank',80,false),
-            'sbpPhone'=>($body['useContactPhone']??false)===true?'':self::phone(Input::text($body,'sbpPhone',35,false))];
-        $fields['useContactPhone']=($body['useContactPhone']??false)===true;
-        $contacts=self::encrypt($fields,$user);
+        $fields = ['phone' => self::phone(Input::text($body, 'phone', 35)),
+            'telegram' => self::telegram(Input::text($body, 'telegram', 100, false)),
+            'bank' => Input::text($body, 'bank', 80, false),
+            'sbpPhone' => ($body['useContactPhone'] ?? false) === true ? '' : self::phone(Input::text($body, 'sbpPhone', 35, false))];
+        $fields['useContactPhone'] = ($body['useContactPhone'] ?? false) === true;
+        $contacts = self::encrypt($fields, $user);
         DB::run("INSERT INTO market_contact_profiles(user_id,contacts)
             VALUES(?,?) ON DUPLICATE KEY UPDATE contacts=?",
-            [$user,$contacts,$contacts]);
+            [$user, $contacts, $contacts]);
         // A new profile value needs new consent in each order.
-        DB::run('DELETE FROM market_order_shares WHERE owner_id=?',[$user]);
-        return ['configured'=>true];
+        DB::run('DELETE FROM market_order_shares WHERE owner_id=?', [$user]);
+        return ['configured' => true];
     }
     public static function erase(string $user): void
     {
-        DB::run('DELETE FROM market_order_shares WHERE owner_id=?',[$user]);
-        DB::run('DELETE FROM market_contact_profiles WHERE user_id=?',[$user]);
+        DB::run('DELETE FROM market_order_shares WHERE owner_id=?', [$user]);
+        DB::run('DELETE FROM market_contact_profiles WHERE user_id=?', [$user]);
     }
     private static function phone(string $value): string
     {
-        if ($value==='') return '';
-        $phone=preg_replace('/[\s().-]+/u','',$value);
-        if (preg_match('/^8\d{10}$/D',$phone)) $phone='+7'.substr($phone,1);
-        elseif (preg_match('/^[1-9]\d{7,14}$/D',$phone)) $phone='+'.$phone;
-        if (!preg_match('/^\+[1-9]\d{7,14}$/D',$phone)) Market::invalid('Укажите телефон в международном формате, например +7 900 000-00-00.');
+        if ($value === '') return '';
+        $phone = preg_replace('/[\s().-]+/u', '', $value);
+        if (preg_match('/^8\d{10}$/D', $phone)) $phone = '+7' . substr($phone, 1);
+        elseif (preg_match('/^[1-9]\d{7,14}$/D', $phone)) $phone = '+' . $phone;
+        if (!preg_match('/^\+[1-9]\d{7,14}$/D', $phone)) Market::invalid('Укажите телефон в международном формате, например +7 900 000-00-00.');
         return $phone;
     }
     private static function telegram(string $value): string
     {
-        if ($value==='') return '';
-        $name=preg_replace('~^(?:@|https://t\.me/)~i','',$value);
-        if (!preg_match('/^[a-z][a-z0-9_]{4,31}$/iD',$name)) Market::invalid('Укажите имя пользователя Telegram или ссылку https://t.me/username.');
+        if ($value === '') return '';
+        $name = preg_replace('~^(?:@|https://t\.me/)~i', '', $value);
+        if (!preg_match('/^[a-z][a-z0-9_]{4,31}$/iD', $name)) Market::invalid('Укажите имя пользователя Telegram или ссылку https://t.me/username.');
         return strtolower($name);
     }
     private static function card(string $value): string
     {
-        $number=preg_replace('/[\s-]+/u','',$value);
-        if (!preg_match('/^[1-9]\d{12,18}$/D',$number)) Market::invalid('Укажите только номер карты получателя.');
-        $sum=0;
-        foreach (str_split(strrev($number)) as $i=>$digit) {
-            $value=(int)$digit*($i%2?2:1);
-            $sum+=$value>9?$value-9:$value;
+        $number = preg_replace('/[\s-]+/u', '', $value);
+        if (!preg_match('/^[1-9]\d{12,18}$/D', $number)) Market::invalid('Укажите только номер карты получателя.');
+        $sum = 0;
+        foreach (str_split(strrev($number)) as $i => $digit) {
+            $value = (int) $digit * ($i % 2 ? 2 : 1);
+            $sum += $value > 9 ? $value - 9 : $value;
         }
-        if ($sum%10) Market::invalid('Проверьте номер карты.');
+        if ($sum % 10) Market::invalid('Проверьте номер карты.');
         return $number;
     }
-    public static function share(string $user,string $id,array $body): array
+    public static function share(string $user, string $id, array $body): array
     {
-        $order=MarketOrders::get($id,true);
-        self::assertParticipant($order,$user);
-        if (($body['revoke']??null)===true) {
-            $changed=DB::run('DELETE FROM market_order_shares WHERE order_id=? AND owner_id=?',[$id,$user])->rowCount();
-            if (!$changed) return ['ok'=>true];
-            DB::run('UPDATE market_orders SET version=version+1 WHERE id=?',[$id]);
-            MarketOrders::event($order,$user,'contact_share','Доступ к контактным данным отозван.');
-            return ['ok'=>true];
+        $order = MarketOrders::get($id, true);
+        self::assertParticipant($order, $user);
+        if (($body['revoke'] ?? null) === true) {
+            $changed = DB::run('DELETE FROM market_order_shares WHERE order_id=? AND owner_id=?', [$id, $user])->rowCount();
+            if (!$changed) return ['ok' => true];
+            DB::run('UPDATE market_orders SET version=version+1 WHERE id=?', [$id]);
+            MarketOrders::event($order, $user, 'contact_share', 'Доступ к контактным данным отозван.');
+            return ['ok' => true];
         }
-        if (in_array($order['status'],['cancelled','archived'],true)) Market::changed();
-        $profile=DB::one('SELECT contacts FROM market_contact_profiles WHERE user_id=? FOR SHARE',[$user]);
+        if (in_array($order['status'], ['cancelled', 'archived'], true)) Market::changed();
+        $profile = DB::one('SELECT contacts FROM market_contact_profiles WHERE user_id=? FOR SHARE', [$user]);
         if (!$profile) Market::changed('Сохраните контактный телефон в настройках СтудМаркета.');
-        $contacts=self::decrypt($profile['contacts'],$user);
-        $fields=[];
-        foreach (['phone','telegram','bank','sbpPhone'] as $key) {
-            if (($body[$key]??false)!==true) continue;
-            $value=$key==='sbpPhone' && $contacts['useContactPhone']?$contacts['phone']:$contacts[$key];
-            if ($value!=='') $fields[$key]=$value;
+        $contacts = self::decrypt($profile['contacts'], $user);
+        $fields = [];
+        foreach (['phone', 'telegram', 'bank', 'sbpPhone'] as $key) {
+            if (($body[$key] ?? false) !== true) continue;
+            $value = $key === 'sbpPhone' && $contacts['useContactPhone'] ? $contacts['phone'] : $contacts[$key];
+            if ($value !== '') $fields[$key] = $value;
         }
-        $number=Input::text($body,'card',30,false);
-        if ($number!=='') $fields['card']=self::card($number);
+        $number = Input::text($body, 'card', 30, false);
+        if ($number !== '') $fields['card'] = self::card($number);
         if (!$fields) Market::invalid('Выберите данные для передачи.');
-        $cipher=self::encrypt($fields,$user,$id);
+        $cipher = self::encrypt($fields, $user, $id);
         DB::run('INSERT INTO market_order_shares(order_id,owner_id,details) VALUES(?,?,?) ON DUPLICATE KEY UPDATE details=?,shared_at=NOW(6)',
-            [$id,$user,$cipher,$cipher]);
-        DB::run('UPDATE market_orders SET version=version+1 WHERE id=?',[$id]);
-        MarketOrders::event($order,$user,'contact_share','Участник предоставил доступ к выбранным контактным данным.');
-        return ['ok'=>true];
+            [$id, $user, $cipher, $cipher]);
+        DB::run('UPDATE market_orders SET version=version+1 WHERE id=?', [$id]);
+        MarketOrders::event($order, $user, 'contact_share', 'Участник предоставил доступ к выбранным контактным данным.');
+        return ['ok' => true];
     }
-    public static function reveal(string $user,string $id): array
+    public static function reveal(string $user, string $id): array
     {
-        $order=MarketOrders::get($id);
-        self::assertParticipant($order,$user);
-        if ($order['status']==='cancelled') Market::unavailable();
-        $peer=$user===$order['customer_user_id']?$order['performer_user_id']:$order['customer_user_id'];
-        $row=DB::one('SELECT s.details FROM market_order_shares s JOIN market_contact_profiles p ON p.user_id=s.owner_id
+        $order = MarketOrders::get($id);
+        self::assertParticipant($order, $user);
+        if ($order['status'] === 'cancelled') Market::unavailable();
+        $peer = $user === $order['customer_user_id'] ? $order['performer_user_id'] : $order['customer_user_id'];
+        $row = DB::one('SELECT s.details FROM market_order_shares s JOIN market_contact_profiles p ON p.user_id=s.owner_id
             JOIN users u ON u.id=s.owner_id AND u.status=? WHERE s.order_id=? AND s.owner_id=?',
-            ['active',$id,$peer]);
-        return ['contacts'=>$row?self::decrypt($row['details'],$peer,$id):[]];
+            ['active', $id, $peer]);
+        return ['contacts' => $row ? self::decrypt($row['details'], $peer, $id): []];
     }
-    private static function assertParticipant(array $order,string $user): void
+    private static function assertParticipant(array $order, string $user): void
     {
-        if (!MarketOrders::participant($order,$user) || !$order['performer_user_id']) Market::unavailable();
+        if (!MarketOrders::participant($order, $user) || !$order['performer_user_id']) Market::unavailable();
         MarketOrders::requireChat($order);
     }
 }

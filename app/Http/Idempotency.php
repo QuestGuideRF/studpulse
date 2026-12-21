@@ -45,20 +45,22 @@ final class Idempotency
         $payload = $r->method . $r->path . json_encode($r->body, JSON_THROW_ON_ERROR) . json_encode($fileFingerprints, JSON_THROW_ON_ERROR)
             . json_encode($permissionContext, JSON_THROW_ON_ERROR);
         $privateBrowserRequest = str_starts_with($r->path, '/api/v1/mail/') || $r->path === '/api/v1/attendance/qr' || $r->path === '/api/v1/push/config'
+            || $r->path === '/api/v1/grades/auto'
             || $r->path === '/api/v1/market/settings' || ($market && str_ends_with($r->path, '/contacts'));
         if ($privateBrowserRequest) {
             $a->browserOnly();
         }
         $requestHash = $privateBrowserRequest ? Crypto::hash($a->session['id'] . ':' . $payload) : hash('sha256', $payload);
         $irreversibleExternal = $external && (in_array($r->path, [
-            '/api/v1/mail/send', '/api/v1/push/test', '/api/v1/attendance/qr',
+            '/api/v1/mail/send', '/api/v1/push/test', '/api/v1/attendance/qr', '/api/v1/grades/auto',
             '/api/v1/integrations/google/backup', '/api/v1/integrations/google/disconnect',
         ], true) || preg_match('~^/api/v1/materials/[^/]+/drive$~D', $r->path) && ($r->body['phase'] ?? null) === 'delete');
         $protected = $irreversibleExternal || $r->method === 'DELETE'
             || str_starts_with($r->path, '/api/v1/integrations/google/sync/conflicts')
             || str_starts_with($r->path, '/api/v1/draw/books/') && in_array($r->body['purged'] ?? null, ['1', 1], true)
             || $market && (str_ends_with($r->path, '/settlement') || $r->path === '/api/v1/market/admin');
-        $deferMarker = $r->path === '/api/v1/mail/send';
+        // Для автоматов защитный маркер привязан к ведомости и создаётся после проверки формы.
+        $deferMarker = in_array($r->path, ['/api/v1/mail/send', '/api/v1/grades/auto'], true);
         $claim = function () use ($a, $keyHash, $requestHash, $market, $external, $irreversibleExternal, $deferMarker): ?array {
             $user = $a->user['id'];
             self::requireActive($user, exclusive: !$market && !$external);
@@ -82,7 +84,7 @@ final class Idempotency
             }
             $result = $handler();
             $cachedResponse = $result;
-            if ($r->path === '/api/v1/sync/refresh') {
+            if (in_array($r->path, ['/api/v1/sync/refresh', '/api/v1/grades/auto'], true)) {
                 // Повтор возвращает статус. Оценки остаются в персональном кеше БАРС.
                 unset($cachedResponse['grades']);
             }
@@ -148,6 +150,30 @@ final class Idempotency
         if ((DB::one('SELECT status FROM users WHERE id=?' . $lock, [$user])['status'] ?? '') !== 'active') {
             throw new ApiError(401, 'AUTH_REQUIRED', 'Войдите в StudPulse');
         }
+    }
+    /** Одноразовый маркер на студента и ведомость. Двоеточие недопустимо в ключе клиента. */
+    public static function reserveExamAuto(string $user, string $ref, string $offer): bool
+    {
+        return self::insert($user, hash('sha256', 'exam-auto:' . $ref), $offer, 'protected') === 1;
+    }
+    /** Проверяем только предложения с формой, в том числе из кеша до сетевого сбоя. */
+    public static function pendingExamAutos(string $user, array $subjects): array
+    {
+        $keys = [];
+        foreach ($subjects as $index => $subject) {
+            if (($subject['exam_auto']['status'] ?? null) === 'available') {
+                $keys[hash('sha256', 'exam-auto:' . $subject['exam_auto']['ref'])] = $index;
+            }
+        }
+        if (!$keys) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($keys), '?'));
+        $claims = DB::all(
+            "SELECT key_hash FROM idempotency_keys WHERE user_id=? AND key_hash IN ($placeholders)",
+            [$user, ...array_keys($keys)]
+        );
+        return array_intersect_key($keys, array_column($claims, null, 'key_hash'));
     }
     public static function beginMailDelivery(string $user, Request $request): void
     {
