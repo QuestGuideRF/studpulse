@@ -266,14 +266,25 @@ final class DriveSync
     public function status(Auth $auth): array
     {
         try {
-            $root = self::root($auth);
+            $scope = self::manager($auth);
+            // Для статуса не нужны курсор Drive и остальные служебные поля папки.
+            $root = DB::one(
+                'SELECT r.id,r.user_id,r.folder_name,r.folder_id,r.last_success_at,r.account_key,
+                        c.google_subject,c.scopes
+                 FROM drive_sync_roots r
+                 LEFT JOIN google_connections c ON c.user_id=r.user_id AND c.revoked_at IS NULL
+                 WHERE r.group_id=? AND r.term_id=? AND r.active=1 ORDER BY r.id LIMIT 1',
+                [$scope['group_id'], $scope['term_id']]
+            );
         } catch (ApiError $error) {
             if ($error->errorCode === 'DRIVE_SYNC_ROLE') {
                 return ['available' => false];
             }
             throw $error;
         }
-        $account = $root ? self::rootAccount($root) : self::account($auth->user['id']);
+        $account = $root
+            ? ($root['google_subject'] === $root['account_key'] ? $root : null)
+            : self::account($auth->user['id']);
         $result = [
             'available' => true,
             'scopeGranted' => self::hasScope($account),
@@ -692,10 +703,12 @@ final class DriveSync
             return null;
         }
         try {
+            // Пока ждали блокировку, другой процесс мог отложить повторную попытку.
             $run = DB::one(
                 "SELECT r.progress,f.user_id FROM drive_sync_runs r JOIN drive_sync_roots f ON f.id=r.root_id
-                WHERE r.id=? AND r.status IN ('pending','running','retry','paused')",
-                [$id]
+                WHERE r.id=? AND r.root_id=? AND r.status IN ('pending','running','retry','paused')
+                AND (r.status<>'retry' OR COALESCE(r.progress->>'$.retryAt','')<=DATE_FORMAT(UTC_TIMESTAMP(),'%Y-%m-%d %H:%i:%s'))",
+                [$id, $root]
             );
             if (!$run) {
                 return null;
@@ -726,7 +739,7 @@ final class DriveSync
                         "UPDATE drive_sync_runs SET status='paused' WHERE id=? AND status='running'",
                         [$id]
                     );
-                } elseif (in_array($code, ['DRIVE_NETWORK', 'DRIVE_QUOTA'], true)) {
+                } elseif (in_array($code, ['DRIVE_NETWORK', 'DRIVE_QUOTA', 'PROVIDER_QUOTA', 'PROVIDER_UNAVAILABLE', 'PROVIDER_CIRCUIT_OPEN'], true)) {
                     self::retry($id);
                 } elseif ($code !== 'DRIVE_CANCELLED') {
                     self::fail($id, $worker->diagnosticStep(), $error);

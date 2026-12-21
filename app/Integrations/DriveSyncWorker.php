@@ -73,6 +73,9 @@ final class DriveSyncWorker
         $state = json_decode($root['checkpoint'], true, 32, JSON_THROW_ON_ERROR);
         unset($root['direction'], $root['initiator'], $root['stage'], $root['progress'], $root['checkpoint']);
         $this->root = $root;
+        $this->folderMetadata = $this->linkedRemovals = [];
+        $this->linkLimit = self::LINK_BATCH;
+        $this->drawPath = false;
         if (!is_array($progress) || !is_array($state)) {
             throw new ApiError(
                 409,
@@ -375,14 +378,12 @@ final class DriveSyncWorker
             if ($reply['status'] !== 200) {
                 throw new ApiError(502, 'DRIVE_RESPONSE', 'Не удалось прочитать папку');
             }
-            return [
-                'scan',
-                [
-                    ...$state,
-                    'batch' => $reply['json']['files'] ?? [],
-                    'next' => $reply['json']['nextPageToken'] ?? null,
-                ],
-            ];
+            $state['batch'] = $reply['json']['files'] ?? [];
+            $state['next'] = $reply['json']['nextPageToken'] ?? null;
+            // Пустая страница не требует промежуточной записи и повторного входа в scan().
+            if ($state['batch']) {
+                return ['scan', $state];
+            }
         }
         $file = $state['batch'][$state['index']] ?? null;
         if (!$file) {
@@ -436,15 +437,13 @@ final class DriveSyncWorker
                 throw new ApiError(502, 'DRIVE_RESPONSE', 'Не удалось прочитать список изменений Drive.');
             }
             $page = $reply['json'] ?? [];
-            return [
-                'changes',
-                [
-                    ...$state,
-                    'batch' => $page['changes'] ?? [],
-                    'next' => $page['nextPageToken'] ?? null,
-                    'token' => $page['newStartPageToken'] ?? null,
-                ],
-            ];
+            $state['batch'] = $page['changes'] ?? [];
+            $state['next'] = $page['nextPageToken'] ?? null;
+            $state['token'] = $page['newStartPageToken'] ?? null;
+            // Непустой пакет сохраняем до обработки первого изменения.
+            if ($state['batch']) {
+                return ['changes', $state];
+            }
         }
         $index = $state['index'] ?? 0;
         $change = $state['batch'][$index] ?? null;

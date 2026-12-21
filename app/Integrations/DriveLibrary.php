@@ -49,9 +49,17 @@ final class DriveLibrary
     }
     public static function status(string $uid, string $account): array
     {
+        // Скалярные подзапросы возвращают статистику и до создания корневой папки.
         $root = DB::one(
-            "SELECT drive_id,status FROM google_drive_folders WHERE user_id=? AND account_key=? AND folder_key='root'",
-            [$uid, $account]
+            "SELECT f.drive_id,f.status,
+                (SELECT last_error_code FROM google_drive_copies
+                 WHERE recipient_user_id=? AND account_key=? AND last_error_code IS NOT NULL
+                 ORDER BY updated_at DESC,material_file_id DESC LIMIT 1) AS last_error,
+                (SELECT COUNT(*) FROM google_drive_copies
+                 WHERE recipient_user_id=? AND account_key=? AND status='delete_failed') AS delete_failed
+             FROM (SELECT 1) seed LEFT JOIN google_drive_folders f
+               ON f.user_id=? AND f.account_key=? AND f.folder_key='root'",
+            [$uid, $account, $uid, $account, $uid, $account]
         );
         $group = LibraryGroup::selected($uid);
         $audience = Access::materialAudience('m', '?');
@@ -68,23 +76,14 @@ final class DriveLibrary
                 $uid,
             ]
         );
-        $error = DB::one(
-            "SELECT last_error_code FROM google_drive_copies WHERE recipient_user_id=? AND account_key=?
-            AND last_error_code IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
-            [$uid, $account]
-        )['last_error_code'] ?? null;
-        $deleted = DB::one(
-            "SELECT COUNT(*) AS total FROM google_drive_copies WHERE recipient_user_id=? AND account_key=? AND status='delete_failed'",
-            [$uid, $account]
-        );
         return [
             'available' => true,
             'folderStatus' => ($root['status'] ?? null) === 'ready' ? 'ready' : 'pending',
             'folderUrl' => ($root['status'] ?? null) === 'ready' ? self::link($root['drive_id'], true) : null,
             'synced' => (int) $counts['synced'],
-            'failed' => (int) $counts['failed'] + (int) $deleted['total'],
+            'failed' => (int) $counts['failed'] + (int) $root['delete_failed'],
             'pending' => (int) $counts['total'] - (int) $counts['synced'] - (int) $counts['failed'],
-            'lastError' => $error,
+            'lastError' => $root['last_error'],
         ];
     }
     public static function link(string $id, bool $folder = false): string

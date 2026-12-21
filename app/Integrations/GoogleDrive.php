@@ -200,26 +200,9 @@ final class GoogleDrive
         ) {
             throw new ApiError(422, 'GOOGLE_SCOPE', 'Для общей папки подтвердите тот же Google-аккаунт');
         }
-        $old = DB::one(
-            'SELECT tokens_encrypted FROM google_connections WHERE user_id=? AND google_subject=? AND revoked_at IS NULL',
-            [$a->user['id'], $account]
-        );
-        if (empty($tokens['refresh_token']) && $old) {
-            $previous = json_decode(Crypto::decrypt($old['tokens_encrypted']), true);
-            if (isset($previous['refresh_token'])) {
-                $tokens['refresh_token'] = $previous['refresh_token'];
-            }
-        }
-        if (empty($tokens['refresh_token'])) {
-            throw new ApiError(
-                422,
-                'GOOGLE_OFFLINE_ACCESS',
-                'Google не разрешил фоновый доступ. Подключите Drive повторно.'
-            );
-        }
         $expiry = gmdate('Y-m-d H:i:s', time() + (int) ($tokens['expires_in'] ?? 3600));
         DB::transaction(
-            function () use ($a, $account, $scopes, $tokens, $expiry): void {
+            function () use ($a, $account, $scopes, $tokens, $expiry, $state): void {
                 if (
                     !DB::one(
                         'SELECT id FROM user_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',
@@ -227,6 +210,31 @@ final class GoogleDrive
                     )
                 ) {
                     throw new ApiError(401, 'AUTH_REQUIRED', 'Сессия StudPulse истекла');
+                }
+                // Отключение удаляет также начатые OAuth-сессии. Пока Google
+                // отвечал, пользователь мог отменить доступ и подключиться заново.
+                // Порядок блокировок такой же, как при отключении.
+                $old = DB::one(
+                    'SELECT google_subject,tokens_encrypted,revoked_at FROM google_connections WHERE user_id=? FOR UPDATE',
+                    [$a->user['id']]
+                );
+                if (!DB::one(
+                    'SELECT id FROM oauth_states WHERE id=? AND user_id=? AND session_id=?
+                     AND used_at IS NOT NULL AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',
+                    [$state['id'], $a->user['id'], $a->session['id']]
+                )) {
+                    throw new ApiError(409, 'GOOGLE_CONNECTION_CHANGED', 'Подключение Google изменилось');
+                }
+                if (empty($tokens['refresh_token']) && $old && $old['revoked_at'] === null
+                    && $old['google_subject'] === $account) {
+                    $tokens['refresh_token'] = self::accessTokens($old)['refresh_token'] ?? null;
+                }
+                if (empty($tokens['refresh_token'])) {
+                    throw new ApiError(
+                        422,
+                        'GOOGLE_OFFLINE_ACCESS',
+                        'Google не разрешил фоновый доступ. Подключите Drive повторно.'
+                    );
                 }
                 DB::run(
                     'INSERT INTO google_connections(user_id,google_subject,scopes,tokens_encrypted,expiry) VALUES(?,?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE google_subject=incoming.google_subject,scopes=incoming.scopes,tokens_encrypted=incoming.tokens_encrypted,expiry=incoming.expiry,revoked_at=NULL',
@@ -262,34 +270,27 @@ final class GoogleDrive
      */
     public function bearerFor(string $userId, ?string $account = null): string
     {
-        $connection = DB::one(
-            'SELECT * FROM google_connections WHERE user_id=? AND revoked_at IS NULL AND (? IS NULL OR google_subject=?)',
-            [$userId, $account, $account]
-        );
-        if (!$connection) {
-            throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Подключите Google Drive');
+        $connection = self::activeConnection($userId, $account);
+        if (strtotime($connection['expiry'] . ' UTC') >= time() + 60) {
+            return 'Authorization: Bearer ' . self::accessTokens($connection)['access_token'];
+        }
+
+        // Сайт и фоновые задания могут одновременно обнаружить истёкший токен.
+        // Не держим транзакцию открытой во время сетевого запроса.
+        $lock = 'drive-oauth:' . $userId;
+        if (!(int) DB::one('SELECT GET_LOCK(?,2) AS acquired', [$lock])['acquired']) {
+            throw new ApiError(503, 'DRIVE_NETWORK', 'Доступ к Google Drive обновляется. Повторите запрос.');
         }
         try {
-            $cipher = $connection['tokens_encrypted'];
-            if (!str_contains($cipher, '.')) {
-                throw new \RuntimeException('Invalid Google token envelope');
+            $subject = $connection['google_subject'];
+            $connection = self::activeConnection($userId, $account);
+            if ($connection['google_subject'] !== $subject) {
+                throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Изменилось подключение Google Drive');
             }
-            $tokens = json_decode(Crypto::decrypt($cipher), true, 32, JSON_THROW_ON_ERROR);
-        } catch (\RuntimeException | \SodiumException | \JsonException) {
-            throw new ApiError(
-                409,
-                'GOOGLE_TOKEN_UNREADABLE',
-                'Планировщик не смог прочитать сохранённое подключение Google. Проверьте, что сайт и PHP CLI используют одну конфигурацию ключа шифрования, или подтвердите доступ Google заново.'
-            );
-        }
-        if (!is_array($tokens) || !is_string($tokens['access_token'] ?? null) || $tokens['access_token'] === '') {
-            throw new ApiError(
-                409,
-                'GOOGLE_REAUTH_REQUIRED',
-                'В сохранённом подключении отсутствует токен доступа. Подключите Google Drive заново.'
-            );
-        }
-        if (strtotime($connection['expiry'] . ' UTC') < time() + 60) {
+            $tokens = self::accessTokens($connection);
+            if (strtotime($connection['expiry'] . ' UTC') >= time() + 60) {
+                return 'Authorization: Bearer ' . $tokens['access_token'];
+            }
             if (!isset($tokens['refresh_token'])) {
                 throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Повторите подключение Google');
             }
@@ -310,8 +311,10 @@ final class GoogleDrive
             } catch (ApiError $e) {
                 if ($e->errorCode === 'GOOGLE_INVALID_GRANT' || $e->errorCode === 'GOOGLE_REAUTH_REQUIRED') {
                     DB::run(
-                        "UPDATE google_connections SET revoked_at=UTC_TIMESTAMP(6),tokens_encrypted='' WHERE user_id=? AND tokens_encrypted=?",
-                        [$userId, $connection['tokens_encrypted']]
+                        "UPDATE google_connections SET revoked_at=UTC_TIMESTAMP(6),tokens_encrypted=''
+                         WHERE user_id=? AND revoked_at IS NULL AND google_subject <=> ?
+                         AND CAST(tokens_encrypted AS BINARY)=?",
+                        [$userId, $connection['google_subject'], $connection['tokens_encrypted']]
                     );
                 }
                 throw $e;
@@ -322,20 +325,63 @@ final class GoogleDrive
             $tokens = array_replace($tokens, $new);
             if (
                 !DB::run(
-                    'UPDATE google_connections SET tokens_encrypted=?,expiry=? WHERE user_id=? AND tokens_encrypted=? AND revoked_at IS NULL',
+                    'UPDATE google_connections SET tokens_encrypted=?,expiry=?
+                     WHERE user_id=? AND revoked_at IS NULL AND google_subject <=> ?
+                     AND CAST(tokens_encrypted AS BINARY)=?',
                     [
                         Crypto::encrypt(json_encode($tokens, JSON_THROW_ON_ERROR)),
                         gmdate('Y-m-d H:i:s', time() + (int) ($new['expires_in'] ?? 3600)),
                         $userId,
+                        $connection['google_subject'],
                         $connection['tokens_encrypted'],
                     ]
                 )->rowCount()
             ) {
                 throw new ApiError(409, 'GOOGLE_CONNECTION_CHANGED', 'Подключение Google изменилось');
             }
+            return 'Authorization: Bearer ' . $tokens['access_token'];
+        } finally {
+            DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
-        return 'Authorization: Bearer ' . $tokens['access_token'];
     }
+
+    private static function activeConnection(string $userId, ?string $account): array
+    {
+        $connection = DB::one(
+            'SELECT google_subject,tokens_encrypted,expiry FROM google_connections WHERE user_id=? AND revoked_at IS NULL AND (? IS NULL OR google_subject=?)',
+            [$userId, $account, $account]
+        );
+        if (!$connection) {
+            throw new ApiError(409, 'GOOGLE_REAUTH_REQUIRED', 'Подключите Google Drive');
+        }
+        return $connection;
+    }
+
+    private static function accessTokens(array $connection): array
+    {
+        try {
+            $cipher = $connection['tokens_encrypted'];
+            if (!str_contains($cipher, '.')) {
+                throw new \RuntimeException('Invalid Google token envelope');
+            }
+            $tokens = json_decode(Crypto::decrypt($cipher), true, 32, JSON_THROW_ON_ERROR);
+        } catch (\RuntimeException | \SodiumException | \JsonException) {
+            throw new ApiError(
+                409,
+                'GOOGLE_TOKEN_UNREADABLE',
+                'Планировщик не смог прочитать сохранённое подключение Google. Проверьте, что сайт и PHP CLI используют одну конфигурацию ключа шифрования, или подтвердите доступ Google заново.'
+            );
+        }
+        if (!is_array($tokens) || !is_string($tokens['access_token'] ?? null) || $tokens['access_token'] === '') {
+            throw new ApiError(
+                409,
+                'GOOGLE_REAUTH_REQUIRED',
+                'В сохранённом подключении отсутствует токен доступа. Подключите Google Drive заново.'
+            );
+        }
+        return $tokens;
+    }
+
     public function backup(Auth $a): array
     {
         $a->browserOnly();

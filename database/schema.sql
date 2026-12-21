@@ -657,7 +657,8 @@ ALTER TABLE `google_connections`
   ADD PRIMARY KEY (`user_id`);
 ALTER TABLE `google_drive_copies`
   ADD PRIMARY KEY (`material_file_id`,`recipient_user_id`),
-  ADD KEY `drive_copies_recipient` (`recipient_user_id`,`account_key`,`status`);
+  ADD KEY `drive_copies_recipient` (`recipient_user_id`,`account_key`,`status`),
+  ADD KEY `drive_copies_error` (`recipient_user_id`,`account_key`,`last_error_code`,`updated_at`);
 ALTER TABLE `google_drive_folders`
   ADD PRIMARY KEY (`user_id`,`account_key`,`folder_key`);
 ALTER TABLE `group_announcements`
