@@ -179,8 +179,26 @@ final class StudyController
     }
     public function grades(Auth $a): ProviderResult
     {
-        $grades = ProviderFactory::make($a)->getGradesAndAssessments($a->membership['term_id'] ?? '');
+        $provider = ProviderFactory::make($a);
+        $term = $a->membership['term_id'] ?? '';
+        $grades = $provider instanceof BarsOfficialAdapter
+            ? $provider->getGradesAndAssessments($term, $this->fresh($a, 'grades'))
+            : $provider->getGradesAndAssessments($term);
         return ($_GET['view'] ?? '') === 'cards' ? self::gradeCards($grades) : $grades;
+    }
+    public function acceptExamAuto(Auth $a, Request $r): array
+    {
+        $a->browserOnly();
+        $course = $r->body['courseId'] ?? null;
+        $offer = $r->body['offer'] ?? null;
+        if (count($r->body) !== 3 || ($r->body['confirm'] ?? null) !== true
+            || !is_string($course) || !preg_match('/^[a-f0-9]{64}$/D', $course)
+            || !is_string($offer) || !preg_match('/^[a-f0-9]{64}$/D', $offer)) {
+            throw new ApiError(422, 'BARS_AUTO_INPUT', 'Подтвердите предложение в карточке дисциплины.');
+        }
+        RateLimit::check('bars-auto:' . $a->user['id'], 6);
+        $grades = $this->bars($a)->acceptExamAuto($course, $offer);
+        return ['confirmed' => true, 'grades' => self::gradeCards($grades)];
     }
     /** Проекция для карточек после обработки истории, рейтинга и календаря полной ведомости. */
     private static function gradeCards(ProviderResult $grades): ProviderResult

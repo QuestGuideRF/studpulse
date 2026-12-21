@@ -36,7 +36,7 @@ $journalQueries = [
 ];
 $journalOperations = [
     '/headman/classes' => 'Подтверждённая группа и период журнала БАРС. Параметр drafts=1 возвращает до 1000 сохранённых локальных черновиков с актуальными отметками.',
-    '/headman/bars/day' => 'Занятия за день по московскому времени с attendanceCount и absences из списка БАРС. agreement принимает agreed, pending или null. Редактируемая пара содержит краткосрочный openKey. Поле schedule содержит занятия РУЗ для этого же дня или null, если расписание недоступно.',
+    '/headman/bars/day' => 'Занятия БАРС за московский день. id, slot, teacher, attendanceCount, absences и agreement относятся к журналу. agreement принимает agreed, pending или null. Редактируемая пара содержит краткосрочный openKey. В schedule возвращается план РУЗ или null. Только однозначно связанная запись содержит scheduledId и room из РУЗ. При известном плановом преподавателе доступны scheduledTeacher и teacherMismatch.',
     '/headman/bars/form' => 'Форма редактирования записанной пары (lessonId) или создания пары из РУЗ (scheduledId). Совместимый режим view=1 возвращает отметки из списка занятий БАРС.',
     '/headman/bars/attendance' => 'Пропуски по занятиям за день. absences.complete показывает, совпадает ли список с указанным БАРС числом отсутствующих.',
     '/headman/bars/teachers' => 'Поиск преподавателя по фамилии или ФИО в БАРС.',
@@ -67,7 +67,7 @@ foreach (
             ];
         }
     }
-    if ($method === 'GET' && $action === 'list') {
+    if ($method === 'GET' && in_array($route, ['/homework', '/library', '/notifications'], true)) {
         $params[] = ['name' => 'cursor', 'in' => 'query', 'schema' => ['type' => 'string']];
         $params[] = [
             'name' => 'limit',
@@ -75,7 +75,7 @@ foreach (
             'schema' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50],
         ];
     }
-    if ($method === 'GET' && in_array($route, ['/schedule', '/calendar.ics'], true)) {
+    if ($method === 'GET' && in_array($route, ['/schedule', '/schedule/teacher', '/calendar.ics'], true)) {
         foreach (['from', 'to'] as $name) {
             $params[] = [
                 'name' => $name,
@@ -86,6 +86,15 @@ foreach (
         }
     }
     $filters = match ($route) {
+        '/schedule' => ['journal' => ['enum' => ['1'], 'description' => 'План группы для журнала. Нужны headman:write и доступ к журналу.']],
+        '/schedule/teacher' => ['name' => ['type' => 'string', 'maxLength' => 120]],
+        '/schedule/lecture-number' => ['lesson' => ['type' => 'string', 'maxLength' => 3000]],
+        '/calendar.ics' => ['homework' => ['enum' => ['1']]],
+        '/notifications' => ['type' => ['type' => 'string', 'maxLength' => 40], 'unread' => ['enum' => ['1']]],
+        '/integrations/google/sync/folders' => [
+            'parent' => ['type' => 'string', 'pattern' => '^[A-Za-z0-9_-]{1,160}$', 'default' => 'root'],
+            'pageToken' => ['type' => 'string', 'maxLength' => 2000],
+        ],
         '/library' => [
             'directory' => [
                 'type' => 'string',
@@ -123,7 +132,10 @@ foreach (
     };
     if ($method === 'GET') {
         foreach ($filters as $name => $schema) {
-            $required = in_array($route, ['/bars/section', '/library/lesson', '/headman/bars/sync-subjects'], true) || isset($journalQueries[$route]) && ($name === 'q' || $name === 'date' && $action !== 'teachers');
+            $required = in_array($route, [
+                '/bars/section', '/library/lesson', '/headman/bars/sync-subjects',
+                '/schedule/teacher', '/schedule/lecture-number',
+            ], true) || (isset($journalQueries[$route]) && ($name === 'q' || $name === 'date' && $action !== 'teachers'));
             $params[] = ['name' => $name, 'in' => 'query', 'required' => $required, 'schema' => $schema];
         }
     }
@@ -144,10 +156,15 @@ foreach (
         $op['description'] = 'GET /rating возвращает личные показатели БАРС. details.history содержит сохранённые дневные точки; у показателя study каждая точка включает explanation с предыдущим и новым значением, изменением, подтверждёнными событиями, предметами, контрольными мероприятиями, уверенностью и кратким описанием. Точный вклад не указывается без официальных данных расчёта. История загружается из StudPulse и не вызывает запрос к БАРС при открытии точки.';
     }
     if ($route === '/schedule') {
-        $op['description'] = 'Расписание пользователя за указанные дни. Для браузерной сессии КМ группы содержатся в controlAssessments каждого занятия, подходящего по предмету, учебной неделе и подгруппе. Поле score содержит личную оценку, если она найдена в данных БАРС пользователя.';
+        $op['description'] = 'План РУЗ МЭИ за указанные московские даты включительно. Время пар указано в UTC. В details.dayObservedAt каждой дате, включая дни без пар, соответствует время получения недели РУЗ в ISO 8601. observedAt содержит минимум по диапазону. details.stale отмечает наличие устаревших данных, details.staleDays перечисляет такие даты. Журнал не меняет план. Для браузерной сессии controlAssessments содержит КМ учебной недели по предмету и подгруппе. Поле score содержит личную оценку, если она найдена в БАРС.';
     }
     if (str_starts_with($route, '/draw/')) {
         $op['security'] = [['cookieAuth' => []]];
+        $op['parameters'][] = [
+            'name' => 'X-Draw-Owner', 'in' => 'header',
+            'description' => 'Проверка владельца при смене браузерной сессии. При несовпадении сервер вернёт 403.',
+            'schema' => ['type' => 'string', 'format' => 'uuid'],
+        ];
         $op['description'] = match ($route) {
             '/draw/catalog' => 'Личные предметы, отметки удаления и один профиль почерка текущего аккаунта.',
             '/draw/catalog/{id}' => 'Сохраняет объект каталога по stamp и expected. Для почерка можно передать JSON в поле profile запроса multipart.',
@@ -212,10 +229,10 @@ foreach (
     if (str_starts_with($route, '/rating/group')) {
         $op['security'] = [['cookieAuth' => []]];
         $op['description'] = match ($route) {
-            '/rating/group' => 'Рейтинг подтверждённой группы за текущий семестр включает студентов из ведомости без аккаунта StudPulse. Для среднего балла и места приоритет имеют выставленные числовые КМ. Если их нет, рейтинг использует средний балл из групповой ведомости или среднее её текущих баллов по дисциплинам. averageSource указывает источник (assessments, bars_report, bars_current) либо null. studyRating содержит сохранённый учебный рейтинг БАРС или null.',
+            '/rating/group' => 'Рейтинг подтверждённой группы за текущий семестр включает студентов из ведомости без аккаунта StudPulse. Для среднего балла и места приоритет имеют выставленные числовые КМ. Если их нет, рейтинг использует средний балл из групповой ведомости или среднее её текущих баллов по дисциплинам. averageSource указывает источник (assessments, bars_report, bars_current) либо null. При равном среднем выше участники со studyRating по убыванию, затем без него. Далее сравниваются ФИО и id. Места последовательные, без среднего балла position=null.',
             '/rating/group/subject' => 'Рейтинг подтверждённой группы по выбранному предмету. score содержит текущий балл БАРС или null, grades — сохранённые оценки по предмету. Одинаковые баллы получают одинаковое место.',
             '/rating/group/report' => 'Обновить ведомость подтверждённой группы. БАРС проверяет полномочия старосты или заместителя. При успешном обновлении сохраняются источник и время, при ошибке остаются прежние оценки.',
-            '/rating/group/me' => 'Личная карточка из БАРС с доступными оценками и прогрессом. fresh=1 принудительно обновляет ведомость.',
+            '/rating/group/me' => 'Личная карточка из БАРС с доступными оценками и прогрессом. position и studyRating относятся к общему рейтингу группы за тот же семестр. fresh=1 принудительно обновляет ведомость.',
             '/rating/group/students/{id}' => 'Карточка участника группы с сохранёнными оценками, пропусками и ссылками на рейтинг по предметам. Студент без аккаунта определяется по строке ведомости.',
         };
         if ($route === '/rating/group/report') {
@@ -242,6 +259,13 @@ foreach (
                 'schema' => ['type' => 'string', 'enum' => ['1']],
             ];
         }
+    }
+    if ($route === '/grades') {
+        $op['description'] = 'Ведомость БАРС. В details.subjects возможен exam_auto со статусом notice (метка ПА), available (проверенная форма, offer и необязательная grade), accepted или unknown. Только available допускает подтверждение. fresh=1 запрашивает актуальную ведомость.';
+    }
+    if ($route === '/grades/auto') {
+        $op['security'] = [['cookieAuth' => []]];
+        $op['description'] = 'Подтверждение автомата по актуальному предложению своего профиля. Без проверенной формы БАРС операция недоступна (409). Успешный ответ содержит confirmed=true после проверки ведомости и сокращённые grades. Повторная квитанция может не содержать grades. При неизвестном результате проверьте GET /grades?fresh=1 без повторной отправки.';
     }
     if ($route === '/attendance/qr') {
         $op['security'] = [['cookieAuth' => []]];
@@ -358,7 +382,7 @@ foreach (
         'POST /integrations/google/sync' => 'Регистрирует запуск для планировщика и возвращает id и status. По умолчанию обрабатываются оба направления.',
         'GET /integrations/google/sync/runs/{id}' => 'Статус, прогресс и события одного запуска общей библиотеки текущей группы.',
         'POST /integrations/google/sync/runs/{id}/stop' => 'Останавливает запуск после текущего сетевого шага. Уже применённые изменения сохраняются.',
-        'POST /integrations/google/sync/conflicts/{id}' => 'Запускает выбранное действие с конфликтом или удалением. Для trash_remote нужен confirmed=true.',
+        'POST /integrations/google/sync/conflicts/{id}' => 'Доступные действия зависят от состояния записи. Для delete_both и detach_delete требуется confirmed=true.',
     ];
     if (isset($syncDescriptions[$method . ' ' . $route])) {
         $op['description'] = $syncDescriptions[$method . ' ' . $route];
@@ -493,6 +517,14 @@ foreach (
             'required' => true,
             'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/' . $schema]]],
         ];
+        if ($route === '/grades/auto') {
+            $hash = ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'];
+            $op['requestBody']['content']['application/json']['schema'] = [
+                'type' => 'object', 'additionalProperties' => false,
+                'required' => ['courseId', 'offer', 'confirm'],
+                'properties' => ['courseId' => $hash, 'offer' => $hash, 'confirm' => ['const' => true]],
+            ];
+        }
         if ($route === '/attendance/qr') {
             $op['requestBody']['content']['application/json']['schema'] = [
                 'type' => 'object',
@@ -679,6 +711,41 @@ foreach (
             ],
         ];
     }
+    if ($method === 'POST' && $route === '/integrations/google/sync') {
+        $op['requestBody']['required'] = false;
+        $op['requestBody']['content']['application/json']['schema'] = [
+            'type' => 'object', 'properties' => [
+                'direction' => ['enum' => ['both', 'pull', 'push', 'check'], 'default' => 'both'],
+            ],
+        ];
+    }
+    if ($route === '/integrations/google/sync/folder') {
+        $op['requestBody']['content']['application/json']['schema'] = [
+            'type' => 'object',
+            'required' => ['folderId'],
+            'properties' => [
+                'folderId' => ['type' => 'string', 'pattern' => '^[A-Za-z0-9_-]{1,160}$'],
+                'confirmGroupImport' => [
+                    'const' => true,
+                    'description' => 'Обязательно при первом подключении. Повторный запрос для той же папки возвращает текущую привязку.',
+                ],
+            ],
+        ];
+    }
+    if ($route === '/integrations/google/sync/conflicts/{id}') {
+        $op['requestBody']['content']['application/json']['schema'] = [
+            'type' => 'object', 'required' => ['choice'],
+            'properties' => [
+                'choice' => ['enum' => ['local', 'remote', 'retry', 'restore_both', 'delete_both', 'detach_delete']],
+                'confirmed' => ['type' => 'boolean'],
+            ],
+            'if' => ['properties' => ['choice' => ['enum' => ['delete_both', 'detach_delete']]]],
+            'then' => ['required' => ['confirmed'], 'properties' => ['confirmed' => ['const' => true]]],
+        ];
+    }
+    if ($action === 'deleteLog' || $route === '/integrations/google/sync/runs/{id}/stop') {
+        unset($op['requestBody']);
+    }
     if ($route === '/integrations/google/sync/conflicts') {
         $op['requestBody'] = [
             'required' => true,
@@ -688,6 +755,7 @@ foreach (
                         'type' => 'object',
                         'required' => ['ids', 'confirmed'],
                         'properties' => [
+                            'choice' => ['enum' => ['delete_both', 'detach_delete'], 'default' => 'delete_both'],
                             'ids' => [
                                 'type' => 'array',
                                 'minItems' => 1,
@@ -734,7 +802,7 @@ foreach (
                 'status' => ['type' => 'string'],
                 'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500],
             ],
-            'messages'=>['after'=>['type'=>'integer','minimum'=>0],'before'=>['type'=>'integer','minimum'=>1]],
+            'messages' => ['after' => ['type' => 'integer', 'minimum' => 0], 'before' => ['type' => 'integer', 'minimum' => 1]],
             'responses', 'myResponses' => ['page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 500]],
             'file' => ['preview' => ['enum' => ['1']]],
             default => [],
@@ -758,37 +826,37 @@ foreach (
                 'title' => ['type' => 'string'],
                 'description' => ['type' => 'string'],
                 'category' => ['type' => 'string'],
-                'subject'=>['type'=>'string'],'assignment'=>['enum'=>['first','manual']],'proposal'=>['type'=>'string'],
+                'subject' => ['type' => 'string'], 'assignment' => ['enum' => ['first', 'manual']], 'proposal' => ['type' => 'string'],
                 'price' => ['type' => 'string'],
                 'dueAt' => ['type' => 'string', 'format' => 'date-time'],
                 'durationDays' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 365],
             ],
-            'respond','requestService' => ['comment'=>['type'=>'string'],'revision'=>['type'=>'integer'],'quote'=>['type'=>'string']],
+            'respond', 'requestService' => ['comment' => ['type' => 'string'], 'revision' => ['type' => 'integer'], 'quote' => ['type' => 'string']],
             'action' => [
-                'action'=>['enum'=>['cancel','accept','decline','result','revision','complete','dispute','extend','agree','reject','review','support']],
-                'version'=>['type'=>'integer'],'comment'=>['type'=>'string'],'rating'=>['type'=>'integer'],'dueAt'=>['type'=>'string','format'=>'date-time']
+                'action' => ['enum' => ['cancel', 'accept', 'decline', 'result', 'revision', 'complete', 'dispute', 'extend', 'agree', 'reject', 'review', 'support']],
+                'version' => ['type' => 'integer'], 'comment' => ['type' => 'string'], 'rating' => ['type' => 'integer'], 'dueAt' => ['type' => 'string', 'format' => 'date-time']
             ],
             'publication' => ['action' => ['enum' => ['close', 'publish']]],
-            'result' => ['comment' => ['type'=>'string'],'version'=>['type'=>'integer']],
-            'saveSettings'=>[
-                'phone'=>['type'=>'string','writeOnly'=>true],'telegram'=>['type'=>'string','writeOnly'=>true],
-                'bank'=>['type'=>'string','writeOnly'=>true],'sbpPhone'=>['type'=>'string','writeOnly'=>true],
-                'capable'=>['type'=>'boolean'],'allowSharing'=>['type'=>'boolean'],'publicActivity'=>['type'=>'boolean'],'useContactPhone'=>['type'=>'boolean'],
+            'result' => ['comment' => ['type' => 'string'], 'version' => ['type' => 'integer']],
+            'saveSettings' => [
+                'phone' => ['type' => 'string', 'writeOnly' => true], 'telegram' => ['type' => 'string', 'writeOnly' => true],
+                'bank' => ['type' => 'string', 'writeOnly' => true], 'sbpPhone' => ['type' => 'string', 'writeOnly' => true],
+                'capable' => ['type' => 'boolean'], 'allowSharing' => ['type' => 'boolean'], 'publicActivity' => ['type' => 'boolean'], 'useContactPhone' => ['type' => 'boolean'],
             ],
-            'share'=>['card'=>['type'=>'string','writeOnly'=>true],'phone'=>['type'=>'boolean'],'telegram'=>['type'=>'boolean'],
-                'bank'=>['type'=>'boolean'],'sbpPhone'=>['type'=>'boolean'],'revoke'=>['type'=>'boolean']],
-            'settlement'=>['action'=>['enum'=>['proposeTerms','acceptTerms','startWork','sent','received','withdrawMark','paymentProblem','proposeRefund','acceptRefund','refundSent','refundReceived']],
-                'version'=>['type'=>'integer'],'pattern'=>['enum'=>['prepay','after','partial','cash','custom']],
-                'method'=>['enum'=>['sbp','card','cash','other']],'advance'=>['type'=>'string'],'amount'=>['type'=>'string'],
-                'note'=>['type'=>'string'],'comment'=>['type'=>'string']],
-            'reportTarget'=>['kind'=>['enum'=>['person','order','listing']],'reason'=>['type'=>'string']],
-            'send'=>['comment'=>['type'=>'string'],'reply'=>['type'=>'string','format'=>'uuid']],
-            'presence'=>['typing'=>['type'=>'boolean'],'seen'=>['type'=>'integer']],
-            'favorite'=>['kind'=>['enum'=>['person','listing']],'save'=>['type'=>'boolean']],
-            'reportReview'=>['reason'=>['type'=>'string']],
-            'admin'=>['action'=>['type'=>'string'],'id'=>['type'=>'string','format'=>'uuid'],
-                'value'=>['type'=>'string','description'=>'Решение resolvePayment принимает значения void, awaitReceipt и resume.'],
-                'reason'=>['type'=>'string'],'version'=>['type'=>'integer'],'revision'=>['type'=>'integer']],
+            'share' => ['card' => ['type' => 'string', 'writeOnly' => true], 'phone' => ['type' => 'boolean'], 'telegram' => ['type' => 'boolean'],
+                'bank' => ['type' => 'boolean'], 'sbpPhone' => ['type' => 'boolean'], 'revoke' => ['type' => 'boolean']],
+            'settlement' => ['action' => ['enum' => ['proposeTerms', 'acceptTerms', 'startWork', 'sent', 'received', 'withdrawMark', 'paymentProblem', 'proposeRefund', 'acceptRefund', 'refundSent', 'refundReceived']],
+                'version' => ['type' => 'integer'], 'pattern' => ['enum' => ['prepay', 'after', 'partial', 'cash', 'custom']],
+                'method' => ['enum' => ['sbp', 'card', 'cash', 'other']], 'advance' => ['type' => 'string'], 'amount' => ['type' => 'string'],
+                'note' => ['type' => 'string'], 'comment' => ['type' => 'string']],
+            'reportTarget' => ['kind' => ['enum' => ['person', 'order', 'listing']], 'reason' => ['type' => 'string']],
+            'send' => ['comment' => ['type' => 'string'], 'reply' => ['type' => 'string', 'format' => 'uuid']],
+            'presence' => ['typing' => ['type' => 'boolean'], 'seen' => ['type' => 'integer']],
+            'favorite' => ['kind' => ['enum' => ['person', 'listing']], 'save' => ['type' => 'boolean']],
+            'reportReview' => ['reason' => ['type' => 'string']],
+            'admin' => ['action' => ['type' => 'string'], 'id' => ['type' => 'string', 'format' => 'uuid'],
+                'value' => ['type' => 'string', 'description' => 'Решение resolvePayment принимает значения void, awaitReceipt и resume.'],
+                'reason' => ['type' => 'string'], 'version' => ['type' => 'integer'], 'revision' => ['type' => 'integer']],
             default => [],
         };
         $acceptsFiles = in_array($action, ['create', 'update', 'result', 'action', 'send', 'settlement'], true);
@@ -836,6 +904,28 @@ foreach (
             ];
         }
     }
+    if ($route === '/calendar.ics') {
+        $op['responses']['200'] = [
+            'description' => 'Календарь iCalendar. Для включения заданий требуется право homework:read.',
+            'content' => ['text/calendar' => ['schema' => ['type' => 'string']]],
+        ];
+    }
+    if (str_starts_with($route, '/calendar/subscriptions') || str_starts_with($route, '/integrations/google/sync')) {
+        $op['security'] = [['cookieAuth' => []]];
+    }
+    if ($method === 'GET' && in_array($route, [
+        '/campus/buildings', '/schedule', '/grades', '/attendance', '/subjects', '/rating',
+        '/rating/group', '/rating/group/me', '/rating/group/subject', '/library', '/library/subjects',
+        '/materials/{id}', '/widgets/{id}/background', '/draw/books', '/draw/books/{id}',
+    ], true)) {
+        $op['parameters'][] = [
+            'name' => 'If-None-Match',
+            'in' => 'header',
+            'schema' => ['type' => 'string'],
+        ];
+        $op['responses']['200']['headers']['ETag'] = ['schema' => ['type' => 'string']];
+        $op['responses']['304'] = ['description' => 'Версия совпадает. Тело ответа отсутствует.'];
+    }
     $paths['/api/v1' . $route][strtolower($method)] = $op;
 }
 foreach (
@@ -848,6 +938,7 @@ foreach (
     ] as $route
 ) {
     $paths['/api/v1/auth/bars/' . $route]['post'] = [
+        'operationId' => 'barsAuth' . str_replace('-', '', ucwords($route, '-')),
         'summary' => 'Вход МЭИ: ' . $route,
         'security' => [],
         'description' => 'Origin required. Pending flow is browser-bound and expires after 10 minutes.',
@@ -857,6 +948,13 @@ foreach (
                 'application/json' => [
                     'schema' => [
                         'type' => 'object',
+                        'required' => match ($route) {
+                            'login' => ['login', 'password'],
+                            'send-code' => ['flowToken', 'provider'],
+                            'code' => ['flowToken', 'code'],
+                            'profile' => ['flowToken', 'studentId'],
+                            'cancel' => ['flowToken'],
+                        },
                         'properties' => [
                             'login' => ['type' => 'string'],
                             'password' => ['type' => 'string', 'writeOnly' => true],
@@ -873,12 +971,16 @@ foreach (
         ],
         'responses' => [
             '200' => ['description' => 'two_factor / profiles / authenticated'],
+            '403' => ['description' => 'Недопустимый источник запроса'],
             '410' => ['description' => 'Время входа истекло'],
+            '422' => ['description' => 'Проверьте введённые данные'],
+            '503' => ['description' => 'Вход через БАРС недоступен'],
             '429' => ['description' => 'Rate limited'],
         ],
     ];
 }
 $paths['/api/v1/session']['get'] = [
+    'operationId' => 'currentSession',
     'summary' => 'Текущая браузерная сессия и CSRF',
     'parameters' => [[
         'name' => 'settings', 'in' => 'query', 'schema' => ['type' => 'string', 'enum' => ['1']],
@@ -1285,13 +1387,13 @@ if (isset($paths[$widgetDataPath]['get'])) {
     }
 }
 $drawBookPath = '/api/v1/draw/books/{id}';
-$drawBook =& $paths[$drawBookPath]['get'];
+$drawBook = & $paths[$drawBookPath]['get'];
 $drawBook['parameters'][] = ['name' => 'verify', 'in' => 'query', 'schema' => ['type' => 'string', 'const' => '1']];
 $drawBook['responses']['200']['content']['application/json'] = ['schema' => ['$ref' => '#/components/schemas/Envelope']];
 $drawBook['responses']['304'] = ['description' => 'Архив не изменился'];
 $paths['/api/v1/draw/books']['get']['responses']['304'] = ['description' => 'Список версий не изменился'];
 unset($drawBook);
-$drawUpload =& $paths[$drawBookPath . '/upload']['post'];
+$drawUpload = & $paths[$drawBookPath . '/upload']['post'];
 $drawUpload['description'] = 'Создаёт возобновляемую загрузку архива Draw или PDF. Для purpose=pdf поле expected содержит SHA-256 сохранённого архива. reuseRanges=true разрешает копирование диапазонов версии expected для этой загрузки.';
 $drawUpload['requestBody']['content']['application/json']['schema'] = [
     'type' => 'object',
@@ -1305,7 +1407,7 @@ $drawUpload['requestBody']['content']['application/json']['schema'] = [
     ],
 ];
 unset($drawUpload);
-$drawChunk =& $paths['/api/v1/draw/uploads/{id}']['put'];
+$drawChunk = & $paths['/api/v1/draw/uploads/{id}']['put'];
 $drawChunk['description'] = 'Принимает не более 512 КиБ. Повтор части проверяется по диапазону и содержимому. При X-Draw-Source-Offset сервер берёт диапазон той же длины из подтверждённой версии expected и сверяет его SHA-256.';
 $drawChunk['parameters'] = array_values(
     array_filter(
@@ -1359,7 +1461,7 @@ foreach ([$drawBookPath, $drawBookPath . '/repair'] as $path) {
         ],
     ];
 }
-$drawPdf =& $paths[$drawBookPath . '/pdf']['post'];
+$drawPdf = & $paths[$drawBookPath . '/pdf']['post'];
 $drawPdf['description'] = 'Проверяет готовность временной загрузки PDF той же версии архива. pdfStaged подтверждает приём файла, pdfReady — структурную проверку планировщиком. Состояние копии в Google Drive возвращает GET /api/v1/draw/drive/backup.';
 $drawPdf['requestBody'] = [
     'required' => true,
@@ -1377,7 +1479,7 @@ $drawPdf['requestBody'] = [
     ],
 ];
 unset($drawPdf);
-$backup =& $paths['/api/v1/draw/drive/backup']['post'];
+$backup = & $paths['/api/v1/draw/drive/backup']['post'];
 $backup['description'] = 'Передаёт версии сохранённых тетрадей планировщику. Планировщик отправляет архив, затем PDF и Markdown-историю той же версии.';
 $paths['/api/v1/draw/drive/backup']['get']['description'] = 'Состояние резервирования. archiveStamp подтверждает отдельный архив, completedStamp — архив, PDF и историю одной версии.';
 $paths['/api/v1/draw/drive/index']['get']['description'] = 'Индекс архивов Google Drive. archiveInPlace указывает на папку тетради внутри Draw, historyConfirmed подтверждает полный комплект текущей версии.';
@@ -1451,7 +1553,7 @@ foreach (
     ] as $path => $methods
 ) {
     foreach ($methods as $method) {
-        $content =& $paths['/api/v1/mail' . $path][$method]['requestBody']['content'];
+        $content = & $paths['/api/v1/mail' . $path][$method]['requestBody']['content'];
         foreach (array_keys($content) as $type) {
             $content[$type]['schema']['properties']['mailbox'] = $mailboxSchema;
         }
@@ -1461,9 +1563,9 @@ foreach (
 // Дополнительные представления не изменяют исходный контракт без параметров.
 foreach ([
     'privacy/export' => ['download' => ['1']],
-    'grades' => ['view' => ['cards']],
-    'rating' => ['view' => ['cards']],
-    'attendance' => ['view' => ['cards']],
+    'grades' => ['view' => ['cards'], 'fresh' => ['1']],
+    'rating' => ['view' => ['cards'], 'fresh' => ['1']],
+    'attendance' => ['view' => ['cards'], 'fresh' => ['1']],
     'settings' => ['view' => ['account'], 'preferences' => ['0', '1']],
     'homework' => ['view' => ['cards', 'offline']],
     'library' => ['view' => ['cards', 'picker', 'directory'], 'mine' => ['1']],
@@ -1471,10 +1573,10 @@ foreach ([
     'session' => ['journal' => ['defer']],
     'notifications/unread' => ['journal' => ['1']],
     'market/listings' => ['favorites' => ['1']],
-    'market/home' => ['include' => ['catalog'], 'categories' => ['0','1']],
+    'market/home' => ['include' => ['catalog'], 'categories' => ['0', '1']],
     'mail/inbox' => ['scan' => ['1'], 'after' => null],
 ] as $route => $fields) {
-    $operation =& $paths['/api/v1/' . $route]['get'];
+    $operation = & $paths['/api/v1/' . $route]['get'];
     foreach ($fields as $name => $values) {
         if (in_array($name, array_column($operation['parameters'] ?? [], 'name'), true)) continue;
         $operation['parameters'][] = [
@@ -1502,6 +1604,10 @@ $gradesSchema = [
 ];
 foreach ([
     'grades' => $gradesSchema,
+    'grades/auto' => [
+        'type' => 'object', 'required' => ['confirmed'],
+        'properties' => ['confirmed' => ['const' => true], 'grades' => $gradesSchema],
+    ],
     'session' => [
         'type' => 'object', 'required' => ['user', 'csrf'],
         'properties' => [
@@ -1519,7 +1625,7 @@ foreach ([
         ],
     ],
 ] as $route => $dataSchema) {
-    $method = $route === 'sync/refresh' ? 'post' : 'get';
+    $method = in_array($route, ['sync/refresh', 'grades/auto'], true) ? 'post' : 'get';
     $paths['/api/v1/' . $route][$method]['responses']['200']['content']['application/json']['schema'] = [
         'allOf' => [
             ['$ref' => '#/components/schemas/Envelope'],
@@ -1528,12 +1634,12 @@ foreach ([
     ];
 }
 
-$export =& $paths['/api/v1/privacy/export']['get'];
+$export = & $paths['/api/v1/privacy/export']['get'];
 $export['description'] = 'При download=1 возвращается файл JSON с данными текущего пользователя без оболочки ответа.';
 $export['responses']['200']['content']['application/json']['schema'] = [
     'oneOf' => [
         ['$ref' => '#/components/schemas/Envelope'],
-        ['type' => 'object', 'required' => ['format','version','exportedAt'],
+        ['type' => 'object', 'required' => ['format', 'version', 'exportedAt'],
          'properties' => ['format' => ['const' => 'studpulse-personal-export'], 'version' => ['const' => 1]]],
     ],
 ];
@@ -1553,7 +1659,7 @@ echo json_encode(
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '125',
+            'version' => '129',
             'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
         ],
         'servers' => [['url' => '/']],

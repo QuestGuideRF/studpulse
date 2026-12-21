@@ -41,7 +41,7 @@ final class BarsLesson
             $description = BarsHtml::text($label);
             if (
                 !preg_match(
-                    '/^(\d{2}\.\d{2}\.\d{2,4}),\s*\d+\s+пара\s*\((\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})\),\s*([^,(]+?)(?:\s*\(([^)]+)\))?,\s*(.+)$/uD',
+                    '/^(\d{2}\.\d{2}\.\d{2,4}),\s*(\d+)\s+пара\s*\((\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})\),\s*([^,(]+?)(?:\s*\(([^)]+)\))?,\s*(.+)$/uD',
                     $description,
                     $match
                 )
@@ -51,6 +51,7 @@ final class BarsLesson
             [
                 ,
                 $date,
+                $slot,
                 $start,
                 $end,
                 $type,
@@ -65,7 +66,9 @@ final class BarsLesson
                 || $parsed->format($format) !== $date
                 || $day < $first
                 || $day > $last
-                || isset($lessons[$id])
+                || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D', $start)
+                || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D', $end)
+                || $start >= $end
             ) {
                 self::invalid();
             }
@@ -87,9 +90,10 @@ final class BarsLesson
                     }
                 }
             }
-            $lessons[$id] = [
+            $lesson = [
                 'id' => $id,
                 'date' => $day,
+                'slot' => (int) $slot,
                 'title' => trim($title),
                 'start' => $start,
                 'end' => $end,
@@ -104,7 +108,13 @@ final class BarsLesson
                 'editable' => !$closed && isset($operations['EditLesson']),
                 'deletable' => !$closed && isset($operations['DeleteLesson']),
             ];
-            $lessons[$id] += self::attendanceList($page, $row, $withAbsences);
+            $lesson += self::attendanceList($page, $row, $withAbsences);
+            // Повтор той же строки безопасен. При конфликте одного ID нельзя
+            // выбирать отметки для редактирования по порядку строк в HTML.
+            if (isset($lessons[$id]) && $lessons[$id] !== $lesson) {
+                self::invalid();
+            }
+            $lessons[$id] = $lesson;
         }
         $pager = $page->query('//*[@id="TrainingJournal_Lessons__Pager"]')->item(0);
         $next = $pager ? $page->query('.//a[@rel="next"]', $pager)->item(0)?->getAttribute('href') : null;

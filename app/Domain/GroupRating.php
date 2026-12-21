@@ -166,20 +166,16 @@ final class GroupRating
         );
         return (int) $row['scopes'] === 1 && (int) $row['members'] === (strcasecmp($viewer, $user) === 0 ? 1 : 2);
     }
-    public static function ownSubjectPlaces(array $scope, string $user, array $subjects, ?array $report): array
-    {
-        return self::card($scope, $user, $report, $subjects)['subjects'] ?? GroupRatingGrades::subjectPlaces($subjects, []);
-    }
     private static function rows(array $scope, ?array $report, array $catalog, bool $includeStudyRating = false): array
     {
         $fields = '';
         $parameters = [$scope['group_id'], $scope['term_id']];
-        if ($includeStudyRating) {
+        if ($includeStudyRating && ($semester = self::semesterKey($scope)) !== null) {
             // Последнее значение метрики БАРС за семестр читается только для проверенных аккаунтов.
             $fields = ", (SELECT p.value FROM bars_rating_points p
-                WHERE p.user_id=c.user_id AND p.semester=? AND p.metric='study'
+                WHERE c.external_subject IS NOT NULL AND p.user_id=c.user_id AND p.semester=? AND p.metric='study'
                 ORDER BY p.observed_date DESC LIMIT 1) AS study_rating";
-            $parameters[] = self::semesterKey($scope) ?? '';
+            $parameters[] = $semester;
         }
         $rows = DB::all(
             "WITH candidates AS (
@@ -206,27 +202,55 @@ final class GroupRating
         LEFT JOIN group_rating_profiles r ON r.user_id=c.user_id AND r.group_id=c.group_id AND r.term_id=c.term_id",
             $parameters
         );
-        return $report === null ? $rows : GroupRatingReport::merge($rows, $scope, $report, GroupRatingReport::subjectIds($catalog));
+        $subjectIds = GroupRatingReport::subjectIds($catalog);
+        if ($report !== null) {
+            $rows = GroupRatingReport::merge($rows, $scope, $report, $subjectIds);
+        }
+        // Для мест и ссылок карточки используется один и тот же разбор снимка.
+        foreach ($rows as &$row) {
+            $row['subjects'] = GroupRatingReport::bindSubjectIds(
+                $row['subjects'] ?? self::decode($row['subjects_json'] ?? null),
+                $subjectIds
+            );
+            unset($row['subjects_json']);
+        }
+        unset($row);
+        return $rows;
     }
     private static function standings(array $rows, string $field): array
     {
+        $general = $field === 'ranking_average';
+        foreach ($rows as &$row) {
+            $name = mb_strtolower($row['display_name']);
+            $row['sort_name'] = $general ? str_replace('ё', 'е', $name) : $name;
+            if ($general) {
+                $row['study_rating'] = BarsStatistics::ratingValue($row['study_rating'] ?? null);
+                $row['sort_rating'] = $row['study_rating'] === null ? null : (float) $row['study_rating'];
+            }
+        }
+        unset($row);
         usort(
             $rows,
             static fn(array $left, array $right): int =>
                 (($right[$field] !== null) <=> ($left[$field] !== null))
                 ?: ($right[$field] <=> $left[$field])
-                ?: strnatcmp(mb_strtolower($left['display_name']), mb_strtolower($right['display_name']))
+                ?: ($general && $left[$field] !== null
+                    ? (isset($right['sort_rating']) <=> isset($left['sort_rating']))
+                        ?: ($right['sort_rating'] <=> $left['sort_rating'])
+                    : 0)
+                ?: strnatcmp($left['sort_name'], $right['sort_name'])
                 ?: strcmp($left['user_id'], $right['user_id'])
         );
         $previous = null;
         $position = null;
         foreach ($rows as $index => &$row) {
             $score = $row[$field];
-            if ($score !== null && $score !== $previous) {
+            if ($score !== null && ($general || $score !== $previous)) {
                 $position = $index + 1;
                 $previous = $score;
             }
             $row['position'] = $score === null ? null : $position;
+            unset($row['sort_name'], $row['sort_rating']);
         }
         unset($row);
         return $rows;
@@ -237,7 +261,6 @@ final class GroupRating
     }
     private static function subjectData(array $scope, array $rows, array $catalog, ?string $requested = null): array
     {
-        $subjectIds = GroupRatingReport::subjectIds($catalog);
         $subjects = [];
         foreach ($catalog as $entry) {
             $id = self::subjectKey($scope, 'id:' . $entry['id']);
@@ -246,12 +269,8 @@ final class GroupRating
         $scores = [];
         $grades = [];
         foreach ($rows as $row) {
-            $list = GroupRatingReport::bindSubjectIds(
-                $row['subjects'] ?? self::decode($row['subjects_json'] ?? null),
-                $subjectIds
-            );
             $selected = [];
-            foreach ($list as $subject) {
+            foreach ($row['subjects'] as $subject) {
                 $key = GroupRatingGrades::comparisonKey($subject);
                 if ($key !== null) {
                     $id = self::subjectKey($scope, $key);
@@ -276,18 +295,16 @@ final class GroupRating
     }
     private static function ranked(array $scope, array $rows, ?string $target, ?array $ownSubjects = null, array $catalog = []): array
     {
-        $subjectIds = $target !== null ? GroupRatingReport::subjectIds($catalog) : [];
         $cohort = [];
         foreach ($rows as &$row) {
-            $subjects = $row['subjects'] ?? self::decode($row['subjects_json'] ?? null);
+            $subjects = $row['subjects'];
             $assessmentAverage = GroupRatingGrades::assessmentAverage($subjects);
             $row['ranking_average'] = $assessmentAverage ?? $row['report_average'] ?? null;
             $row['average_source'] = $assessmentAverage !== null
                 ? 'assessments'
                 : ($row['ranking_average'] === null ? null : $row['report_average_source']);
             if ($target !== null) {
-                $row['subjects'] = GroupRatingReport::bindSubjectIds($subjects, $subjectIds);
-                $cohort[$row['user_id']] = $row['subjects'];
+                $cohort[$row['user_id']] = $subjects;
             }
         }
         unset($row);
@@ -303,10 +320,12 @@ final class GroupRating
                 'averageSource' => $row['average_source'],
                 'position' => $row['position'],
                 'observedAt' => empty($row['observed_at']) ? null : gmdate('c', strtotime($row['observed_at'] . ' UTC')),
-                'studyRating' => BarsStatistics::ratingValue($row['study_rating'] ?? null),
+                'studyRating' => $row['study_rating'],
             ];
             if ($target !== null) {
-                $subjects = $ownSubjects !== null ? GroupRatingReport::bindSubjectIds($ownSubjects, $subjectIds) : $row['subjects'];
+                $subjects = $ownSubjects !== null
+                    ? GroupRatingReport::bindSubjectIds($ownSubjects, GroupRatingReport::subjectIds($catalog))
+                    : $row['subjects'];
                 foreach ($subjects as &$subject) {
                     $key = GroupRatingGrades::comparisonKey($subject);
                     $subject['ratingId'] = $key === null ? null : self::subjectKey($scope, $key);

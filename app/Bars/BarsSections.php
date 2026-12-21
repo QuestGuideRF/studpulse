@@ -348,6 +348,7 @@ final class BarsSections
     private static function rows(DOMXPath $xpath, DOMElement $table, bool $gradeHints): array
     {
         $rows = [];
+        $studentRows = [];
         foreach ($xpath->query('./thead/tr | ./tbody/tr | ./tfoot/tr | ./tr', $table) as $row) {
             if (self::hidden($row)) {
                 continue;
@@ -383,6 +384,16 @@ final class BarsSections
                 $cells
                 && ($gradeHints || array_filter($cells, static fn(array $cell): bool => $cell['text'] !== ''))
             ) {
+                // data-ls-id относится к записи студента. Используем его только
+                // в пределах этой таблицы, не передаём в API и не сравниваем с ID РУЗ.
+                $studentLesson = $row->getAttribute('data-ls-id');
+                if ($studentLesson !== '') {
+                    $fingerprint = hash('sha256', serialize($cells));
+                    if (isset($studentRows[$studentLesson][$fingerprint])) {
+                        continue;
+                    }
+                    $studentRows[$studentLesson][$fingerprint] = true;
+                }
                 $rows[] = $cells;
             }
         }

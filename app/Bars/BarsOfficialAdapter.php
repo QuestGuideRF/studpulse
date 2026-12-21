@@ -4,7 +4,7 @@ namespace StudPulse\Bars;
 use StudPulse\Config;
 use StudPulse\Database\DB;
 use StudPulse\Domain\{ControlAssessments, GroupRating};
-use StudPulse\Http\ApiError;
+use StudPulse\Http\{ApiError, Idempotency};
 use StudPulse\Integrations\MpeiSchedule;
 use StudPulse\Integrations\ScheduleSubgroups;
 use StudPulse\Security\{Auth, Crypto};
@@ -87,9 +87,9 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     }
     public function watchStatus(): ProviderResult
     {
-        $entry = $this->read('navigation', $this->loadNavigation(...));
-        [, $state] = $this->credential();
-        $profile = array_replace($state['profile'], $entry['value']['profile'] ?? []);
+        // Профиль и навигация должны относиться к одной и той же сессии.
+        $entry = $this->read('navigation', $this->loadNavigation(...), profile: $profile);
+        $profile = array_replace($profile, $entry['value']['profile'] ?? []);
         return $this->result($entry, [$profile]);
     }
     public function getCurrentStudentProfile(): ProviderResult
@@ -125,11 +125,9 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     }
     public function scheduleGroup(): string
     {
-        $group = $this->auth->publicUser()['universityProfile']['group'] ?? '';
-        if ($group === '') {
-            $group = $this->auth->membership['canonical_code'] ?? '';
-        }
-        return $group;
+        // Как в /schedule, при наличии активного членства используем его группу.
+        return ($this->auth->membership['canonical_code'] ?? '')
+            ?: ($this->auth->publicUser()['universityProfile']['group'] ?? '');
     }
     public function getMySchedule(string $from, string $to, bool $all = false): ProviderResult
     {
@@ -141,7 +139,65 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     }
     public function getGradesAndAssessments(string $term, bool $force = false, bool $calendar = true): ProviderResult
     {
-        $entry = $this->gradebook($force, completeControls: true);
+        return $this->gradesResult($this->gradebook($force, completeControls: true), $calendar);
+    }
+    /** Проверка, одна отправка и контрольное чтение под общей блокировкой сессии БАРС. */
+    public function acceptExamAuto(string $course, string $offer): ProviderResult
+    {
+        if (BarsExamAuto::VERIFIED_PATH === '') {
+            throw new ApiError(409, 'BARS_AUTO_UNAVAILABLE', 'БАРС не предоставил проверенную форму подтверждения.');
+        }
+        $this->gradebookCaptured = false;
+        $this->gradebookSummary = null;
+        $confirmed = false;
+        $entry = $this->read('grades', function (BarsClient $client, array &$state) use ($course, $offer, &$confirmed): array {
+            $student = $state['profile']['id'] ?? '';
+            if ($student === '' || $student !== ($this->auth->user['external_subject'] ?? null)) {
+                throw new ApiError(403, 'BARS_PROFILE_SCOPE', 'Подключите собственный профиль БАРС.');
+            }
+            $before = $client->gradebook($student, $forms);
+            $auto = self::courseAuto($before, $course);
+            unset($state['studyCache']['section:v2:rating-study']);
+            if (($auto['status'] ?? '') === 'accepted') {
+                $confirmed = true;
+                return $this->loadGradebook($client, $state, true, true, $before);
+            }
+            if (($auto['status'] ?? '') !== 'available' || !isset($forms[$course]) || !hash_equals($auto['offer'], $offer)) {
+                throw new ApiError(409, 'BARS_AUTO_CHANGED', 'Предложение изменилось. Обновите ведомость.');
+            }
+            // Ключ браузера может отличаться во второй вкладке. Резервируем саму ведомость
+            // до сетевого вызова, чтобы даже обрыв процесса не привёл к повторной записи.
+            if (Idempotency::reserveExamAuto($this->auth->user['id'], $auto['ref'], $offer)) {
+                try {
+                    $client->submitExamAuto($student, $forms[$course]);
+                } catch (ApiError) {
+                    // После тайм-аута и перенаправления проверяем результат тем же чтением, что после HTTP 200.
+                }
+                $after = $client->gradebook($student);
+            } else {
+                // Другой запрос мог уже записать подтверждённый результат в кеш.
+                // Не заменяем его запоздавшей копией предложения.
+                throw new ApiError(409, 'BARS_AUTO_UNKNOWN', 'Запрос уже отправлен. Проверьте ведомость БАРС.');
+            }
+            $actual = self::courseAuto($after, $course);
+            $confirmed = ($actual['status'] ?? '') === 'accepted' && $actual['ref'] === $auto['ref'];
+            return $this->loadGradebook($client, $state, true, true, $after);
+        }, force: true, mutation: true);
+        $this->gradebookEntry = $entry;
+        $this->gradebookForced = true;
+        $grades = $this->gradesResult($entry, true);
+        if (!$confirmed) {
+            throw new ApiError(502, 'BARS_AUTO_UNKNOWN', 'БАРС не подтвердил принятие. Проверьте ведомость.');
+        }
+        return $grades;
+    }
+    private static function courseAuto(array $grades, string $course): ?array
+    {
+        $matches = array_filter($grades['subjects'], static fn(array $subject): bool => $subject['id'] === $course);
+        return count($matches) === 1 ? reset($matches)['exam_auto'] ?? null : null;
+    }
+    private function gradesResult(array $entry, bool $calendar): ProviderResult
+    {
         $grades = $entry['value'] ?? null;
         if (!is_array($grades) || !is_array($grades['items'] ?? null)) {
             throw new ApiError(
@@ -151,6 +207,11 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             );
         }
         $details = ['subjects' => $grades['subjects'] ?? [], 'semester' => $grades['semester'] ?? null, 'group' => $grades['reportGroup'] ?? null];
+        if ($calendar) {
+            foreach (Idempotency::pendingExamAutos($this->auth->user['id'], $details['subjects']) as $index) {
+                $details['subjects'][$index]['exam_auto'] = ['status' => 'unknown'];
+            }
+        }
         $reused = !empty($entry['reused']);
         $captured = null;
         if (!$calendar && ($reused || !empty($entry['stale']))) {
@@ -284,7 +345,9 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             try {
                 $summary = $this->section('summary', $force);
                 $attendance = BarsSections::attendanceBlocks($summary->details['blocks'] ?? []);
-                if ($attendance && $attendance !== $blocks) {
+                $detailTerm = BarsStatistics::semesterKey($result->details['semester'] ?? null);
+                $totalTerm = BarsStatistics::semesterKey($summary->details['semester'] ?? null);
+                if ($attendance && $attendance !== $blocks && (!$detailTerm || !$totalTerm || $detailTerm === $totalTerm)) {
                     $blocks = [...$attendance, ...$blocks];
                     $parsed = BarsStatistics::attendance($blocks);
                     $observed ??= $summary->observedAt;
@@ -558,9 +621,9 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         $state['navigation'] = $navigation['links'];
         return $navigation;
     }
-    private function loadGradebook(BarsClient $client, array &$state, bool $completeControls, bool $force): array
+    private function loadGradebook(BarsClient $client, array &$state, bool $completeControls, bool $force, ?array $grades = null): array
     {
-        $grades = $client->gradebook($state['profile']['id']);
+        $grades ??= $client->gradebook($state['profile']['id']);
         // Сводка может содержать прежние результаты даже в том же семестре.
         if ($force) {
             unset($state['studyCache'][self::SUMMARY_CACHE]);
@@ -719,11 +782,12 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         } else {
             $cache = $state['studyCache'] ?? [];
         }
-        $cache = array_filter($cache, static fn(array $entry): bool => ($entry['at'] ?? 0) > time() - 86400);
+        $cutoff = time() - 86400;
+        $cache = array_filter($cache, static fn(array $entry): bool => ($entry['at'] ?? 0) > $cutoff);
         if (
             !isset($cache['grades'])
             && isset($state['marksAt'], $state['marks'])
-            && (int) $state['marksAt'] > time() - 86400
+            && (int) $state['marksAt'] > $cutoff
         ) {
             $cache['grades'] = [
                 'at' => (int) $state['marksAt'],
@@ -766,27 +830,34 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         }
         return ['{' . implode(',', array_reverse($parts)) . '}', $latest ? gmdate('Y-m-d H:i:s', $latest + 86400) : null];
     }
-    private function cachedEntry(string $key): ?array
+    private function cachedEntry(string $key, ?array &$profile = null): ?array
     {
         [$credential, $state] = $this->credential(true);
+        $profile = $state['profile'];
         $entry = $this->studyCache($credential, $state)[$key] ?? null;
         if ($entry && (isset($state['studyCache']) || isset($state['marksAt']))) {
             $entry['legacy'] = true;
         }
         return $entry;
     }
-    private function read(string $key, callable $fetch, bool $force = false, bool $cache = true): array
-    {
+    private function read(
+        string $key,
+        callable $fetch,
+        bool $force = false,
+        bool $cache = true,
+        bool $mutation = false,
+        ?array &$profile = null
+    ): array {
         $started = microtime(true);
         // При принудительном обновлении нужен только снимок под блокировкой.
-        $cached = $cache && !$force ? $this->cachedEntry($key) : null;
+        $cached = $cache && !$force && !$mutation ? $this->cachedEntry($key, $profile) : null;
         if ($cached && $started - $cached['at'] < 120 && empty($cached['legacy'])) {
             return [...$cached, 'reused' => true];
         }
         $lock = 'bars:' . substr(hash('sha256', $this->auth->user['id']), 0, 50);
         if (!(int) (DB::one('SELECT GET_LOCK(?,?) AS acquired', [$lock, 1])['acquired'] ?? 0)) {
-            if ($force && $cache && !str_starts_with($key, 'journal:')) {
-                $cached = $this->cachedEntry($key);
+            if ($force && $cache && !$mutation && !str_starts_with($key, 'journal:')) {
+                $cached = $this->cachedEntry($key, $profile);
             }
             if ($cached && !str_starts_with($key, 'journal:')) {
                 return [...$cached, 'stale' => true];
@@ -796,10 +867,11 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         try {
             unset($cached);
             [$credential, $state] = $this->credential(true);
+            $profile = $state['profile'];
             $initial = $state;
             $legacy = array_key_exists('studyCache', $state) || isset($state['marks']) || isset($state['marksAt']);
             $previous = $cache || $legacy ? $this->studyCache($credential, $state) : [];
-            $cached = $cache ? $previous[$key] ?? null : null;
+            $cached = $cache && !$mutation ? $previous[$key] ?? null : null;
             unset($credential['study_cache_ciphertext']);
             $state['studyCache'] = $previous;
             if (
@@ -872,12 +944,13 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             if (isset($state['profile']) && filter_var($profileEmail, FILTER_VALIDATE_EMAIL)) {
                 $state['profile']['email'] = $profileEmail;
             }
+            $profile = $state['profile'];
             unset($state['studyCache'], $state['marks'], $state['marksAt']);
             $writeCache = $legacy || $nextCache !== $previous;
             $cacheJson = $expires = null;
             if ($writeCache) {
                 [$cacheJson, $expires] = self::packCache($nextCache, $previous);
-        }
+            }
             DB::transaction(
                 static function () use ($credential, $state, $initial, $writeCache, $cacheJson, $expires): void {
                     // Use the same lock order as interactive login. A response for an old login may not enter the cache.

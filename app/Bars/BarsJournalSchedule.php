@@ -44,62 +44,64 @@ final class BarsJournalSchedule
                     'teacher' => $row['teacher_name'],
                     'teacherFullName' => $row['teacher_name'] === '' ? '' : $row['teacher_full_name'] ?? '',
                     'room' => $row['official_room_code'] ?? '',
+                    'group' => $group,
+                    'subgroup' => $row['subgroup_name'] ?? '',
+                    'externalId' => $row['provider_external_id'] ?? null,
                 ];
             }
         }
         return array_values($items);
     }
-    public static function compare(array $planned, array $recorded): array
+    /** Идентификаторы БАРС и РУЗ принадлежат разным системам.
+     * Возвращаем связь только при единственном соответствии в обе стороны.
+     * Две строки с разными ID БАРС нельзя разрешать по статусу или порядку.
+     */
+    public static function links(array $planned, array $recorded): array
     {
-        $saved = [];
-        $expected = [];
-        $savedSlots = array_fill_keys(array_map(self::slotKey(...), $recorded), true);
-        $expectedSlots = array_count_values(array_map(self::slotKey(...), $planned));
-        $recordedDays = array_count_values(array_column($recorded, 'date'));
-        foreach ($recorded as $row) {
-            $saved[self::key($row)][$row['id']] = self::teacherKey($row['teacher']);
+        $index = $links = $counts = [];
+        foreach ($planned as $lesson) {
+            $index[self::key($lesson)][] = $lesson;
         }
+        foreach ($recorded as $row) {
+            $lesson = self::matchCandidates($row, $index[self::key($row)] ?? []);
+            if ($lesson) {
+                $links[$row['id']] = $lesson;
+                $counts[$lesson['id']][$row['id']] = true;
+            }
+        }
+        return array_filter($links, static fn(array $lesson): bool => count($counts[$lesson['id']]) === 1);
+    }
+    public static function compare(array $planned, array $recorded, ?array $links = null): array
+    {
+        $links ??= self::links($planned, $recorded);
+        $matched = array_column($links, null, 'id');
+        $occupied = [];
+        foreach ($recorded as $row) {
+            $occupied[$row['date']][] = [$row['start'], $row['end']];
+        }
+        $slots = array_count_values(array_map(self::slotKey(...), $planned));
+        $days = [];
         foreach ($planned as $row) {
             if (self::hasUnassignedTeacher($row)) {
                 continue;
             }
-            $expected[self::key($row)][] = $row;
-        }
-        $days = [];
-        foreach ($expected as $key => $rows) {
-            $available = $saved[$key] ?? [];
-            $matched = [];
-            if (count($rows) > 1) {
-                foreach ($rows as $row) {
-                    $teacher = self::teacherKey($row['teacher']);
-                    $id = $teacher !== '' ? array_search($teacher, $available, true) : false;
-                    if ($id !== false) {
-                        $matched[$row['id']] = true;
-                        unset($available[$id]);
-                    }
+            $date = $row['date'];
+            $days[$date] ??= ['date' => $date, 'planned' => 0, 'saved' => 0, 'missing' => []];
+            ++$days[$date]['planned'];
+            if (isset($matched[$row['id']])) {
+                ++$days[$date]['saved'];
+                continue;
+            }
+            // При конфликте можно только проверить журнал вручную. Не предлагаем
+            // создать ещё одну запись, пока этот интервал занят.
+            $row['automatic'] = $slots[self::slotKey($row)] === 1 && self::canWriteType($row['type']);
+            foreach ($occupied[$date] ?? [] as [$start, $end]) {
+                if ($start < $row['end'] && $end > $row['start']) {
+                    $row['automatic'] = false;
+                    break;
                 }
             }
-            foreach ($rows as $row) {
-                $date = $row['date'];
-                $days[$date] ??= ['date' => $date, 'planned' => 0, 'saved' => 0, 'missing' => []];
-                ++$days[$date]['planned'];
-                if (isset($matched[$row['id']])) {
-                    ++$days[$date]['saved'];
-                    continue;
-                }
-                if ($available) {
-                    unset($available[array_key_first($available)]);
-                    ++$days[$date]['saved'];
-                    continue;
-                }
-                $slot = self::slotKey($row);
-                if ($expectedSlots[$slot] === 1 && isset($savedSlots[$slot])) {
-                    ++$days[$date]['saved'];
-                    continue;
-                }
-                $row['automatic'] = count($rows) === 1 && self::canWriteType($row['type']);
-                $days[$date]['missing'][] = $row;
-            }
+            $days[$date]['missing'][] = $row;
         }
         ksort($days);
         $summary = ['complete' => 0, 'empty' => 0, 'partial' => 0, 'missing' => 0];
@@ -109,7 +111,7 @@ final class BarsJournalSchedule
                 ++$summary['complete'];
                 continue;
             }
-            $day['status'] = empty($recordedDays[$date]) ? 'empty' : 'partial';
+            $day['status'] = empty($occupied[$date]) ? 'empty' : 'partial';
             ++$summary[$day['status']];
             $summary['missing'] += count($day['missing']);
             $gaps[] = $day;
@@ -121,7 +123,9 @@ final class BarsJournalSchedule
         $sheets = self::sheets($choices['AttendanceSheetID'], $lesson['title']);
         $times = array_filter(
             $choices['LessonTimeID'],
-            static fn(string $time): bool => preg_match('/\d{2}:\d{2}/', $time, $match) && $match[0] === $lesson['start']
+            static fn(string $time): bool => preg_match_all('/\d{2}:\d{2}/', $time, $match)
+                && $match[0][0] === $lesson['start']
+                && (!isset($match[0][1]) || $match[0][1] === $lesson['end'])
         );
         $types = array_filter(
             $choices['LessonTypeID'],
@@ -152,9 +156,9 @@ final class BarsJournalSchedule
     {
         $type = mb_strtolower(trim($value));
         return match (true) {
-            preg_match('/лекц|^лек(?:[.\s]|$)/u', $type) === 1 => 'lecture',
-            preg_match('/практ|семинар|^пр(?:[.\s]|$)/u', $type) === 1 => 'practice',
-            preg_match('/лаборат|^лаб(?:[.\s]|$)/u', $type) === 1 => 'lab',
+            preg_match('/лекц|^(?:лек|лк)(?:[.\s]|$)/u', $type) === 1 => 'lecture',
+            preg_match('/практ|семинар|^(?:пр|пз)(?:[.\s]|$)/u', $type) === 1 => 'practice',
+            preg_match('/лаборат|^(?:лаб|лб|лр)(?:[.\s]|$)/u', $type) === 1 => 'lab',
             str_contains($type, 'консульт') => 'consultation',
             default => $type,
         };
@@ -195,30 +199,44 @@ final class BarsJournalSchedule
     }
     public static function matchRecorded(array $recorded, array $planned): ?array
     {
-        $matches = array_filter(
-            $planned,
-            static fn(array $lesson): bool => self::key($lesson) === self::key($recorded) && (empty($recorded['end']) || $lesson['end'] === $recorded['end'])
-        );
-        if (count($matches) === 1) {
-            return reset($matches);
+        return self::matchCandidates($recorded, $planned, self::key($recorded));
+    }
+
+    /** В links() ключ уже проверен выбором корзины. При прямом вызове сверяем его здесь. */
+    private static function matchCandidates(array $recorded, array $planned, ?string $key = null): ?array
+    {
+        if (!$planned || empty($recorded['end'])) {
+            return null;
         }
-        $teacher = $recorded['teacher'];
-        $match = array_filter(
-            $matches,
-            static fn(array $lesson): bool => MpeiSchedule::sameTeacher($lesson['teacher'], $teacher)
-        );
-        return count($match) === 1 ? reset($match) : null;
+        $match = null;
+        $subgroup = ScheduleSubgroups::comparisonLabel($recorded['subgroup'] ?? '');
+        foreach ($planned as $lesson) {
+            if ($lesson['end'] !== $recorded['end'] || ($key !== null && self::key($lesson) !== $key)) {
+                continue;
+            }
+            if (!empty($recorded['group']) && !empty($lesson['group'])
+                && BarsGroupCode::key($recorded['group']) !== BarsGroupCode::key($lesson['group'])) {
+                continue;
+            }
+            if ($subgroup !== '' && $subgroup !== ScheduleSubgroups::comparisonLabel($lesson['subgroup'] ?? '')) {
+                continue;
+            }
+            if (isset($recorded['slot'], $lesson['slot']) && (int) $recorded['slot'] !== (int) $lesson['slot']) {
+                continue;
+            }
+            if ($match !== null) {
+                return null;
+            }
+            $match = $lesson;
+        }
+        return $match;
     }
     public static function teacherMismatch(array $row, array $planned): ?array
     {
         if (!$row['editable'] || self::hasUnassignedTeacher($row)) {
             return null;
         }
-        $sameType = array_filter(
-            $planned,
-            static fn(array $lesson): bool => self::typeKey($lesson['type']) === self::typeKey($row['type']) && $row['end'] === $lesson['end']
-        );
-        $match = self::matchRecorded($row, $sameType);
+        $match = self::matchRecorded($row, $planned);
         return !empty($match['teacher']) && !self::hasUnassignedTeacher($match) && !MpeiSchedule::sameTeacher($row['teacher'], $match['teacher']) ? $match : null;
     }
     public static function hasUnassignedTeacher(array $lesson): bool
@@ -251,13 +269,6 @@ final class BarsJournalSchedule
     }
     private static function key(array $lesson): string
     {
-        $subject = BarsLesson::subjectKey($lesson['title']);
-        $type = BarsLesson::isSharedJournalSubject($subject) ? '' : self::typeKey($lesson['type']);
-        return self::slotKey($lesson) . '|' . $type;
-    }
-    private static function teacherKey(string $name): string
-    {
-        $name = preg_replace('/\b(?:доц|ассист|проф|ст|преп)\./ui', '', $name);
-        return preg_replace('/[^\p{L}]/u', '', mb_strtolower($name));
+        return self::slotKey($lesson) . '|' . self::typeKey($lesson['type']);
     }
 }

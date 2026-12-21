@@ -241,7 +241,7 @@ final class AcademicWatch
             $previous = json_decode($row['observed_state'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
             // Внешний запрос мог занять несколько секунд. Перечитываем настройки вместе со снимком.
             $next = $update(is_array($previous) ? $previous : null, self::settings($row['notifications']));
-            if ($next !== null) {
+            if ($next !== null && (!in_array($resource, ['grades', 'schedule'], true) || $next != $previous)) {
                 DB::run(
                     'UPDATE bars_academic_watch SET observed_state=? WHERE user_id=? AND resource=?',
                     [json_encode($next, JSON_THROW_ON_ERROR), $user, $resource]
@@ -295,6 +295,9 @@ final class AcademicWatch
                 'oldRetake' => $priorRetake,
                 'subject' => $subject,
                 'assessment' => $assessment,
+                'kind' => $kind,
+                // Номер строки нужен старому календарю, но не является номером КМ.
+                'kmNumber' => empty($item['control_event']['from_ordinal']) ? ($item['control_event']['number'] ?? null) : null,
             ];
         }
         return ['context' => $result->details['semester'] ?? '', 'entries' => $entries];
@@ -314,16 +317,37 @@ final class AcademicWatch
             'entries' => $entries,
         ];
     }
+    private static function gradeTitle(array $entry): string
+    {
+        $value = $entry['value'];
+        $numeric = is_numeric($value);
+        if ($entry['kind'] === 'final') {
+            return $numeric ? 'Итоговая оценка ' . $value : 'Итог · ' . $value;
+        }
+        $mark = $numeric ? 'Оценка ' . $value : $value;
+        if ($entry['kind'] === 'exam') {
+            return 'ПА · ' . $mark;
+        }
+        $number = RatingHistory::controlNumber($entry);
+        $label = $number === null ? trim($entry['assessment']) : 'КМ ' . $number;
+        // Web Push ограничивает заголовок 90 символами. Оценку оставляем целиком.
+        $limit = 90 - mb_strlen($mark) - 3;
+        if (mb_strlen($label) > $limit) {
+            $label = rtrim(mb_substr($label, 0, $limit - 1)) . '…';
+        }
+        return ($label === '' ? 'КМ' : $label) . ' · ' . $mark;
+    }
     private function notify(string $user, string $resource, array $previous, array $entries, array $preferences): void
     {
         $notices = [];
         $grades = $resource === 'grades';
-        $time = $grades ? (new \DateTimeImmutable('now', new \DateTimeZone('Europe/Moscow')))->format('d.m.Y H:i') : '';
         foreach ($entries as $key => $entry) {
             $old = $previous[$key] ?? null;
             $value = $entry['value'];
             if ($grades) {
-                $old = $old === null ? null : \StudPulse\Domain\GroupRatingGrades::marks($old)[0];
+                if ($old !== null && $old !== $value) {
+                    $old = \StudPulse\Domain\GroupRatingGrades::marks($old)[0];
+                }
                 if ($old === $value) {
                     continue;
                 }
@@ -332,11 +356,8 @@ final class AcademicWatch
                 if (!($preferences[$setting] ?? true)) {
                     continue;
                 }
-                $title = $retake ? 'Пересдача — ' . $entry['subject'] : ($old === null ? 'Новая оценка' : 'Изменилась оценка');
-                $body = ($retake ? '' : $entry['subject'] . ' · ') . $entry['assessment'] . '. '
-                    . ($old === null ? 'Оценка ' . $value : 'Оценка изменена с ' . $old . ' на ' . $value)
-                    . ' · '
-                    . $time;
+                $title = self::gradeTitle($entry);
+                $body = $entry['subject'];
             } else {
                 if (!($preferences['absences'] ?? true)) {
                     continue;
@@ -417,14 +438,25 @@ final class AcademicWatch
         }
         unset($items);
         $context = $result->details['group'];
+        $observations = $result->details['dayObservedAt'] ?? [];
         $this->updateObservation(
             $user,
             'schedule',
-            function (?array $previous, array $preferences) use ($user, $days, $context): array {
-                if (
-                    BarsGroupCode::key($previous['group'] ?? '') === BarsGroupCode::key($context)
-                    && ($preferences['scheduleChanges'] ?? true)
-                ) {
+            function (?array $previous, array $preferences) use ($user, $days, $context, $observations): ?array {
+                $sameGroup = BarsGroupCode::key($previous['group'] ?? '') === BarsGroupCode::key($context);
+                if ($sameGroup && array_key_first($previous['days'] ?? []) > array_key_first($days)) {
+                    return null;
+                }
+                if ($sameGroup) {
+                    // Блокировка строки защищает запись, но запрос к РУЗ уже мог устареть.
+                    foreach ($observations as $date => $observedAt) {
+                        if (isset($previous['days'][$date]) && ($previous['dayObservedAt'][$date] ?? '') > $observedAt) {
+                            $days[$date] = $previous['days'][$date];
+                            $observations[$date] = $previous['dayObservedAt'][$date];
+                        }
+                    }
+                }
+                if ($sameGroup && ($preferences['scheduleChanges'] ?? true)) {
                     $notices = [];
                     foreach ($days as $day => $hash) {
                         $old = $previous['days'][$day] ?? null;
@@ -439,7 +471,7 @@ final class AcademicWatch
                     }
                     Notices::enqueueMany($user, $notices);
                 }
-                return ['group' => $context, 'days' => $days];
+                return ['group' => $context, 'days' => $days, 'dayObservedAt' => $observations];
             }
         );
         return true;

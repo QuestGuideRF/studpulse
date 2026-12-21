@@ -161,12 +161,23 @@ final class BarsClient
         }
         return $confirmation;
     }
-    public function gradebook(string $studentId): array
+    public function gradebook(string $studentId, ?array &$forms = null): array
     {
         $xpath = $this->studyPage($studentId);
-        $result = BarsHtml::gradebook($xpath, $studentId);
+        $result = BarsHtml::gradebook($xpath, $studentId, $forms);
         $result['links'] = BarsSections::links($xpath, $studentId);
         return $result;
+    }
+    /** Только обычная POST-форма с проверенным путём. Результат проверяется отдельным чтением ведомости. */
+    public function submitExamAuto(string $studentId, #[\SensitiveParameter] array $fields): void
+    {
+        if (BarsExamAuto::VERIFIED_PATH === '' || !$fields) {
+            throw new ApiError(409, 'BARS_AUTO_UNAVAILABLE', 'Действие недоступно.');
+        }
+        $this->request(
+            BarsExamAuto::VERIFIED_PATH, $fields, timeout: 8,
+            referer: self::studyPath($studentId), nativeForm: true
+        );
     }
     public function navigation(string $studentId): array
     {
@@ -178,11 +189,15 @@ final class BarsClient
     }
     private function studyPage(string $studentId): \DOMXPath
     {
-        return BarsHtml::document($this->studentPage('/bars_web/ST_Study/Main/Main?studentID=' . rawurlencode($studentId), $studentId));
+        return $this->studentPage(self::studyPath($studentId), $studentId);
+    }
+    private static function studyPath(string $studentId): string
+    {
+        return '/bars_web/ST_Study/Main/Main?studentID=' . rawurlencode($studentId);
     }
     public function section(string $path, string $studentId, bool $gradeHints = false): array
     {
-        $xpath = BarsHtml::document($this->studentPage($path, $studentId));
+        $xpath = $this->studentPage($path, $studentId);
         return [
             'blocks' => BarsSections::blocks($xpath, $gradeHints),
             'links' => BarsSections::links($xpath, $studentId),
@@ -412,21 +427,22 @@ final class BarsClient
             throw $unconfirmed;
         }
     }
-    private function studentPage(string $href, string $studentId): string
+    private function studentPage(string $href, string $studentId): \DOMXPath
     {
         $path = BarsSections::path($href, $studentId);
         if ($path === null) {
             throw new ApiError(403, 'BARS_SECTION_SCOPE', 'БАРС не предоставил ссылку для открытого профиля.');
         }
         $response = $this->request($path, null, $studentId);
-        $auth = BarsHtml::authState($response['html']);
+        $xpath = BarsHtml::document($response['html']);
+        $auth = BarsHtml::authState($response['html'], $xpath);
         if (
             $auth['stage'] === 'password'
             || $auth['stage'] === 'two_factor' && (!empty($auth['codeInput']) || BarsSections::path($response['url'], $studentId) === null)
         ) {
             throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Сессия БАРС истекла. Войдите заново.');
         }
-        return $response['html'];
+        return $xpath;
     }
     /**
      * Выполняет запрос в пределах бюджета времени и проверяет адрес каждого перенаправления. Cookie
@@ -441,6 +457,7 @@ final class BarsClient
         bool $multipart = false,
         ?string $reportGroup = null,
         string $reportPage = BarsGroupGradeReport::PATH,
+        bool $nativeForm = false,
     ): array {
         $url = self::ORIGIN . $path;
         $deadline = min(microtime(true) + $timeout, $this->deadline ?? INF);
@@ -456,6 +473,9 @@ final class BarsClient
                 }
             }
             $payload .= "--$boundary--\r\n";
+        } elseif ($body !== null && $nativeForm) {
+            $contentType = 'application/x-www-form-urlencoded';
+            $payload = http_build_query($body, '', '&', PHP_QUERY_RFC1738);
         } elseif ($body !== null) {
             $payload = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         }
@@ -507,7 +527,7 @@ final class BarsClient
                         $reportGroup === null ? 'Accept: text/html, application/json' : 'Accept: text/html, application/json, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         'Accept-Language: ru',
                         'Referer: ' . self::ORIGIN . ($referer ?? '/bars_web/'),
-                        ...$referer !== null ? ['X-Requested-With: XMLHttpRequest', 'Cache-Control: no-cache'] : [],
+                        ...$nativeForm ? ['Cache-Control: no-cache'] : ($referer !== null ? ['X-Requested-With: XMLHttpRequest', 'Cache-Control: no-cache'] : []),
                         ...$body !== null ? ['Content-Type: ' . $contentType, 'Origin: ' . self::ORIGIN] : [],
                     ],
                     CURLOPT_WRITEFUNCTION => static function ($ch, string $chunk) use (&$html): int {
@@ -551,7 +571,7 @@ final class BarsClient
                 )
                 && $location !== ''
             ) {
-                if ($body !== null && ($multipart || in_array($status, [307, 308], true))) {
+                if ($body !== null && ($nativeForm || $multipart || in_array($status, [307, 308], true))) {
                     throw new ApiError(502, 'BARS_REDIRECT', 'БАРС изменил адрес формы входа.');
                 }
                 $url = str_starts_with($location, '//') ? 'https:' . $location : (str_starts_with($location, '/') ? self::ORIGIN . $location : (str_starts_with($location, 'https://') ? $location : preg_replace('~/[^/]*$~', '/', $url) . $location));

@@ -184,6 +184,7 @@ final class Router
                         '/mail/message/visibility',
                         '/push/config',
                         '/attendance/qr',
+                        '/grades/auto',
                     ],
                     true
                 );

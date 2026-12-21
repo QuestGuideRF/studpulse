@@ -290,7 +290,7 @@ final class BarsStatistics
     public static function rating(ProviderResult $source): array
     {
         $labels = [
-            'study' => ['Учебный рейтинг', 'Учебная деятельность', 'Учебный', 'Учебный за семестр'],
+            'study' => ['Учебный рейтинг', 'Учебный', 'Учебный за семестр'],
             'assessments' => ['Средний балл КМ'],
             'composite' => ['Комплексный рейтинг', 'Комплексный', 'Комплексный за семестр'],
             'research' => ['Научно-инновационный рейтинг', 'Научно-инновационный'],
@@ -310,9 +310,13 @@ final class BarsStatistics
             if (!is_string($label)) {
                 return;
             }
-            $id = $keys[self::label($label)] ?? null;
+            $key = self::label($label);
+            $id = $keys[$key] ?? null;
             if ($id && ($value = self::ratingValue($score)) !== null) {
-                $metrics[$id] ??= ['id' => $id, 'label' => $labels[$id][0], 'value' => $value];
+                // В шапке БАРС одновременно присутствуют накопленный и семестровый рейтинги.
+                if (!isset($metrics[$id]) || $key === 'учебный за семестр') {
+                    $metrics[$id] = ['id' => $id, 'label' => $labels[$id][0], 'value' => $value];
+                }
             }
         };
         foreach ($source->items as $item) {

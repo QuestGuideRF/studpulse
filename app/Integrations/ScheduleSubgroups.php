@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Integrations;
-use StudPulse\Bars\{BarsJournalSchedule, BarsLesson, ProviderResult};
+use StudPulse\Bars\{BarsLesson, ProviderResult};
 use StudPulse\Database\DB;
 /**
  * Учитывает выбор подгрупп при фильтрации расписания и материалов.
@@ -81,7 +81,12 @@ final class ScheduleSubgroups
                 $items[] = $lesson;
                 continue;
             }
-            $slot = $shared ? $key . '|' . $lesson['start_at'] : implode('|', [$title, $subject === 'physicsLab' ? $subject : $type, $lesson['start_at']]);
+            // Параллельные занятия не должны терять преподавателя или аудиторию.
+            $slot = json_encode([
+                $shared ? $key : $title, MpeiSchedule::lessonType($type),
+                $lesson['start_at'], $lesson['end_at'], self::comparisonLabel($lesson['subgroup_name'] ?? ''),
+                $lesson['teacher_name'] ?? '', $lesson['official_room_code'] ?? '',
+            ], JSON_THROW_ON_ERROR);
             if ($preserveMaterials && isset($lesson['libraryRef'])) {
                 $slot .= '|' . $lesson['libraryRef'];
             }
@@ -95,21 +100,10 @@ final class ScheduleSubgroups
             $sport = $key === 'спортивные секции';
             $preferSection = $sport && BarsLesson::titleKey($lesson['subject_title']) === $key;
             $previousSection = $sport && BarsLesson::titleKey($previous['subject_title']) === $key;
-            $priority = [!empty($lesson['controlAssessments']), $preferSection, $shared && BarsJournalSchedule::canWriteType($lesson['class_type'])];
-            $previousPriority = [
-                !empty($previous['controlAssessments']),
-                $previousSection,
-                $shared && BarsJournalSchedule::canWriteType($previous['class_type']),
-            ];
-            $useLesson = $priority !== $previousPriority ? $priority > $previousPriority : strcmp($lesson['id'], $previous['id']) < 0;
+            $useLesson = $preferSection !== $previousSection ? $preferSection : strcmp($lesson['id'], $previous['id']) < 0;
             $combined = $useLesson ? $lesson : $previous;
             if (($previous['libraryRef'] ?? null) !== ($lesson['libraryRef'] ?? null)) {
                 unset($combined['libraryRef']);
-            }
-            foreach (['teacher_name', 'official_room_code', 'subgroup_name'] as $field) {
-                if (($previous[$field] ?? null) !== ($lesson[$field] ?? null)) {
-                    $combined[$field] = '';
-                }
             }
             if (!empty($previous['controlAssessments']) || !empty($lesson['controlAssessments'])) {
                 $combined['controlAssessments'] = array_values(array_column(
@@ -215,7 +209,7 @@ final class ScheduleSubgroups
                 $id = self::labelledId($subgroup);
                 $labelled[] = [$lesson, $key, $id, $label];
             } elseif (self::hasTeacher($lesson['teacher_name'] ?? '') && !str_contains($type, 'лекци')) {
-                $slot = implode('|', [$key, $title, $type, $lesson['start_at']]);
+                $slot = implode('|', [$key, $title, $type, $lesson['start_at'], $lesson['end_at']]);
                 $id = '1' . substr(hash('sha256', mb_strtolower($lesson['teacher_name'])), 1);
                 $parallel[$slot][$id][] = [$lesson, $key, $id, $lesson['teacher_name']];
             }

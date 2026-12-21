@@ -50,7 +50,7 @@ final class MpeiSchedule
         $weeks = [];
         for ($week = $first; $week <= $last; $week = $week->modify('+7 days')) {
             $day = $week->format('Y-m-d');
-            $key = $prefix . ':' . $day . ':' . $week->modify('+6 days')->format('Y-m-d');
+            $key = 'plan-v3:' . $prefix . ':' . $day . ':' . $week->modify('+6 days')->format('Y-m-d');
             $weeks[$day] = ['key' => $key, 'data' => self::cache($key)];
         }
         if (self::outdated($weeks, $now)) {
@@ -58,6 +58,21 @@ final class MpeiSchedule
         }
         $snapshots = array_column($weeks, 'data');
         $seenAt = $snapshots ? min(array_column($snapshots, 'at')) : $now;
+        // Минимум по диапазону не определяет свежесть конкретного дня, особенно
+        // при пересечении календарной недели и скользящих семи дней для офлайна.
+        $observations = [];
+        $staleDays = [];
+        $threshold = time() - self::FRESH_SECONDS;
+        $until = $end->setTimezone($moscow);
+        for ($day = $start->setTimezone($moscow)->setTime(0, 0); $day < $until; $day = $day->modify('+1 day')) {
+            $week = $day->modify('monday this week')->format('Y-m-d');
+            $received = $weeks[$week]['data']['at'];
+            $date = $day->format('Y-m-d');
+            $observations[$date] = gmdate('c', $received);
+            if ($received < $threshold) {
+                $staleDays[] = $date;
+            }
+        }
         $items = array_values(
             array_filter(
                 array_merge(...array_column($snapshots, 'items')),
@@ -68,7 +83,12 @@ final class MpeiSchedule
             $items,
             self::SOURCE,
             gmdate('c', $seenAt),
-            [$person ? 'teacher' : 'group' => $snapshots[0]['label'] ?? $name, 'stale' => $seenAt < $now - self::FRESH_SECONDS]
+            [
+                $person ? 'teacher' : 'group' => $snapshots[0]['label'] ?? $name,
+                'stale' => $staleDays !== [],
+                'staleDays' => $staleDays,
+                'dayObservedAt' => $observations,
+            ]
         );
     }
     private static function outdated(array $weeks, int $now, int $maxAge = self::FRESH_SECONDS): array
@@ -96,6 +116,15 @@ final class MpeiSchedule
         $lock = is_link($directory) || is_link($path) ? false : @fopen($path, 'c');
         try {
             $busy = $lock && !flock($lock, LOCK_EX | LOCK_NB);
+            if ($busy && self::outdated($weeks, time(), self::STALE_SECONDS)) {
+                // При холодном старте даём соседнему запросу закончить загрузку.
+                // Если есть резервная копия, возвращаем её без ожидания.
+                $until = microtime(true) + 1;
+                do {
+                    usleep(50000);
+                    $busy = !flock($lock, LOCK_EX | LOCK_NB);
+                } while ($busy && microtime(true) < $until);
+            }
             if ($lock) {
                 foreach (self::outdated($weeks, time()) as $day => $week) {
                     $weeks[$day]['data'] = self::cache($week['key']);
@@ -323,7 +352,7 @@ final class MpeiSchedule
                 $subgroup,
             ];
             $id = hash('sha256', implode('|', $person ? [...$parts, $groupName] : $parts));
-            $items[$id] = [
+            $item = [
                 'id' => $id,
                 ...(!empty($row['lessonId']) && is_scalar($row['lessonId']) ? ['provider_external_id' => (string) $row['lessonId']] : []),
                 'subject_id' => null,
@@ -340,10 +369,22 @@ final class MpeiSchedule
                 'subgroup_name' => $subgroup,
                 'group_name' => $groupName,
                 'source' => 'ruz',
-                'status' => in_array(self::field($row, 'status'), ['cancelled', 'canceled'], true) ? 'cancelled' : 'scheduled',
+                'status' => in_array(strtolower(self::field($row, 'status')), ['cancelled', 'canceled'], true) ? 'cancelled' : 'scheduled',
                 'revision' => 1,
                 'last_synced_at' => $observedAt,
             ];
+            // Два потока могут описывать одну и ту же пару. Не объединяем строки
+            // с разными интервалами, преподавателями, аудиториями или подгруппами.
+            $identity = [
+                $begin, $finish, self::normalized($title), self::lessonType($type),
+                self::normalized($teacher), self::normalized($room),
+                ScheduleSubgroups::comparisonLabel($subgroup), self::normalized($groupName),
+            ];
+            $key = json_encode($identity, JSON_THROW_ON_ERROR);
+            $previous = $items[$key] ?? null;
+            if (!$previous || self::priority($item) > self::priority($previous)) {
+                $items[$key] = $item;
+            }
         }
         if ($rows && !$items) {
             throw new ApiError(502, 'RUZ_FORMAT', 'Не удалось прочитать даты и время занятий из РУЗ МЭИ.');
@@ -353,6 +394,34 @@ final class MpeiSchedule
             static fn(array $left, array $right): int => [$left['start_at'], $left['id']] <=> [$right['start_at'], $right['id']]
         );
         return $items;
+    }
+    private static function normalized(string $value): string
+    {
+        return str_replace('ё', 'е', mb_strtolower(preg_replace('/[\s\p{Z}]+/u', ' ', trim($value))));
+    }
+    public static function lessonType(string $value): string
+    {
+        $type = self::normalized($value);
+        // Для дедупликации в самом плане допустимы только точные сокращения.
+        // Уточнение типа из РУЗ (например, «лекция онлайн») значимо.
+        return match (rtrim($type, '.')) {
+            'лекция', 'лек', 'лк' => 'лекция',
+            'практика', 'практическое занятие', 'пр', 'пз' => 'практика',
+            'лабораторная', 'лабораторная работа', 'лаб', 'лб', 'лр' => 'лабораторная',
+            default => $type,
+        };
+    }
+    private static function priority(array $item): array
+    {
+        // При противоречии внутри одного ответа не объявляем отменённую пару действующей.
+        return [
+            $item['status'] === 'cancelled',
+            isset($item['provider_external_id']),
+            $item['teacher_full_name'] !== '',
+            $item['id'],
+            'id:' . ($item['provider_external_id'] ?? ''),
+            $item['teacher_full_name'],
+        ];
     }
     private static function field(array $row, string $key): string
     {

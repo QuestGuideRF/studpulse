@@ -26,12 +26,14 @@ final class BarsJournalController
         } catch (ApiError) {
             $planned = null;
         }
+        $links = BarsJournalSchedule::links($planned ?? [], $items);
         foreach ($items as &$row) {
-            $match = BarsJournalSchedule::matchRecorded($row, $planned ?? []);
+            $match = $links[$row['id']] ?? null;
             if ($match) {
+                $row['scheduledId'] = $match['id'];
                 $row['room'] = $match['room'];
             }
-            if (!$row['editable'] || BarsJournalSchedule::hasUnassignedTeacher($row)) {
+            if (BarsJournalSchedule::hasUnassignedTeacher($row)) {
                 continue;
             }
             if (!empty($match['teacher']) && !BarsJournalSchedule::hasUnassignedTeacher($match)) {
@@ -137,13 +139,10 @@ final class BarsJournalController
                 return [$checkable, $recorded];
             }
         ) : [[], []];
-        $byDay = [];
-        foreach ($checkable as $lesson) {
-            $byDay[$lesson['date']][] = $lesson;
-        }
+        $links = BarsJournalSchedule::links($checkable, $recorded);
         $teacherMismatches = [];
         foreach ($recorded as $row) {
-            $match = BarsJournalSchedule::teacherMismatch($row, $byDay[$row['date']] ?? []);
+            $match = isset($links[$row['id']]) ? BarsJournalSchedule::teacherMismatch($row, [$links[$row['id']]]) : null;
             if ($match) {
                 $teacherMismatches[] = $row + ['expectedTeacher' => $match['teacher']];
             }
@@ -152,7 +151,7 @@ final class BarsJournalController
             'from' => $first->format('Y-m-d'),
             'to' => $last->format('Y-m-d'),
             'teacherMismatches' => $teacherMismatches,
-            ...BarsJournalSchedule::compare($checkable, $recorded),
+            ...BarsJournalSchedule::compare($checkable, $recorded, $links),
         ];
     }
     public function correctTeacher(Auth $auth, Request $request): array

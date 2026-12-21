@@ -72,6 +72,8 @@ final class GroupRatingController
             'warning' => $warning,
             'own' => $own === null ? null : [
                 'average' => $own['average'],
+                'position' => $own['position'],
+                'studyRating' => $own['studyRating'],
                 'subjects' => $own['subjects'],
                 'absenceCount' => $own['attendance']['total'] ?? null,
                 'observedAt' => $own['observedAt'],
@@ -107,9 +109,12 @@ final class GroupRatingController
         $report = $matchingTerm ? GroupRatingReport::get($scope) : null;
         $stored = $matchingTerm ? GroupRating::ownProgress($user, $scope, $report) : [];
         $summary = GroupRatingGrades::summarize($result);
-        $summary['subjects'] = $scope && $matchingTerm ? GroupRating::ownSubjectPlaces($scope, $user, $summary['subjects'], $report) : GroupRatingGrades::subjectPlaces($summary['subjects'], []);
+        $card = $matchingTerm ? GroupRating::card($scope, $user, $report, $summary['subjects']) : null;
+        $summary['subjects'] = $card['subjects'] ?? GroupRatingGrades::subjectPlaces($summary['subjects'], []);
         return [
             ...$summary,
+            'position' => $card['position'] ?? null,
+            'studyRating' => $card['studyRating'] ?? null,
             'semester' => $result->details['semester'] ?? null,
             'groupTermMatches' => $matchingTerm,
             'absenceCount' => $stored['absenceCount'] ?? null,

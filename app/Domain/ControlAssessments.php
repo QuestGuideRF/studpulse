@@ -361,6 +361,10 @@ final class ControlAssessments
         $index = $events ? self::lessonIndex($visible->items, $aliases) : [];
         $weeks = $bounds = [];
         $now = gmdate('Y-m-d H:i:s');
+        // JSON_ARRAYAGG не задаёт порядок строк. Он не должен менять ETag и порядок меток.
+        usort($events, static fn(array $a, array $b): int =>
+            [$a['week'], $a['number'], $a['id']] <=> [$b['week'], $b['number'], $b['id']]
+        );
         foreach ($events as $entry) {
             [$start, $end] = $bounds[$entry['weekStart']] ??= self::bounds($entry['weekStart'], $entry['weekEnd']);
             if ($start >= $to || $end <= $from) {

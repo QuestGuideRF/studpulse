@@ -46,8 +46,9 @@ final class BarsTrainingJournal
                 $last->format('Y-m-d'),
                 $withAbsences
             );
+            $before = count($items);
             foreach ($listing['items'] as $row) {
-                if (isset($items[$row['id']])) {
+                if (isset($items[$row['id']]) && $items[$row['id']] !== $row) {
                     BarsLesson::invalid();
                 }
                 $items[$row['id']] = $row;
@@ -55,7 +56,7 @@ final class BarsTrainingJournal
             if (!$listing['next'] && ($listing['total'] === null || count($items) === $listing['total'])) {
                 return array_values($items);
             }
-            if (!$listing['items'] || $listing['total'] !== null && count($items) > $listing['total']) {
+            if (count($items) === $before || $listing['total'] !== null && count($items) > $listing['total']) {
                 BarsLesson::invalid();
             }
         }
@@ -281,7 +282,8 @@ final class BarsTrainingJournal
         if ($row === null) {
             throw new ApiError(404, 'BARS_LESSON_NOT_FOUND', 'Пара не найдена в журнале группы за этот день.');
         }
-        $match = BarsJournalSchedule::teacherMismatch($row, $planned);
+        $linked = BarsJournalSchedule::links($planned, $day)[$id] ?? null;
+        $match = $linked ? BarsJournalSchedule::teacherMismatch($row, [$linked]) : null;
         if (!$match) {
             return ['saved' => false, 'unchanged' => true];
         }
@@ -574,11 +576,10 @@ final class BarsTrainingJournal
         }
         $latest = max(array_column($earlier, 'start'));
         $expected = array_filter($expected, static fn(array $row): bool => $row['start'] >= $latest);
-        if ($expected) {
-            $comparison = BarsJournalSchedule::compare($expected, $earlier);
-            if ($comparison['summary']['missing'] > 0) {
-                return null;
-            }
+        $previous = array_filter($earlier, static fn(array $row): bool => $row['start'] === $latest);
+        $links = BarsJournalSchedule::links($expected, $previous);
+        if (count($previous) !== 1 || count($links) !== 1 || count($expected) !== 1) {
+            return null;
         }
         $people = [];
         $names = [];
@@ -598,10 +599,7 @@ final class BarsTrainingJournal
             }
         }
         $absent = [];
-        foreach ($earlier as $row) {
-            if ($row['start'] !== $latest) {
-                continue;
-            }
+        foreach ($previous as $row) {
             $marks = $row['absences'];
             if ($row['editable'] && (!$marks['complete'] || $marks['items'])) {
                 $marks = $this->formAbsences($date, $row, $day);

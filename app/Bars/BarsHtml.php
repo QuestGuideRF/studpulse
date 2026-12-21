@@ -181,7 +181,7 @@ final class BarsHtml
         }
         return ['stage' => 'unknown'];
     }
-    private static function visible(\DOMElement $element): bool
+    public static function visible(\DOMElement $element): bool
     {
         if (strtolower($element->getAttribute('type')) === 'hidden') {
             return false;
@@ -274,7 +274,7 @@ final class BarsHtml
         }
         return array_values($profiles);
     }
-    public static function gradebook(string|\DOMXPath $html, string $studentId): array
+    public static function gradebook(string|\DOMXPath $html, string $studentId, ?array &$forms = null): array
     {
         $xpath = is_string($html) ? self::document($html) : $html;
         $container = $xpath->query('//*[@id="div-Student_SemesterSheet__Mark"]')->item(0);
@@ -289,11 +289,14 @@ final class BarsHtml
         $divs = $xpath->query('./div', $container);
         $items = [];
         $subjects = [];
+        $forms = [];
         foreach ($divs as $i => $div) {
             if ($i === 0 || !preg_match('/(?:^|\s)collapse(?:\s|$)/', $div->getAttribute('class'))) {
                 continue;
             }
-            $subject = self::subject(self::text($divs->item($i - 1)), $studentId, $semester);
+            $heading = $divs->item($i - 1);
+            $subject = self::subject(self::text($heading), $studentId, $semester);
+            $examCells = [];
             $table = $xpath->query('.//table', $div)->item(0);
             if (!$table || $subject['title'] === '') {
                 throw new ApiError(502, 'BARS_MARKS_FORMAT', 'Не удалось прочитать предмет в ведомости БАРС.');
@@ -336,6 +339,9 @@ final class BarsHtml
                 $score = $values[$scoreColumn] ?? '';
                 [$mark, $markedAt] = self::score($score);
                 $scoreCell = $cells[$scoreColumn];
+                if ($kind === 'exam') {
+                    $examCells[] = $scoreCell;
+                }
                 $hints = BarsSections::gradeHints($xpath, $scoreCell);
                 $graded = $hints['graded'] ?? null;
                 $rowStatus = mb_strtolower(trim($row->getAttribute('data-status')));
@@ -414,7 +420,22 @@ final class BarsHtml
                     ...$timing,
                 ];
             }
+            if ($semester !== null && count($examCells) === 1 && $subject['assessment_type'] !== 'Защита КП/КР') {
+                $auto = BarsExamAuto::inspect($xpath, $heading, $examCells[0], $studentId, $subject, $forms);
+                if ($auto !== null) {
+                    $subject['exam_auto'] = $auto;
+                }
+            }
             $subjects[] = $subject;
+        }
+        if ($forms) {
+            $counts = array_count_values(array_column($subjects, 'id'));
+            foreach ($subjects as &$course) {
+                if ($counts[$course['id']] > 1) {
+                    unset($course['exam_auto'], $forms[$course['id']]);
+                }
+            }
+            unset($course);
         }
         return [
             'items' => $items,
@@ -530,7 +551,8 @@ final class BarsHtml
         $numberedAssessment = isset($columns['controlTitle'], $columns['title']) || $planned;
         $number = self::controlNumber($field('data-km-number', 'controlNumber'), true)
             ?? self::controlNumber($title, numberedAssessment: $numberedAssessment);
-        if ($number === null && $numberedAssessment && self::assessmentTitle($title)) {
+        $fromOrdinal = $number === null && $numberedAssessment && self::assessmentTitle($title);
+        if ($fromOrdinal) {
             $number = self::controlNumber($values[$columns['ordinal'] ?? -1] ?? '', true);
         }
         if ($number === null) {
@@ -549,6 +571,7 @@ final class BarsHtml
         $status = mb_strtolower($field('data-status', 'eventStatus'));
         return [
             'number' => $number,
+            ...($fromOrdinal ? ['from_ordinal' => true] : []),
             'day' => $day,
             'group' => mb_substr($field('data-group', 'eventGroup'), 0, 40),
             'subgroup' => mb_substr($field('data-subgroup', 'eventSubgroup'), 0, 120),

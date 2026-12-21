@@ -342,7 +342,8 @@ final class GroupRatingReport
             $metrics = $attempt['metrics'][$id] ?? [];
             // Формат ведомости может не содержать столбец среднего балла.
             $average = array_key_exists('average', $metrics) ? $metrics['average'] : ($old['average'] ?? null);
-            $studyRating = $metrics['studyRating'] ?? $old['studyRating'] ?? null;
+            // Не переносим прежний рейтинг в новую ведомость с пустой или неоднозначной ячейкой.
+            $studyRating = $metrics['studyRating'] ?? null;
             if ($average !== null) {
                 $entry['average'] = $average;
             }
@@ -465,7 +466,7 @@ final class GroupRatingReport
             $linked = $local[$external] ?? null;
             $subjects = is_array($entry['subjects'] ?? null) ? $entry['subjects'] : [];
             $attendance = self::preferredAttendance($entry, null);
-            $studyRating = BarsStatistics::ratingValue($entry['studyRating'] ?? null);
+            $studyRating = $entry['studyRating'] ?? null;
             $published = self::publishedAverage($entry);
             $reportAverage = $published ?? GroupRatingGrades::reportCurrentAverage($subjects);
             $averageSource = $published !== null ? 'bars_report' : 'bars_current';
