@@ -21,14 +21,14 @@ const tabletNavigation =
   (/iPad|Android(?!.*Mobile)|Tablet/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 document.documentElement.toggleAttribute("data-tablet-nav", tabletNavigation);
 const appState = { user: null, settings: null, settingsRevision: 0, unread: 0, mailUnread: null };
-let K,
+let lastMailCount,
   activePage = null,
-  L = 0,
-  z = 0;
+  pageGeneration = 0,
+  unreadSequence = 0;
 const appRoot = document.querySelector("#app"),
   modalElement = document.querySelector("#modal"),
   authChannel = "BroadcastChannel" in window ? new BroadcastChannel("studpulse-auth") : null,
-  M = {
+  pageTitles = {
     schedule: "Расписание",
     grades: "Оценки",
     bars: "Кабинет БАРС",
@@ -44,98 +44,117 @@ const appRoot = document.querySelector("#app"),
     headman: "Журнал",
     settings: "Настройки",
   },
-  de = Object.keys(M),
-  p = new Set(),
+  defaultMenu = Object.keys(pageTitles),
+  seenNotices = new Set(),
   styles = new Map();
-let T,
-  O,
+let previewTimer,
+  sessionRefresh,
   menuCheck,
   menuKey,
-  R = null;
-function X(e = null) {
-  if (((R = e), p.clear(), e))
-    try {
-      const t = JSON.parse(sessionStorage.getItem("sp-mail-alerts:" + e) || "[]");
-      Array.isArray(t) && t.slice(-50).forEach((e) => p.add(e));
-    } catch {}
-  clearTimeout(T);
+  previewOwner = null;
+function resetNoticePreviews(owner = null) {
+  previewOwner = owner;
+  seenNotices.clear();
+  clearTimeout(previewTimer);
   document.getElementById("mail-alerts")?.remove();
 }
-function ue(e) {
-  const { id: t, mailQuery: n } = e,
-    a = "string" == typeof e.title && "string" == typeof e.body && !n;
+function showNoticePreview(entry) {
+  const { id, mailQuery } = entry,
+    isGrade = "string" == typeof entry.title && "string" == typeof entry.body && !mailQuery;
   if (
     !(
-      a ||
-      (n &&
-        /^[a-f0-9]{64}$/i.test(n.mailbox) &&
-        /^[1-9]\d{0,9}$/.test(n.validity) &&
-        /^[1-9]\d{0,9}$/.test(n.uid))
+      isGrade ||
+      (mailQuery &&
+        /^[a-f0-9]{64}$/i.test(mailQuery.mailbox) &&
+        /^[1-9]\d{0,9}$/.test(mailQuery.validity) &&
+        /^[1-9]\d{0,9}$/.test(mailQuery.uid))
     )
   )
     return;
-  let i = document.getElementById("mail-alerts");
-  i ||
-    ((i = document.createElement("section")),
-    (i.id = "mail-alerts"),
-    i.setAttribute("aria-live", "polite"),
-    i.setAttribute("aria-label", "Новые уведомления"),
-    document.body.append(i));
-  const s = document.createElement("div");
-  s.className = "mail-alert";
-  const o = document.createElement("a");
-  o.href = a
-    ? "/notifications?type=bars_grade"
+  let container = document.getElementById("mail-alerts");
+  container ||
+    ((container = document.createElement("section")),
+    (container.id = "mail-alerts"),
+    container.setAttribute("aria-live", "polite"),
+    container.setAttribute("aria-label", "Новые уведомления"),
+    document.body.append(container));
+  const alertBox = document.createElement("div");
+  alertBox.className = "mail-alert";
+  const link = document.createElement("a");
+  link.href = isGrade
+    ? "/grades"
     : "/mail?" +
-      new URLSearchParams({ folder: "inbox", uid: n.uid, validity: n.validity, mailbox: n.mailbox, notice: t });
+      new URLSearchParams({
+        folder: "inbox",
+        uid: mailQuery.uid,
+        validity: mailQuery.validity,
+        mailbox: mailQuery.mailbox,
+        notice: id,
+      });
   const r = document.createElement("span");
   r.className = "mail-alert-icon";
   r.setAttribute("aria-hidden", "true");
-  r.innerHTML = icon(a ? "grades" : "mail");
+  r.innerHTML = icon(isGrade ? "grades" : "mail");
   const c = document.createElement("span");
   c.className = "mail-alert-content";
   const l = document.createElement("strong");
-  l.textContent = a ? e.title : e.sender ? "Новое письмо · " + e.sender : "Новое письмо";
+  l.textContent = isGrade ? entry.title : entry.sender ? "Новое письмо · " + entry.sender : "Новое письмо";
   const d = document.createElement("span");
-  d.textContent = a ? e.body : e.subject || "Без темы";
+  d.textContent = isGrade ? entry.body : entry.subject || "Без темы";
   c.append(l, d);
-  o.append(r, c);
-  const u = document.createElement("button");
-  u.className = "icon-btn";
-  u.type = "button";
-  u.setAttribute("aria-label", "Закрыть уведомление");
-  u.innerHTML = icon("close");
-  const m = () => {
-    clearTimeout(T);
-    s.remove();
+  link.append(r, c);
+  const closeButton = document.createElement("button");
+  closeButton.className = "icon-btn";
+  closeButton.type = "button";
+  closeButton.setAttribute("aria-label", "Закрыть уведомление");
+  closeButton.innerHTML = icon("close");
+  const dismiss = () => {
+    clearTimeout(previewTimer);
+    alertBox.remove();
   };
-  u.addEventListener("click", m);
-  o.addEventListener("click", m);
-  s.append(o, u);
-  i.replaceChildren(s);
-  clearTimeout(T);
-  T = setTimeout(m, 9e3);
+  closeButton.addEventListener("click", dismiss);
+  link.addEventListener("click", dismiss);
+  alertBox.append(link, closeButton);
+  container.replaceChildren(alertBox);
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(dismiss, 9e3);
 }
-function me(e, t) {
-  if ((R !== e && X(e), !Array.isArray(t))) return;
-  const n = t.find((e) => /^[0-9a-f-]{36}$/i.test(e?.id || "") && !p.has(e.id));
-  if (n) {
-    p.add(n.id);
-    p.size > 50 && p.delete(p.values().next().value);
+// Без системной подписки баннер показывает одна видимая вкладка. Между вкладками
+// передаются только ID уведомлений, текст и оценки в localStorage не попадают.
+async function previewNotices(user, entries, pushEnabled) {
+  if (previewOwner !== user) resetNoticePreviews(user);
+  if (!entries.length) return;
+  const storageKey = "sp-notice-ids:" + user;
+  const claim = () => {
+    if (appState.user?.id !== user || document.hidden) return;
     try {
-      sessionStorage.setItem("sp-mail-alerts:" + e, JSON.stringify([...p]));
+      const previous = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      if (Array.isArray(previous)) previous.slice(-50).forEach((id) => seenNotices.add(id));
     } catch {}
-    ue(n);
-  }
+    const fresh = entries.filter(({ id }) => /^[0-9a-f-]{36}$/i.test(id) && !seenNotices.has(id));
+    if (!fresh.length) return;
+    const usePush = pushEnabled && window.Notification?.permission === "granted";
+    const seen = usePush ? fresh : fresh.slice(0, 1);
+    for (const { id } of seen) seenNotices.add(id);
+    while (seenNotices.size > 50) seenNotices.delete(seenNotices.values().next().value);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...seenNotices]));
+    } catch {}
+    if (!usePush) showNoticePreview(fresh[0]);
+  };
+  if (navigator.locks) return navigator.locks.request(storageKey, claim);
+  claim();
 }
-function u(e, t) {
-  R && R !== appState.user?.id && X();
-  Number.isInteger(e) && (appState.unread = e);
-  (null === t || Number.isInteger(t)) && (appState.mailUnread = t);
-  const a = appState.mailUnread || 0;
-  K !== a &&
-    ((K = a),
-    a > 0 ? navigator.setAppBadge?.(a)?.catch(() => {}) : navigator.clearAppBadge?.()?.catch(() => {}));
+function renderUnreadCounts(unread, mailUnread) {
+  previewOwner && previewOwner !== appState.user?.id && resetNoticePreviews();
+  Number.isInteger(unread) && (appState.unread = unread);
+  (null === mailUnread || Number.isInteger(mailUnread)) && (appState.mailUnread = mailUnread);
+  const mailCount = appState.mailUnread || 0;
+  lastMailCount !== mailCount &&
+    ((lastMailCount = mailCount),
+    mailCount > 0
+      ? navigator.setAppBadge?.(mailCount)?.catch(() => {})
+      : navigator.clearAppBadge?.()?.catch(() => {}));
   for (const [e, t, a] of [
     ["notifications", appState.unread, "Уведомления"],
     ["mail", appState.mailUnread, "Почта МЭИ"],
@@ -150,14 +169,14 @@ function u(e, t) {
       n.parentElement.setAttribute("aria-label", t ? `${i}, непрочитанных: ${t}` : i);
     }
 }
-async function w(e) {
-  const t = appState.user?.id,
-    a = document.querySelector("[data-unread=notifications]");
-  if (!t || !a || document.hidden || !navigator.onLine) return;
-  const i = Number.isFinite(e?.count);
-  if (!i && activePage?.refreshNotifications && !activePage.offlineData)
+async function refreshUnread(counts) {
+  const userId = appState.user?.id,
+    indicator = document.querySelector("[data-unread=notifications]");
+  if (!userId || !indicator || document.hidden || !navigator.onLine) return;
+  const hasCounts = Number.isFinite(counts?.count);
+  if (!hasCounts && activePage?.refreshNotifications && !activePage.offlineData)
     return activePage.refreshNotifications().catch(() => {});
-  const s = ++z;
+  const sequence = ++unreadSequence;
   try {
     const a = appState.user.journalPending,
       {
@@ -165,9 +184,10 @@ async function w(e) {
         mailCount: r,
         mailNotices: c,
         gradeNotices: l,
+        pushEnabled,
         menu: d,
-      } = i ? e : await api(a ? "/notifications/unread?journal=1" : "/notifications/unread");
-    if (appState.user?.id !== t || (d && d.userId !== t)) return;
+      } = hasCounts ? counts : await api(a ? "/notifications/unread?journal=1" : "/notifications/unread");
+    if (appState.user?.id !== userId || (d && d.userId !== userId)) return;
     if (
       (a &&
         d &&
@@ -175,35 +195,38 @@ async function w(e) {
         (delete appState.user.journalPending,
         (appState.user.journal = d.journal),
         d.journalHeadman && (appState.user.journalHeadman = d.journalHeadman),
-        te(appState.user) && ae(true)),
-      s !== z || document.hidden)
+        managesJournal(appState.user) && renderMenu(true)),
+      sequence !== unreadSequence || document.hidden)
     )
       return;
-    u(o, r);
-    me(t, [...(c || []), ...(l || [])]);
+    renderUnreadCounts(o, r);
+    await previewNotices(userId, [...(c || []), ...(l || [])], pushEnabled);
   } catch {}
 }
-function U(e, t = false) {
-  const n = document.createElement("div");
-  n.className = "toast " + (t ? "error" : "");
-  n.textContent = e;
-  document.querySelector("#toasts").append(n);
-  setTimeout(() => n.remove(), t ? 8e3 : 4500);
+function toast(message, isError = false) {
+  const element = document.createElement("div");
+  element.className = "toast " + (isError ? "error" : "");
+  element.textContent = message;
+  document.querySelector("#toasts").append(element);
+  setTimeout(() => element.remove(), isError ? 8e3 : 4500);
 }
-function Y(e, t) {
+function showModal(title, html) {
   modalElement.classList.toggle("journal-dialog", "/headman" === location.pathname);
   modalElement.classList.remove("mail-compose-dialog", "drive-log-dialog", "qr-live-dialog");
-  modalElement.innerHTML = `<div class="modal-head"><h2 id="modal-title">${esc(e)}</h2><button class="icon-btn" data-action="closeModal" aria-label="Закрыть">${icon("close")}</button></div><div class="modal-body">${t}</div>`;
+  modalElement.innerHTML = `<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button class="icon-btn" data-action="closeModal" aria-label="Закрыть">${icon("close")}</button></div><div class="modal-body">${html}</div>`;
   modalElement.open || modalElement.showModal();
 }
-function x() {
+function closeModal() {
   modalElement.close();
 }
-function Z(e) {
-  if ((applyAppearance(e), e && e === appState.settings)) {
-    saveAppearance(appState.cacheOwner, e);
+function applyPreferences(settings) {
+  if ((applyAppearance(settings), settings && settings === appState.settings)) {
+    saveAppearance(appState.cacheOwner, settings);
     try {
-      localStorage.setItem("sp-appearance", JSON.stringify({ theme: e.theme, accent: e.accent, neon: e.neon }));
+      localStorage.setItem(
+        "sp-appearance",
+        JSON.stringify({ theme: settings.theme, accent: settings.accent, neon: settings.neon })
+      );
     } catch {}
   }
 }
@@ -226,8 +249,8 @@ function pageStyles(e, t) {
   document.head.append(n);
   return a;
 }
-function ee() {
-  const e = appState.settings?.menu || de,
+function menuItems() {
+  const e = appState.settings?.menu || defaultMenu,
     t = [
       ...new Set([
         ...e,
@@ -245,37 +268,40 @@ function ee() {
     (t.splice(t.indexOf("mail"), 1), t.splice(t.indexOf("settings"), 0, "mail"));
   return t.filter((e) =>
     "headman" === e
-      ? te(appState.user)
-      : M[e] &&
+      ? managesJournal(appState.user)
+      : pageTitles[e] &&
         (!(appState.settings?.hiddenMenu || []).includes(e) ||
           ["schedule", "settings", "notifications", "mail"].includes(e)) &&
         ("bars" !== e || appState.user?.barsConnected) &&
         ("market" !== e || appState.user?.universityIdentityVerified)
   );
 }
-function te(e) {
-  return ["headman", "deputy"].includes(e?.journal?.role);
+function managesJournal(user) {
+  return ["headman", "deputy"].includes(user?.journal?.role);
 }
-function C(e, t = false) {
-  const n = location.pathname.split("/")[1] || "schedule",
-    a = e === n || ("library" === e && "materials" === n),
-    i = esc((t && { homework: "Задания", attendance: "Пропуски", bars: "БАРС" }[e]) || M[e]),
-    s = ["mail", "notifications"].includes(e)
-      ? `<span class="nav-unread-count" data-unread="${e}" hidden></span>`
+function menuLink(section, compact = false) {
+  const currentSection = location.pathname.split("/")[1] || "schedule",
+    active = section === currentSection || ("library" === section && "materials" === currentSection),
+    i = esc(
+      (compact && { homework: "Задания", attendance: "Пропуски", bars: "БАРС" }[section]) ||
+        pageTitles[section]
+    ),
+    s = ["mail", "notifications"].includes(section)
+      ? `<span class="nav-unread-count" data-unread="${section}" hidden></span>`
       : "";
-  return `<a href="/${e}" class="${t ? "" : "nav-link"} ${a ? "active" : ""}" ${a ? 'aria-current="page"' : ""} aria-label="${i}" title="${i}">${icon("notes" === e ? "book" : e)}<span>${i}</span>${s}</a>`;
+  return `<a href="/${section}" class="${compact ? "" : "nav-link"} ${active ? "active" : ""}" ${active ? 'aria-current="page"' : ""} aria-label="${i}" title="${i}">${icon("notes" === section ? "book" : section)}<span>${i}</span>${s}</a>`;
 }
 const loading =
   '<div class="skeleton skeleton-line"></div><div class="skeleton skeleton-card"></div><div class="skeleton skeleton-card"></div>';
-function ae(e = false) {
-  const t = ee(),
-    a = appState.user,
+function renderMenu(force = false) {
+  const menu = menuItems(),
+    user = appState.user,
     i = ["map", "settings", "notifications", "mail"],
-    s = ["schedule", "grades", "attendance", te(a) ? "headman" : "bars"],
-    o = JSON.stringify([a.id, t, s]),
+    s = ["schedule", "grades", "attendance", managesJournal(user) ? "headman" : "bars"],
+    key = JSON.stringify([user.id, menu, s]),
     r = document.getElementById("page");
-  if (e && (!r || !appRoot.contains(r) || o === menuKey)) return;
-  if (r && o === menuKey && appRoot.contains(r)) {
+  if (force && (!r || !appRoot.contains(r) || key === menuKey)) return;
+  if (r && key === menuKey && appRoot.contains(r)) {
     const e = location.pathname.split("/")[1] || "schedule",
       t = "materials" === e ? "library" : e;
     for (const e of appRoot.querySelectorAll(".sidebar a, .mobile-nav a")) {
@@ -291,184 +317,190 @@ function ae(e = false) {
       r.isConnected && !r.firstChild && (r.innerHTML = loading);
     });
   }
-  menuKey = o;
-  const c = `<aside class="sidebar" aria-label="Главная навигация"><nav class="nav-list">${t
+  menuKey = key;
+  const c = `<aside class="sidebar" aria-label="Главная навигация"><nav class="nav-list">${menu
     .filter((e) => !i.includes(e))
-    .map((e) => C(e))
-    .join("")}</nav><div class="sidebar-separator"></div><nav class="nav-list">${t
+    .map((e) => menuLink(e))
+    .join("")}</nav><div class="sidebar-separator"></div><nav class="nav-list">${menu
     .filter((e) => i.includes(e))
-    .map((e) => C(e))
+    .map((e) => menuLink(e))
     .join(
       ""
-    )}</nav></aside><div class="workspace"><div id="offline-status" ${navigator.onLine ? "hidden" : ""} class="offline-banner">Офлайн · публикация изменений недоступна</div><main id="main" class="main" tabindex="-1"><div id="page">${loading}</div></main></div><nav class="mobile-nav" aria-label="Основное меню">${t
+    )}</nav></aside><div class="workspace"><div id="offline-status" ${navigator.onLine ? "hidden" : ""} class="offline-banner">Офлайн · публикация изменений недоступна</div><main id="main" class="main" tabindex="-1"><div id="page">${loading}</div></main></div><nav class="mobile-nav" aria-label="Основное меню">${menu
     .filter((e) => s.includes(e))
-    .map((e) => C(e, true))
+    .map((e) => menuLink(e, true))
     .join(
       ""
     )}<button data-action="mobileMenu" aria-label="Все разделы">${icon("menu")}<span>Ещё</span><span class="notification-count mobile-more-count" data-unread="notifications" hidden></span></button></nav>`;
-  if (e) {
+  if (force) {
     const e = document.createElement("template");
     e.innerHTML = c;
     for (const t of [".sidebar", ".mobile-nav"])
       appRoot.querySelector(t)?.replaceWith(e.content.querySelector(t));
   } else appRoot.innerHTML = c;
-  u();
+  renderUnreadCounts();
 }
-function he(e) {
-  e.actions.closeModal = x;
-  e.actions.reconnectBars = () => ((appState.barsReauth = true), g("/login", true));
-  e.actions.logout = async () => {
+function bindCommonActions(ctx) {
+  ctx.actions.closeModal = closeModal;
+  ctx.actions.reconnectBars = () => ((appState.barsReauth = true), navigate("/login", true));
+  ctx.actions.logout = async () => {
     await api("/auth/logout", { method: "POST", body: {} });
     await clearPrivateCache();
     authChannel?.postMessage({ type: "logout" });
     appState.user = null;
-    u(0, null);
+    renderUnreadCounts(0, null);
     appState.cacheOwner = null;
     appState.settings = null;
     applyAppearance(null);
     setCsrf(null);
-    g("/login", !0);
+    navigate("/login", true);
   };
-  e.actions.mobileMenu = () => {
-    const e = ee(),
+  ctx.actions.mobileMenu = () => {
+    const e = menuItems(),
       t = e.indexOf("market");
     t >= 0 && e.includes("settings") && (e.splice(t, 1), e.splice(e.indexOf("settings"), 0, "market"));
-    Y(
+    showModal(
       "Моё пространство",
-      `<nav class="nav-list">${e.map((e) => C(e)).join("")}</nav><div class="rule"></div><button class="btn wide danger" data-action="logout">${icon("logout")}Выйти</button>`
+      `<nav class="nav-list">${e.map((e) => menuLink(e)).join("")}</nav><div class="rule"></div><button class="btn wide danger" data-action="logout">${icon("logout")}Выйти</button>`
     );
-    u();
+    renderUnreadCounts();
   };
 }
-async function g(e, t = false) {
-  x();
-  t ? history.replaceState({}, "", e) : history.pushState({}, "", e);
-  await m();
+async function navigate(url, replace = false) {
+  closeModal();
+  replace ? history.replaceState({}, "", url) : history.pushState({}, "", url);
+  await renderPage();
   const n = document.getElementById(location.hash.slice(1));
   n ? n.scrollIntoView() : window.scrollTo({ top: 0, behavior: "instant" });
 }
 const pageModules = new Map();
-async function m({ initialSettings: e, statistics: t } = {}) {
-  const a = ++L;
+async function renderPage({ initialSettings, statistics } = {}) {
+  const generation = ++pageGeneration;
   if (activePage?.beforeLeave) {
     try {
       await activePage.beforeLeave();
     } catch (e) {
       return void (
-        a === L &&
-        ((activePage.generation = a),
+        generation === pageGeneration &&
+        ((activePage.generation = generation),
         history.replaceState(history.state, "", activePage.url),
-        U(e.message, true))
+        toast(e.message, true))
       );
     }
-    if (a !== L) return;
+    if (generation !== pageGeneration) return;
   }
   activePage?.reads?.abort();
   activePage?.cleanup?.();
-  const i = location.pathname,
-    s = "/login" === i || "/offline" === i || "/legal/privacy" === i || "/legal/terms" === i;
-  if (!s && !appState.user) return void (await g("/login", true));
-  const o = {
+  const path = location.pathname,
+    publicPage =
+      "/login" === path || "/offline" === path || "/legal/privacy" === path || "/legal/terms" === path;
+  if (!publicPage && !appState.user) return void (await navigate("/login", true));
+  const ctx = {
     reads: new AbortController(),
     url: location.href,
-    generation: a,
-    isCurrent: () => o.generation === L && o === activePage,
+    generation,
+    isCurrent: () => ctx.generation === pageGeneration && ctx === activePage,
     api: (e, t) =>
       networkFirst(
         e,
         "GET" !== (t?.method ?? "GET").toUpperCase() || t?.signal || t?.keepalive
           ? t
-          : { ...t, signal: o.reads.signal },
+          : { ...t, signal: ctx.reads.signal },
         {
           owner: appState.cacheOwner,
           load: readCachedData,
           save: saveCachedData,
           refreshHomework: (e) => setTimeout(() => cacheHomework(e), 350),
           onFallback: () => {
-            o.offlineData = true;
+            ctx.offlineData = true;
           },
         }
       ),
     state: appState,
-    sectionNames: M,
-    initialSettings: e,
-    statistics: t,
+    sectionNames: pageTitles,
+    initialSettings,
+    statistics,
     prepareOffline,
-    toast: U,
-    modal: Y,
-    closeModal: x,
-    navigate: g,
-    applyPreferences: Z,
+    toast,
+    modal: showModal,
+    closeModal,
+    navigate,
+    applyPreferences,
     actions: {},
-    refresh: m,
-    refreshUnread: w,
-    setMailUnread: (e) => u(void 0, e),
+    refresh: renderPage,
+    refreshUnread,
+    setMailUnread: (e) => renderUnreadCounts(void 0, e),
     cleanup: null,
   };
-  he(o);
-  activePage = o;
-  s || (ae(), appState.user.journalPending || R === appState.user.id || "/notifications" === i || w());
+  bindCommonActions(ctx);
+  activePage = ctx;
+  publicPage ||
+    (renderMenu(),
+    appState.user.journalPending ||
+      previewOwner === appState.user.id ||
+      "/notifications" === path ||
+      refreshUnread());
   try {
     const e =
-        s && "/offline" !== i
+        publicPage && "/offline" !== path
           ? null
           : Promise.all([
               pageStyles("study-styles", "/assets/css/study.css?v=144"),
-              "/mail" === i && pageStyles("mail-styles", "/assets/css/mail.css?v=126"),
+              "/mail" === path && pageStyles("mail-styles", "/assets/css/mail.css?v=126"),
             ]),
-      t = s
+      t = publicPage
         ? "./pages-account.js?v=143"
-        : "/market" === i || "/market/admin" === i
-          ? "./pages-market.js?v=29"
-          : "/notifications" === i
-            ? "./pages-notifications.js?v=126"
-            : "/mail" === i
+        : "/market" === path || "/market/admin" === path
+          ? "./pages-market.js?v=30"
+          : "/notifications" === path
+            ? "./pages-notifications.js?v=127"
+            : "/mail" === path
               ? "./pages-mail.js?v=138"
-              : "/attendance/scan" === i
+              : "/attendance/scan" === path
                 ? "./pages-qr.js?v=116"
-                : "/map" === i
+                : "/map" === path
                   ? "./campus-map.js?v=124"
-                  : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(i) ||
-                      /^\/(subjects|teachers|rooms)\//.test(i)
-                    ? "./pages-study.js?v=156"
-                    : i.startsWith("/headman")
-                      ? "./pages-journal.js?v=122"
-                      : i.startsWith("/settings")
+                  : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(path) ||
+                      /^\/(subjects|teachers|rooms)\//.test(path)
+                    ? "./pages-study.js?v=157"
+                    : path.startsWith("/headman")
+                      ? "./pages-journal.js?v=123"
+                      : path.startsWith("/settings")
                         ? "./pages-settings.js?v=142"
                         : "./pages-workspace.js?v=148";
     let r = pageModules.get(t);
     if (
       (r || ((r = await import(t)), pageModules.set(t, r)),
       appState.user?.journalPending &&
-        ["/settings", "/rating", "/headman"].includes(i) &&
-        (await (menuCheck ?? w())),
-      !o.isCurrent())
+        ["/settings", "/rating", "/headman"].includes(path) &&
+        (await (menuCheck ?? refreshUnread())),
+      !ctx.isCurrent())
     )
       return;
-    const [c] = await Promise.all([r.renderPage(o, i), e]);
-    if (a !== L) return void o.cleanup?.();
-    s ? (appRoot.innerHTML = c) : (document.querySelector("#page").innerHTML = c);
-    await o.mounted?.();
-    document.documentElement.toggleAttribute("data-offline", !navigator.onLine || !!o.offlineData);
-    o.offlineData && document.querySelector("#offline-status")?.removeAttribute("hidden");
-    u();
-    ["/schedule", "/mail"].includes(i) &&
+    const [c] = await Promise.all([r.renderPage(ctx, path), e]);
+    if (generation !== pageGeneration) return void ctx.cleanup?.();
+    publicPage ? (appRoot.innerHTML = c) : (document.querySelector("#page").innerHTML = c);
+    await ctx.mounted?.();
+    document.documentElement.toggleAttribute("data-offline", !navigator.onLine || !!ctx.offlineData);
+    ctx.offlineData && document.querySelector("#offline-status")?.removeAttribute("hidden");
+    renderUnreadCounts();
+    ["/schedule", "/mail"].includes(path) &&
       appState.user?.barsConnected &&
       import("./subgroup-picker.js?v=116")
-        .then(({ offerSubgroups: e }) => e(o, () => a === L && !modalElement.open))
+        .then(({ offerSubgroups: e }) => e(ctx, () => generation === pageGeneration && !modalElement.open))
         .catch(() => {});
-    document.title = `${M[i.split("/")[1]] || ("/login" === i ? "Вход" : "Моё пространство")} · StudPulse`;
+    document.title = `${pageTitles[path.split("/")[1]] || ("/login" === path ? "Вход" : "Моё пространство")} · StudPulse`;
   } catch (e) {
-    if (a !== L) return;
+    if (generation !== pageGeneration) return;
     if (401 === e.status && "AUTH_REQUIRED" === e.code) {
       appState.user = null;
-      u(0, null);
+      renderUnreadCounts(0, null);
       setCsrf(null);
       await clearPrivateCache();
-      return void (await g("/login", true));
+      return void (await navigate("/login", true));
     }
-    if (!s && offlineOwner() && (0 === e.status || !navigator.onLine))
-      return void (await g("/offline" + location.search, true));
+    if (!publicPage && offlineOwner() && (0 === e.status || !navigator.onLine))
+      return void (await navigate("/offline" + location.search, true));
     if ("BARS_LOGIN_REQUIRED" === e.code)
       return void ((document.querySelector("#page") || appRoot).innerHTML =
         `<div class="card">${empty("Подключение к БАРС", e.message, "bars", '<button class="btn" data-action="reconnectBars">Войти в БАРС</button>')}</div>`);
@@ -477,13 +509,13 @@ async function m({ initialSettings: e, statistics: t } = {}) {
       "JOURNAL_ROLE_REQUIRED" === e.code)
     ) {
       appState.user.journal = null;
-      ae();
+      renderMenu();
       return void (document.querySelector("#page").innerHTML =
         `<div class="card">${empty("Журнал группы", "Доступ открывается, когда БАРС подтверждает, что ты отвечаешь за журнал своей группы.", "shield", '<a class="btn" href="/settings">Открыть профиль</a>')}</div>`);
     }
     (document.querySelector("#page") || appRoot).innerHTML =
       `<div class="card">${empty("GROUP_UNVERIFIED" === e.code ? "Группа ожидает проверки" : "Не удалось загрузить раздел", e.message, "GROUP_UNVERIFIED" === e.code ? "shield" : "wifi", `<button class="btn" data-action="retry">${icon("refresh")}Повторить</button><a class="btn text" href="/settings">Открыть настройки</a>`)}</div>`;
-    o.actions.retry = m;
+    ctx.actions.retry = renderPage;
   }
 }
 async function cacheHomework(e) {
@@ -510,21 +542,21 @@ function prepareOffline(e, t = false) {
   "requestIdleCallback" in window ? requestIdleCallback(i, { timeout: 1500 }) : setTimeout(i, 0);
 }
 async function refreshSession(e = true) {
-  if (!appState.user || !navigator.onLine || O) return O;
-  const t = appState.user;
-  O = (async () => {
+  if (!appState.user || !navigator.onLine || sessionRefresh) return sessionRefresh;
+  const user = appState.user;
+  sessionRefresh = (async () => {
     if (e) {
       const e = await api("/session");
-      if (appState.user !== t) return;
-      if (e.user?.id !== t.id)
+      if (appState.user !== user) return;
+      if (e.user?.id !== user.id)
         return void setTimeout(() => {
           bootstrap();
         }, 0);
       const a = appState.cacheOwner,
         i = await bindOwner(e.user);
-      if (appState.user !== t) return;
+      if (appState.user !== user) return;
       if (((appState.user = e.user), (appState.cacheOwner = i), setCsrf(e.csrf), i !== a))
-        return appState.settings && (await saveAppearance(i, appState.settings)), void (await m());
+        return appState.settings && (await saveAppearance(i, appState.settings)), void (await renderPage());
     }
     const a = appState.cacheOwner;
     if (!a) return;
@@ -542,17 +574,17 @@ async function refreshSession(e = true) {
   })()
     .catch(() => {})
     .finally(() => {
-      O = null;
+      sessionRefresh = null;
     });
-  return O;
+  return sessionRefresh;
 }
 navigator.serviceWorker?.addEventListener("message", (e) => {
   const t = e.data?.id;
-  "mpei-mail-update" === e.data?.type &&
+  ["mpei-mail-update", "notice-delivered"].includes(e.data?.type) &&
     appState.user &&
     !document.hidden &&
     /^[0-9a-f-]{36}$/i.test(t || "") &&
-    w();
+    refreshUnread();
 });
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-action]");
@@ -562,7 +594,7 @@ document.addEventListener("click", async (e) => {
     try {
       await activePage.actions[t.dataset.action](t, e);
     } catch (e) {
-      U(e.message, true);
+      toast(e.message, true);
     } finally {
       t.isConnected && "true" !== t.getAttribute("aria-disabled") && (t.disabled = false);
     }
@@ -584,20 +616,21 @@ document.addEventListener("click", async (e) => {
     "/notes" === a.pathname ||
     a.pathname.startsWith("/api/") ||
     /\.(ics|pdf)$/.test(a.pathname) ||
-    (e.preventDefault(), g(a.pathname + a.search + a.hash));
+    (e.preventDefault(), navigate(a.pathname + a.search + a.hash));
 });
 document.addEventListener("submit", async (e) => {
   const t = e.target.closest("form[data-form]");
-  if (!t || !activePage?.actions[`form:${t.dataset.form}`] || (e.preventDefault(), !t.reportValidity())) return;
+  if (!t || !activePage?.actions[`form:${t.dataset.form}`] || (e.preventDefault(), !t.reportValidity()))
+    return;
   const n = e.submitter || t.querySelector("[type=submit]");
   if (!n?.disabled) {
-    n && (n.disabled = !0);
+    n && (n.disabled = true);
     t.querySelector(".error-inline")?.remove();
     try {
       await activePage.actions[`form:${t.dataset.form}`](new FormData(t), t, e);
     } catch (e) {
       formError(t, e);
-      U(e.message, !0);
+      toast(e.message, true);
     } finally {
       n?.isConnected && (n.disabled = false);
     }
@@ -607,8 +640,8 @@ document.addEventListener("input", (e) => activePage?.onInput?.(e));
 document.addEventListener("change", (e) => activePage?.onChange?.(e));
 modalElement.addEventListener("close", () => activePage?.onModalClose?.());
 addEventListener("popstate", () => {
-  x();
-  m();
+  closeModal();
+  renderPage();
 });
 setInterval(() => {
   document.hidden || refreshSession();
@@ -616,7 +649,7 @@ setInterval(() => {
 addEventListener("storage", () => {
   appState.cacheOwner &&
     appState.cacheOwner !== offlineOwner() &&
-    (navigator.onLine ? bootstrap() : "/schedule" === location.pathname && m());
+    (navigator.onLine ? bootstrap() : "/schedule" === location.pathname && renderPage());
 });
 for (const e of ["online", "offline"])
   addEventListener(e, () => {
@@ -628,9 +661,9 @@ for (const e of ["online", "offline"])
         ? (history.replaceState({}, "", history.state?.offlineTarget || "/schedule" + location.search),
           bootstrap())
         : refreshSession().then(() => {
-            ("/schedule" === location.pathname || activePage?.offlineData) && m();
+            ("/schedule" === location.pathname || activePage?.offlineData) && renderPage();
           })
-      : "/schedule" === location.pathname && m();
+      : "/schedule" === location.pathname && renderPage();
   });
 async function bootstrap() {
   let e,
@@ -655,7 +688,7 @@ async function bootstrap() {
     if (((e = i?.settings), !i || !Object.hasOwn(i, "user")))
       throw new Error("Сервер не подтвердил состояние сессии.");
     appState.user = i.user;
-    u(0, null);
+    renderUnreadCounts(0, null);
     t = true;
     setCsrf(i.csrf);
   } catch (e) {
@@ -692,9 +725,9 @@ async function bootstrap() {
       e ??= await api("/settings", { timeout: 4500 });
       appState.settings = e.preferences;
       appState.settingsRevision = e.revision;
-      Z(appState.settings);
+      applyPreferences(appState.settings);
     } catch (e) {
-      U(e.message, true);
+      toast(e.message, true);
     }
   else
     t &&
@@ -709,9 +742,9 @@ async function bootstrap() {
         appState.user ? history.state?.offlineTarget || "/schedule" + location.search : "/login"
       )
     : "/" === location.pathname && history.replaceState({}, "", appState.user ? "/schedule" : "/login");
-  await m({ initialSettings: e });
+  await renderPage({ initialSettings: e });
   appState.user?.journalPending &&
-    (menuCheck = w().finally(() => {
+    (menuCheck = refreshUnread().finally(() => {
       menuCheck = void 0;
     }));
   appState.user && prepareOffline(location.pathname);
@@ -719,12 +752,16 @@ async function bootstrap() {
 authChannel &&
   (authChannel.onmessage = async (e) => {
     "logout" === e.data?.type &&
-      ((appState.user = null), u(0, null), setCsrf(null), await clearPrivateCache(), g("/login", true));
+      ((appState.user = null),
+      renderUnreadCounts(0, null),
+      setCsrf(null),
+      await clearPrivateCache(),
+      navigate("/login", true));
   });
 "serviceWorker" in navigator &&
   !runtime.staticOnly &&
   navigator.serviceWorker.register("/service-worker.js", { updateViaCache: "none" }).catch(() => {});
-setInterval(w, 3e4);
-document.addEventListener("visibilitychange", w);
-window.addEventListener("online", w);
+setInterval(refreshUnread, 3e4);
+document.addEventListener("visibilitychange", refreshUnread);
+window.addEventListener("online", refreshUnread);
 bootstrap();

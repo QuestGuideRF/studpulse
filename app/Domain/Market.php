@@ -298,7 +298,7 @@ final class Market
         $key = DB::id();
         DB::run('INSERT INTO market_responses(id,listing_id,applicant_user_id,comment) VALUES(?,?,?,?)',
             [$key, $id, $user, Input::text($body, 'comment', 1000, false)]);
-        Notices::market($l['owner_user_id'], 'Новый отклик на задание', 'marketListing', $id, $key);
+        Notices::listing($l['owner_user_id'], 'response', $id, $key);
         return ['response' => $key];
     }
     public static function responses(string $user, ? string $id, array $q): array
@@ -355,8 +355,7 @@ final class Market
             $count = (int) DB::one('SELECT COUNT(DISTINCT user_id) n FROM market_reports
                 WHERE kind=? AND target=? AND created_at>=NOW()-INTERVAL 7 DAY', [$kind, $id])['n'];
             if ($count >= 3) {
-                $admins = array_column(DB::all("SELECT user_id FROM market_members WHERE role IN ('admin','moderator') AND blocked=0"), 'user_id');
-                Notices::marketFor([...$admins, Config::get('MARKET_OWNER_ID')], 'Несколько жалоб на один объект', 'marketReports', $id, gmdate('Y-m-d'));
+                Notices::reports($id, $kind);
             }
         }
         return ['id' => $id];

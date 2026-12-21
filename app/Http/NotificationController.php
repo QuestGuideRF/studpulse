@@ -55,9 +55,10 @@ final class NotificationController
                     $row['receivedAt'] = gmdate('c', strtotime($row['received_at'] . ' UTC'));
                 }
             }
+            $row['destination'] = Notices::destination($row);
         }
         unset($row);
-        $result = ['items' => $rows, 'nextCursor' => $more ? end($rows)['id'] : null];
+        $result = ['items' => $rows, 'categories' => Notices::CATEGORIES, 'nextCursor' => $more ? end($rows)['id'] : null];
         if (($_GET['counts'] ?? '') === '1') {
             $result['unread'] = $this->unread($a);
         }
@@ -108,11 +109,14 @@ final class NotificationController
             array_push($params, $user, 'mpei-mail:' . $mailbox . ':%', $user, $mailbox);
         }
         $mailCount = $mailbox === null ? 'NULL' : 'f.unread_total';
+        array_unshift($params, $user, $a->session['id']);
         $rows = DB::all(
-            "SELECT c.total,$mailCount AS mail_count,r.id,r.type,r.title,r.body,r.dedupe_key
+            "SELECT EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=? AND session_id=? AND enabled=1) AS push_enabled,
+             c.total,$mailCount AS mail_count,r.id,r.type,r.title,r.body,r.dedupe_key
              FROM ($count) c LEFT JOIN ($preview) r ON TRUE $inbox ORDER BY r.created_at DESC,r.id DESC",
             $params
         );
+        $result['pushEnabled'] = (bool) $rows[0]['push_enabled'];
         $result['count'] = (int) $rows[0]['total'];
         $result['mailCount'] = isset($rows[0]['mail_count']) ? (int) $rows[0]['mail_count'] : null;
         foreach ($rows as $row) {
@@ -278,16 +282,7 @@ final class NotificationController
                 ]
             );
         }
-        Notices::enqueue(
-            $a->user['id'],
-            'push_test',
-            'Проверка уведомлений',
-            'StudPulse отправляет уведомления на это устройство',
-            'pushSubscription',
-            $device['id'],
-            'push-test:' . DB::id(),
-            expiresAt: gmdate('Y-m-d H:i:s', time() + 3600)
-        );
+        Notices::testPush($a->user['id'], $device['id'], $r->header('Idempotency-Key'));
         return ['message' => 'Тестовое уведомление поставлено в очередь'];
     }
 }

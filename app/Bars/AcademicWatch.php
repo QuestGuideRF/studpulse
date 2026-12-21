@@ -13,20 +13,6 @@ use StudPulse\Security\Auth;
 final class AcademicWatch
 {
     private const TASK_SECONDS = 8;
-    private const SECTIONS = [
-        'thanks' => ['thanks', 'bars_thanks', 'Благодарность в БАРС', 'barsThanks'],
-        'orders' => ['orders', 'bars_order', 'Приказ в БАРС', 'barsOrders'],
-        'discipline' => [
-            'rating-discipline',
-            'bars_discipline',
-            'Дисциплинарная запись в БАРС',
-            'barsDiscipline',
-        ],
-        'events' => ['events', 'bars_event', 'Событие в БАРС', 'barsEvents'],
-        'attestations' => ['attestations', 'bars_assessment', 'Результаты аттестации', 'assessments'],
-        'scholarships' => ['scholarships', 'bars_other', 'Стипендии в БАРС', 'barsOther'],
-        'status' => ['profile', 'bars_status', 'Изменился статус обучения', 'barsStatus'],
-    ];
     private bool $rateLimited = false;
     /**
      * Обходит доступные подключения, для которых назначена очередная проверка, в пределах лимита прохода.
@@ -55,7 +41,7 @@ final class AcademicWatch
             'attendance' => $enabled('absences', $settings),
             'schedule' => $enabled('scheduleChanges', "'true'"),
         ];
-        foreach (self::SECTIONS as $resource => $section) {
+        foreach (Notices::SECTIONS as $resource => $section) {
             $rules[$resource] = $enabled($section[3], $settings);
         }
         $resources = "SELECT '" . implode("' AS resource UNION ALL SELECT '", array_keys($rules)) . "'";
@@ -122,7 +108,7 @@ final class AcademicWatch
             // Лимит может затрагивать все разделы подключения БАРС.
             $values = [];
             $parameters = [];
-            foreach (['grades', 'attendance', 'schedule', ...array_keys(self::SECTIONS)] as $sibling) {
+            foreach (['grades', 'attendance', 'schedule', ...array_keys(Notices::SECTIONS)] as $sibling) {
                 $values[] = '(?,?,TIMESTAMPADD(MINUTE,?,UTC_TIMESTAMP(6)))';
                 array_push($parameters, $user, $sibling, $minutes);
             }
@@ -173,7 +159,7 @@ final class AcademicWatch
         if ($resource === 'schedule') {
             return $this->checkSchedule($actor, $deadline);
         }
-        if (isset(self::SECTIONS[$resource])) {
+        if (isset(Notices::SECTIONS[$resource])) {
             return $this->checkSection($actor, $resource, $settings, $deadline);
         }
         $this->scheduleNext($user, $resource, 15);
@@ -209,27 +195,29 @@ final class AcademicWatch
         $this->updateObservation(
             $user,
             $resource,
-            function (?array $previous, array $preferences) use ($user, $resource, $snapshot): ?array {
+            static function (?array $previous, array $preferences, string $revision) use ($user, $resource, $snapshot): ?array {
                 if (!self::enabled($preferences)) {
                     return null;
                 }
-                if (($previous['context'] ?? null) === $snapshot['context']) {
-                    $this->notify($user, $resource, $previous['values'], $snapshot['entries'], $preferences);
+                $context = (string) $snapshot['context'];
+                $values = [];
+                if (($previous['context'] ?? null) === $context) {
+                    $values = $previous['values'];
+                    Notices::academic($user, $resource, $values, $snapshot['entries'], $preferences, $context, $revision);
                 }
-                return [
-                    'context' => $snapshot['context'],
-                    'values' => array_map(
-                        static fn(array $entry): int|float|string => $entry['value'],
-                        $snapshot['entries']
-                    ),
-                ];
-            }
+                // Временное исчезновение строки не превращает старую оценку в новую.
+                foreach ($snapshot['entries'] as $key => $entry) {
+                    $values[$key] = $entry['value'];
+                }
+                return ['context' => $context, 'values' => $values];
+            },
+            $result->observedAt
         );
         return true;
     }
-    private function updateObservation(string $user, string $resource, callable $update): void
+    private function updateObservation(string $user, string $resource, callable $update, ?string $observedAt = null): void
     {
-        DB::transaction(static function () use ($user, $resource, $update): void {
+        DB::transaction(static function () use ($user, $resource, $update, $observedAt): void {
             $row = DB::one(
                 "SELECT w.observed_state,(SELECT p.preferences->'$.notifications' FROM user_preferences p WHERE p.user_id=w.user_id) AS notifications
                  FROM bars_academic_watch w WHERE w.user_id=? AND w.resource=? FOR UPDATE",
@@ -240,8 +228,19 @@ final class AcademicWatch
             }
             $previous = json_decode($row['observed_state'] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
             // Внешний запрос мог занять несколько секунд. Перечитываем настройки вместе со снимком.
-            $next = $update(is_array($previous) ? $previous : null, self::settings($row['notifications']));
-            if ($next !== null && (!in_array($resource, ['grades', 'schedule'], true) || $next != $previous)) {
+            $revision = $previous['_observed'] ?? '';
+            if ($observedAt !== null) {
+                $observedAt = (new \DateTimeImmutable($observedAt))->format('U.u');
+                if ($revision !== '' && strcmp($revision, $observedAt) >= 0) {
+                    return;
+                }
+            }
+            unset($previous['_observed']);
+            $next = $update(is_array($previous) ? $previous : null, self::settings($row['notifications']), $revision);
+            if ($next !== null && ($observedAt !== null || $next != $previous)) {
+                if ($observedAt !== null) {
+                    $next['_observed'] = $observedAt;
+                }
                 DB::run(
                     'UPDATE bars_academic_watch SET observed_state=? WHERE user_id=? AND resource=?',
                     [json_encode($next, JSON_THROW_ON_ERROR), $user, $resource]
@@ -259,7 +258,7 @@ final class AcademicWatch
         if (empty($result->details['subjects'])) {
             return null;
         }
-        $entries = [];
+        $entries = $occurrences = [];
         foreach ($result->items as $item) {
             if (!is_array($item)) {
                 continue;
@@ -275,9 +274,6 @@ final class AcademicWatch
             }
             $week = $item['week'] ?? '';
             [$current, $priorRetake] = \StudPulse\Domain\GroupRatingGrades::itemMarks($item);
-            if ($current === null) {
-                continue;
-            }
             $key = hash(
                 'sha256',
                 implode(
@@ -290,7 +286,24 @@ final class AcademicWatch
                     ]
                 )
             );
+            $legacy = $key;
+            if (!empty($item['source_assessment_id'])) {
+                $key = hash('sha256', $subject . '|' . $kind . '|' . $item['source_assessment_id']);
+            } else {
+                // На части страниц нет ID. Одинаково названные КМ одной недели
+                // различаем по позиции среди одноимённых, а не по номеру строки таблицы.
+                $ordinal = $occurrences[$key] ?? 0;
+                $occurrences[$key] = $ordinal + 1;
+                if ($ordinal) {
+                    $key = hash('sha256', $legacy . ':' . $ordinal);
+                    $legacy = null;
+                }
+            }
+            if ($current === null) {
+                continue;
+            }
             $entries[$key] = [
+                'legacy' => $legacy,
                 'value' => $current,
                 'oldRetake' => $priorRetake,
                 'subject' => $subject,
@@ -316,65 +329,6 @@ final class AcademicWatch
             'context' => $summary['summaryFromTotals'] ? 'totals' : 'details',
             'entries' => $entries,
         ];
-    }
-    private static function gradeTitle(array $entry): string
-    {
-        $value = $entry['value'];
-        $numeric = is_numeric($value);
-        if ($entry['kind'] === 'final') {
-            return $numeric ? 'Итоговая оценка ' . $value : 'Итог · ' . $value;
-        }
-        $mark = $numeric ? 'Оценка ' . $value : $value;
-        if ($entry['kind'] === 'exam') {
-            return 'ПА · ' . $mark;
-        }
-        $number = RatingHistory::controlNumber($entry);
-        $label = $number === null ? trim($entry['assessment']) : 'КМ ' . $number;
-        // Web Push ограничивает заголовок 90 символами. Оценку оставляем целиком.
-        $limit = 90 - mb_strlen($mark) - 3;
-        if (mb_strlen($label) > $limit) {
-            $label = rtrim(mb_substr($label, 0, $limit - 1)) . '…';
-        }
-        return ($label === '' ? 'КМ' : $label) . ' · ' . $mark;
-    }
-    private function notify(string $user, string $resource, array $previous, array $entries, array $preferences): void
-    {
-        $notices = [];
-        $grades = $resource === 'grades';
-        foreach ($entries as $key => $entry) {
-            $old = $previous[$key] ?? null;
-            $value = $entry['value'];
-            if ($grades) {
-                if ($old !== null && $old !== $value) {
-                    $old = \StudPulse\Domain\GroupRatingGrades::marks($old)[0];
-                }
-                if ($old === $value) {
-                    continue;
-                }
-                $retake = $old !== null && $entry['oldRetake'] === $old;
-                $setting = $retake ? 'retakes' : ($old === null ? 'newGrades' : 'gradeChanges');
-                if (!($preferences[$setting] ?? true)) {
-                    continue;
-                }
-                $title = self::gradeTitle($entry);
-                $body = $entry['subject'];
-            } else {
-                if (!($preferences['absences'] ?? true)) {
-                    continue;
-                }
-                $delta = $value - (int) $old;
-                if ($delta < 1) {
-                    continue;
-                }
-                $title = $delta === 1 ? 'Новый пропуск' : 'Новые пропуски: ' . $delta;
-                $body = $entry['body'];
-            }
-            $notices[] = [
-                'type' => $grades ? ($retake ? 'bars_retake' : ($old === null ? 'bars_grade' : 'bars_grade_change')) : 'bars_absence',
-                'title' => $title, 'body' => $body, 'target' => $resource, 'key' => 'bars:' . DB::id(),
-            ];
-        }
-        Notices::enqueueMany($user, $notices);
     }
     private static function settings(?string $notifications): array
     {
@@ -457,19 +411,7 @@ final class AcademicWatch
                     }
                 }
                 if ($sameGroup && ($preferences['scheduleChanges'] ?? true)) {
-                    $notices = [];
-                    foreach ($days as $day => $hash) {
-                        $old = $previous['days'][$day] ?? null;
-                        if ($old === null || $old === $hash) {
-                            continue;
-                        }
-                        $notices[] = [
-                            'type' => 'schedule_change', 'title' => 'Расписание изменилось',
-                            'body' => (new \DateTimeImmutable($day))->format('d.m.Y'), 'target' => 'schedule',
-                            'key' => 'schedule:' . hash('sha256', $context . '|' . $day . '|' . $old . '|' . $hash),
-                        ];
-                    }
-                    Notices::enqueueMany($user, $notices);
+                    Notices::schedule($user, $context, $previous, $days);
                 }
                 return ['group' => $context, 'days' => $days, 'dayObservedAt' => $observations];
             }
@@ -479,7 +421,7 @@ final class AcademicWatch
     private function checkSection(Auth $actor, string $resource, array $settings, ?float $deadline): bool
     {
         $user = $actor->user['id'];
-        [$section, $type, $title, $preference] = self::SECTIONS[$resource];
+        [$section, , , $preference] = Notices::SECTIONS[$resource];
         $this->scheduleNext($user, $resource, 60);
         if (!($settings[$preference] ?? true)) {
             return false;
@@ -501,7 +443,7 @@ final class AcademicWatch
             }
             return false;
         }
-        $values = [];
+        $values = $occurrences = [];
         if ($resource === 'status') {
             $status = trim((string) ($result->items[0]['status'] ?? ''));
             if ($status === '') {
@@ -525,7 +467,10 @@ final class AcademicWatch
                     ) {
                         continue;
                     }
-                    $values[hash('sha256', $text)] = mb_substr($text, 0, 400);
+                    $key = hash('sha256', $text);
+                    $ordinal = $occurrences[$key] ?? 0;
+                    $occurrences[$key] = $ordinal + 1;
+                    $values[$ordinal ? hash('sha256', $key . ':' . $ordinal) : $key] = mb_substr($text, 0, 400);
                 }
             }
             if (!$values) {
@@ -535,20 +480,13 @@ final class AcademicWatch
         $this->updateObservation(
             $user,
             $resource,
-            function (?array $previous, array $preferences) use ($user, $resource, $values, $type, $title, $section, $preference): array {
+            static function (?array $previous, array $preferences, string $revision) use ($user, $resource, $values, $preference): array {
                 if ($previous !== null && ($preferences[$preference] ?? true)) {
-                    $notices = [];
-                    foreach ($values as $key => $value) {
-                        if (isset($previous[$key]) && $previous[$key] === $value) {
-                            continue;
-                        }
-                        $dedupe = 'bars:' . $resource . ':' . ($resource === 'status' ? DB::id() : $key);
-                        $notices[] = ['type' => $type, 'title' => $title, 'body' => $value, 'target' => $section, 'key' => $dedupe];
-                    }
-                    Notices::enqueueMany($user, $notices);
+                    Notices::section($user, $resource, $previous, $values, $revision);
                 }
                 return $resource === 'status' ? $values : array_slice($values + ($previous ?? []), 0, 1000, true);
-            }
+            },
+            $result->observedAt
         );
         return true;
     }

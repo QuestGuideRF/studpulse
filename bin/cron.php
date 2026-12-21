@@ -4,7 +4,6 @@ declare(strict_types=1);
 use StudPulse\Bars\AcademicWatch;
 use StudPulse\Database\DB;
 use StudPulse\Domain\{MarketOrders, Notices};
-use StudPulse\Integrations\WebPush;
 use StudPulse\Integrations\MpeiMailConnections;
 use StudPulse\Integrations\{MpeiMailCache, MpeiMailbox};
 use StudPulse\Integrations\DriveSync;
@@ -90,7 +89,7 @@ try {
         printf("[%s] Отправляю Web Push…\n", $timestamp());
         // Оставляем время для дополнительных задач. После медленного ответа
         // внешней системы даём Push короткое окно даже при опоздании.
-        $push = $measure('push', static fn() => WebPush::deliverPending($started + 44));
+        $push = $measure('push', static fn() => Notices::deliverPending($started + 44));
         printf(
             "[%s] Успешных проверок БАРС: %d · Push принят сервисом: %d (почта: %d) · Подписок к отправке: %d (почта: %d) · Истекло: %d · Ошибок доставки: %d\n",
             $timestamp(),

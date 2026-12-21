@@ -179,6 +179,6 @@ final class MarketController
         $sensitive = in_array($request->body['action'] ?? null, ['role', 'resolve', 'resolvePayment', 'settlementNote', 'supportClose', 'block'], true);
         $auth->browserOnly(true, $sensitive ? 300 : 900);
         $user = Market::student($auth, true);
-        return MarketAdmin::command($user, $request->body);
+        return MarketAdmin::command($user, $request->body, $request->header('Idempotency-Key'));
     }
 }

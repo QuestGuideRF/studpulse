@@ -2,39 +2,39 @@ const drawShell = "/assets/draw/shell.html",
   drawCore = [
     drawShell,
     "/assets/js/api.js?v=130",
-    "/assets/js/upload-parts.js?v=11",
+    "/assets/js/upload-parts.js?v=12",
     "/runtime-config.js",
     "/assets/js/pdf-engine.js?v=5",
     ...[
       "js/core/binary.js?v=6",
       "css/app.css?v=128",
       "vendor/js-sha256-0.11.1/sha256.min.js",
-      "js/main.js?v=151",
+      "js/main.js?v=152",
       "js/core/model.js?v=121",
       "js/engine/geometry.js?v=123",
       "js/engine/render.js?v=125",
       "js/engine/surface.js?v=131",
       "js/engine/pages.js?v=131",
       "js/engine/handwriting.js?v=118",
-      "js/engine/writing.js?v=140",
-      "js/ui/handwriting.js?v=134",
-      "js/export/files.js?v=141",
+      "js/engine/writing.js?v=141",
+      "js/ui/handwriting.js?v=135",
+      "js/export/files.js?v=142",
       "js/export/zip.js?v=121",
       "js/export/raster-pdf.js?v=119",
-      "js/storage/db.js?v=134",
+      "js/storage/db.js?v=135",
       "js/storage/ink.js?v=119",
-      "js/sync/drive.js?v=147",
-      "js/sync/merge.js?v=135",
-      "js/sync/server.js?v=143",
-      "js/sync/uploads.js?v=23",
+      "js/sync/drive.js?v=148",
+      "js/sync/merge.js?v=136",
+      "js/sync/server.js?v=144",
+      "js/sync/uploads.js?v=24",
       "js/sync/jobs.js?v=121",
       "js/ui/dom.js?v=118",
-      "js/ui/editor.js?v=145",
+      "js/ui/editor.js?v=146",
       "js/ui/fields.js?v=118",
-      "js/ui/library.js?v=140",
+      "js/ui/library.js?v=141",
       "js/ui/sync-indicator.js?v=127",
-      "js/ui/objects.js?v=141",
-      "js/workers/archive-worker.js?v=141",
+      "js/ui/objects.js?v=142",
+      "js/workers/archive-worker.js?v=142",
       "fonts/caveat-cyrillic.woff2?v=2",
       "fonts/caveat-latin.woff2?v=2",
       "fonts/manrope-cyrillic-400.woff2?v=2",
@@ -43,13 +43,13 @@ const drawShell = "/assets/draw/shell.html",
       "fonts/manrope-latin-700.woff2?v=2",
       "fonts/marck-cyrillic.woff2?v=2",
       "fonts/marck-latin.woff2?v=2",
-    ].map((s) => "/assets/draw/" + s),
+    ].map((file) => "/assets/draw/" + file),
   ],
   optionalLibraries = new Map([
     ["/assets/vendor/pdfjs-6.5.438/", "studpulse-pdfjs-6.5.438-2"],
     ["/assets/vendor/maplibre-6.18.0/", "studpulse-maplibre-6.18.0"],
   ]),
-  shellCache = "studpulse-shell-v129-2",
+  shellCache = "studpulse-shell-v130-1",
   icon192 = "/icons/icon-192.png",
   shellAssets = [
     "/offline-shell.html",
@@ -71,252 +71,213 @@ const drawShell = "/assets/draw/shell.html",
   ],
   corePaths = new Set([...shellAssets, ...drawCore]),
   drawReady = drawShell + "?offline-ready";
-async function installResources(s, e) {
-  const t = [];
+async function installResources(cache, urls) {
+  const requests = [];
   await Promise.all(
-    e.map(async (e) => {
-      const a = e.startsWith("/assets/") && /[?]v=\d+$/.test(e) ? await caches.match(e) : null;
-      a?.ok && "opaque" !== a.type ? await s.put(e, a) : t.push(new Request(e, { cache: "reload" }));
+    urls.map(async (url) => {
+      const existing = url.startsWith("/assets/") && /[?]v=\d+$/.test(url) ? await caches.match(url) : null;
+      existing?.ok && "opaque" !== existing.type
+        ? await cache.put(url, existing)
+        : requests.push(new Request(url, { cache: "reload" }));
     })
   );
-  t.length && (await s.addAll(t));
+  requests.length && (await cache.addAll(requests));
 }
 let warmingDraw;
-function warmDraw(s) {
+function warmDraw(cache) {
   return (warmingDraw ??= (async () => {
-    (await s.match(drawReady)) ||
-      (await installResources(s, drawCore), await s.put(drawReady, new Response("ready")));
-  })().catch((s) => {
+    (await cache.match(drawReady)) ||
+      (await installResources(cache, drawCore), await cache.put(drawReady, new Response("ready")));
+  })().catch((error) => {
     warmingDraw = null;
-    throw s;
+    throw error;
   }));
 }
-async function cachedAsset(s, cacheName, t = false) {
-  const a = await caches.open(cacheName);
-  if (!t) {
-    const e = await a.match(s);
+async function cachedAsset(request, cacheName, refresh = false) {
+  const cache = await caches.open(cacheName);
+  if (!refresh) {
+    const e = await cache.match(request);
     if (e) return e;
   }
   try {
     const e = await fetch(
-      s,
-      t ? { cache: "no-cache" } : cacheName === "studpulse-pdfjs-6.5.438-2" ? { cache: "reload" } : {}
+      request,
+      refresh ? { cache: "no-cache" } : cacheName === "studpulse-pdfjs-6.5.438-2" ? { cache: "reload" } : {}
     );
-    e.ok && (await a.put(s, e.clone()).catch(() => {}));
+    e.ok && (await cache.put(request, e.clone()).catch(() => {}));
     return e;
   } catch {
-    return (await a.match(s)) || Response.error();
+    return (await cache.match(request)) || Response.error();
   }
 }
-async function navigate(s, t) {
-  const a = () => caches.match(t ? drawShell : "/offline-shell.html", { cacheName: shellCache });
-  if (t && false === self.navigator.onLine) {
-    const s = await a();
+async function navigate(request, isDraw) {
+  const offline = () => caches.match(isDraw ? drawShell : "/offline-shell.html", { cacheName: shellCache });
+  if (isDraw && false === self.navigator.onLine) {
+    const s = await offline();
     if (s) return s;
   }
-  const i = new AbortController(),
-    n = setTimeout(() => i.abort(), t ? 4e3 : 4500);
+  const controller = new AbortController(),
+    timeout = setTimeout(() => controller.abort(), isDraw ? 4e3 : 4500);
   try {
-    const e = await fetch(s, { signal: i.signal });
-    return ([502, 503, 504].includes(e.status) && (await a())) || e;
+    const e = await fetch(request, { signal: controller.signal });
+    return ([502, 503, 504].includes(e.status) && (await offline())) || e;
   } catch {
-    return (await a()) || Response.error();
+    return (await offline()) || Response.error();
   } finally {
-    clearTimeout(n);
+    clearTimeout(timeout);
   }
 }
-self.addEventListener("message", (s) => {
-  if ("warm-draw" !== s.data || !s.source?.url) return;
-  const t = new URL(s.source.url);
-  t.origin === self.location.origin &&
-    "/notes" === t.pathname &&
-    s.waitUntil(
+self.addEventListener("message", (event) => {
+  if ("warm-draw" !== event.data || !event.source?.url) return;
+  const source = new URL(event.source.url);
+  source.origin === self.location.origin &&
+    "/notes" === source.pathname &&
+    event.waitUntil(
       caches
         .open(shellCache)
         .then(warmDraw)
         .catch(() => {})
     );
-}),
-  self.addEventListener("install", (t) =>
-    t.waitUntil(
-      (async () => {
-        const t = await caches.match(drawShell),
-          a = await caches.open(shellCache);
-        await installResources(a, shellAssets);
-        t && (await warmDraw(a));
-      })()
-    )
-  ),
-  self.addEventListener("activate", (s) => {
-    s.waitUntil(
-      caches
-        .keys()
-        .then((s) =>
-          Promise.all(
-            s
-              .filter((s) =>
-                s.startsWith("studpulse-shell-")
-                  ? s !== shellCache
-                  : (s.startsWith("studpulse-pdfjs-") || s.startsWith("studpulse-maplibre-")) &&
-                    ![...optionalLibraries.values()].includes(s)
-              )
-              .map((s) => caches.delete(s))
-          )
+});
+self.addEventListener("install", (event) =>
+  event.waitUntil(
+    (async () => {
+      const previousDraw = await caches.match(drawShell),
+        cache = await caches.open(shellCache);
+      await installResources(cache, shellAssets);
+      previousDraw && (await warmDraw(cache));
+    })()
+  )
+);
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) =>
+              key.startsWith("studpulse-shell-")
+                ? key !== shellCache
+                : (key.startsWith("studpulse-pdfjs-") || key.startsWith("studpulse-maplibre-")) &&
+                  ![...optionalLibraries.values()].includes(key)
+            )
+            .map((key) => caches.delete(key))
         )
-        .then(() => self.clients.claim())
-    );
-  }),
-  self.addEventListener("fetch", (s) => {
-    const { request: a } = s,
-      { origin: i, pathname: n, search: r } = new URL(a.url);
-    if (i !== self.location.origin || "GET" !== a.method || /^\/(api|auth|health)\//.test(n)) return;
-    for (const [e, t] of optionalLibraries) if (n.startsWith(e)) return s.respondWith(cachedAsset(a, t));
-    const o = n + r;
-    if (
-      n.startsWith("/assets/draw/vendor/") ||
-      "/runtime-config.js" === n ||
-      (n.startsWith("/assets/draw/") && corePaths.has(o))
-    )
-      s.respondWith(cachedAsset(a, shellCache));
-    else if ("navigate" === a.mode) {
-      const t = "/notes" === n;
-      t &&
-        false !== self.navigator.onLine &&
-        s.waitUntil(
-          caches
-            .open(shellCache)
-            .then(warmDraw)
-            .catch(() => {})
-        );
-      s.respondWith(navigate(a, t));
-    } else
-      o === icon192
-        ? s.respondWith(cachedAsset(a, shellCache, true))
-        : corePaths.has(o) &&
-          s.respondWith(caches.match(a, { cacheName: shellCache }).then((s) => s || fetch(a)));
-  }),
-  self.addEventListener("push", (s) => {
-    let e;
-    try {
-      e = s.data?.json();
-    } catch {}
-    const a = "string" == typeof e?.type ? e.type : "",
-      i =
-        "string" == typeof e?.title && e.title
-          ? e.title
-          : {
-              mpei_mail: "Почта МЭИ",
-              bars_grade: "Новая оценка",
-              bars_absence: "Новый пропуск",
-              push_test: "Проверка уведомлений",
-            }[a] || "StudPulse",
-      n =
-        "string" == typeof e?.body && e.body
-          ? e.body
-          : {
-              mpei_mail: "Новое письмо",
-              bars_grade: "Обновлены оценки в БАРС",
-              bars_absence: "Обновились данные о пропусках",
-              push_test: "Сообщу о новых оценках и пропусках",
-            }[a] || "Новое уведомление",
-      r = "string" == typeof e?.id && /^[0-9a-f-]{36}$/i.test(e.id) ? e.id : "",
-      o = r ? "studpulse-" + r : a ? "studpulse-" + a : "studpulse-update",
-      c =
-        "mpei_mail" === a && r
-          ? self.clients
-              .matchAll({ type: "window" })
-              .then((s) => {
-                for (const e of s)
-                  "visible" === e.visibilityState && e.postMessage({ type: "mpei-mail-update", id: r });
-              })
-              .catch(() => {})
-          : void 0;
-    s.waitUntil(
-      Promise.all([
-        c,
-        self.registration.showNotification(i, {
-          body: n,
-          tag: o,
-          icon: icon192,
-          data: { type: a, id: r, section: e?.section, target: e?.target },
-        }),
-        Number.isSafeInteger(e?.mailCount) && e.mailCount >= 0
-          ? self.navigator?.setAppBadge?.(e.mailCount)?.catch(() => {})
-          : void 0,
-      ])
-    );
-  }),
-  self.addEventListener("notificationclick", (s) => {
-    s.notification.close();
-    const { type: e, mail: t, section: a, target: i } = s.notification.data || {},
-      n =
-        t || "mpei_mail" === e || "studpulse-mail" === s.notification.tag
-          ? "/notifications?type=mpei_mail"
-          : ["bars_grade", "bars_grade_change", "bars_retake"].includes(e)
-            ? "/grades"
-            : "bars_absence" === e
-              ? "/attendance"
-              : "control_reminder" === e
-                ? /^\d{4}-\d{2}-\d{2}$/.test(i || "")
-                  ? "/schedule?date=" + i
-                  : "/schedule"
-                : "schedule_change" === e
-                  ? "/schedule"
-                  : "market" === e
-                    ? "marketReports" === a
-                      ? "/market/admin?tab=reports"
-                      : "marketAdmin" === a
-                        ? "/market/admin?tab=orders"
-                        : "marketSettings" === a
-                          ? "/market?view=settings"
-                          : /^[a-f0-9-]{36}$/i.test(i || "")
-                            ? "/market?" +
-                              ("marketOrder" === a ? "order" : "marketChat" === a ? "chat" : "listing") +
-                              "=" +
-                              i
-                            : "/market"
-                    : "material" === e
-                      ? /^[a-f0-9-]{36}$/i.test(i || "")
-                        ? "/materials/" + i
-                        : "/library"
-                      : ["homework", "example", "homework_example", "reminder", "deadline"].includes(e) &&
-                          /^[a-f0-9-]{36}$/i.test(i || "")
-                        ? "/homework/" + i
-                        : "announcement" === e
-                          ? "/notifications?type=announcement"
-                          : "journal" === e
-                            ? "/headman?view=past"
-                            : String(e).startsWith("bars_") &&
-                                [
-                                  "thanks",
-                                  "orders",
-                                  "events",
-                                  "rating-discipline",
-                                  "attestations",
-                                  "scholarships",
-                                  "profile",
-                                ].includes(a)
-                              ? "/bars?section=" + encodeURIComponent(a)
-                              : "/notifications",
-      r = new URL(n, self.location.origin).href;
-    s.waitUntil(
-      (async () => {
-        const s = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).find((s) =>
-          s.url.startsWith(self.location.origin + "/")
-        );
-        return s ? (await s.navigate(r), s.focus()) : self.clients.openWindow(r);
-      })()
-    );
-  }),
-  self.addEventListener("sync", (s) => {
-    "draw-sync" === s.tag &&
-      s.waitUntil(
-        self.clients
-          .matchAll({ type: "window" })
-          .then((s) =>
-            s
-              .filter((s) => "/notes" === new URL(s.url).pathname)
-              .forEach((s) => s.postMessage({ type: "draw-sync" }))
-          )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener("fetch", (event) => {
+  const { request } = event,
+    { origin, pathname, search } = new URL(request.url);
+  if (origin !== self.location.origin || "GET" !== request.method || /^\/(api|auth|health)\//.test(pathname))
+    return;
+  for (const [e, t] of optionalLibraries)
+    if (pathname.startsWith(e)) return event.respondWith(cachedAsset(request, t));
+  const path = pathname + search;
+  if (
+    pathname.startsWith("/assets/draw/vendor/") ||
+    "/runtime-config.js" === pathname ||
+    (pathname.startsWith("/assets/draw/") && corePaths.has(path))
+  )
+    event.respondWith(cachedAsset(request, shellCache));
+  else if ("navigate" === request.mode) {
+    const t = "/notes" === pathname;
+    t &&
+      false !== self.navigator.onLine &&
+      event.waitUntil(
+        caches
+          .open(shellCache)
+          .then(warmDraw)
+          .catch(() => {})
       );
+    event.respondWith(navigate(request, t));
+  } else
+    path === icon192
+      ? event.respondWith(cachedAsset(request, shellCache, true))
+      : corePaths.has(path) &&
+        event.respondWith(caches.match(request, { cacheName: shellCache }).then((s) => s || fetch(request)));
+});
+self.addEventListener("push", (event) => {
+  let notice;
+  try {
+    notice = event.data?.json();
+  } catch {}
+  // Обновление бейджа и показ одного события выполняются последовательно,
+  // даже если два push-сообщения поступили в один момент.
+  deliveryQueue = deliveryQueue.catch(() => {}).then(() => showNotice(notice || {}));
+  event.waitUntil(deliveryQueue);
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const fallback =
+    data.type === "mpei_mail" || data.mail ? "/notifications?type=mpei_mail" : "/notifications";
+  const destination = new URL(data.url || fallback, self.location.origin);
+  const url =
+    destination.origin === self.location.origin ? destination.href : self.location.origin + fallback;
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const client = windows.find((item) => item.url.startsWith(self.location.origin + "/"));
+      if (!client) return self.clients.openWindow(url);
+      await client.navigate(url);
+      return client.focus();
+    })()
+  );
+});
+self.addEventListener("sync", (event) => {
+  "draw-sync" === event.tag &&
+    event.waitUntil(
+      self.clients
+        .matchAll({ type: "window" })
+        .then((windows) =>
+          windows
+            .filter((client) => "/notes" === new URL(client.url).pathname)
+            .forEach((client) => client.postMessage({ type: "draw-sync" }))
+        )
+    );
+});
+
+let deliveryQueue = Promise.resolve();
+
+async function showNotice(notice) {
+  const id = /^[0-9a-f-]{36}$/i.test(notice.id || "") ? notice.id : "";
+  const type = notice.type || "";
+  const tag = id ? "studpulse-" + id : "studpulse-update";
+  const now = Date.now();
+  // Сохраняем только ID и время показа. Квитанции переживают перезапуск SW.
+  const key = "/.studpulse/push-receipts";
+  let cache;
+  let receipts = [];
+  if (id) {
+    try {
+      cache = await caches.open("studpulse-push");
+      const response = await cache.match(key);
+      if (response) receipts = (await response.json()).filter((row) => row.at > now - 2 * 86400000);
+      if (receipts.some((row) => row.id === id)) return;
+    } catch {}
+  }
+  await self.registration.showNotification(notice.title || "StudPulse", {
+    body: notice.body || "Новое уведомление",
+    tag,
+    renotify: false,
+    icon: icon192,
+    data: { id, type, url: notice.url },
   });
+  if (id && cache) {
+    receipts.push({ id, at: now });
+    await cache.put(key, new Response(JSON.stringify(receipts.slice(-512)))).catch(() => {});
+  }
+  if (Number.isSafeInteger(notice.mailCount) && notice.mailCount >= 0) {
+    await self.navigator?.setAppBadge?.(notice.mailCount)?.catch(() => {});
+  }
+  if (id) {
+    for (const client of await self.clients.matchAll({ type: "window" })) {
+      if (client.visibilityState === "visible") {
+        client.postMessage({ type: type === "mpei_mail" ? "mpei-mail-update" : "notice-delivered", id });
+      }
+    }
+  }
+}

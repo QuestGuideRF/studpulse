@@ -173,7 +173,7 @@ final class HomeworkController
         );
         Access::audit($a, 'homework.create', 'homework', $id, $r->correlationId);
         if ($m) {
-            Notices::group($m, 'homework', 'Новое домашнее задание', 'homework', $id);
+            Notices::group($m, 'homework', $id);
         }
         return $this->detail($a, $id);
     }
@@ -205,14 +205,7 @@ final class HomeworkController
             ]
         );
         if ($new['group_id'] !== null) {
-            Notices::group(
-                $a->group(),
-                'homework',
-                'Задание обновлено',
-                'homework',
-                $id,
-                (int) $new['revision']
-            );
+            Notices::group($a->group(), 'homework', $id, (int) $new['revision']);
         }
         Access::audit($a, 'homework.update', 'homework', $id, $r->correlationId);
         return $this->detail($a, $id);
@@ -272,14 +265,7 @@ final class HomeworkController
                 Input::text($r->body, 'description', 5000, false),
             ]
         );
-        Notices::group(
-            $a->group(),
-            'example',
-            'Добавлен пример выполнения',
-            'homework',
-            $id,
-            (int) hexdec(substr(str_replace('-', '', $ex), 0, 7))
-        );
+        Notices::group($a->group(), 'example', $id, $ex);
         return ['id' => $ex, 'label' => 'Пример пользователя — не проверено преподавателем'];
     }
     public function deleteExample(Auth $a, Request $r, string $id, string $example): array

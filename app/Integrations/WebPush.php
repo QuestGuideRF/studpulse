@@ -3,7 +3,6 @@ declare(strict_types=1);
 namespace StudPulse\Integrations;
 use StudPulse\Config;
 use StudPulse\Database\DB;
-use StudPulse\Domain\Notices;
 use StudPulse\Http\ApiError;
 use StudPulse\Security\Crypto;
 /**
@@ -127,6 +126,7 @@ final class WebPush
         }
         $headers = [
             'TTL: 1800',
+            'Topic: ' . substr(hash('sha256', $notice['id']), 0, 32),
             'Authorization: ' . self::authorization($origin),
             'Content-Length: ' . strlen($body),
         ];
@@ -233,7 +233,7 @@ final class WebPush
         }
         return $status;
     }
-    private static function subscription(array $entry): array
+    public static function subscription(array $entry): array
     {
         if (!extension_loaded('sodium')) {
             throw new ApiError(
@@ -258,210 +258,21 @@ final class WebPush
         }
         return [self::endpoint($endpoint), self::subscriptionKeys($storedKeys ?: null)];
     }
-    private static function deliver(array $entry, array $subscription, array &$mailCounts): bool
+    public static function deliver(array $entry, array $subscription, array $payload): bool
     {
         [$endpoint, $keys] = $subscription;
         $device = [$entry['device_id'], $entry['endpoint_ciphertext'], $entry['session_id']];
-        if (in_array(self::send($endpoint, $keys, self::payload($entry, $mailCounts)), [404, 410], true)) {
+        if (in_array(self::send($endpoint, $keys, $payload), [404, 410], true)) {
             DB::run('DELETE FROM push_subscriptions WHERE id=? AND endpoint_ciphertext=? AND session_id=?', $device);
             return false;
         }
         DB::run(
             'INSERT IGNORE INTO push_deliveries(subscription_id,notification_id)
             SELECT p.id,n.id FROM push_subscriptions p JOIN notifications n ON n.id=? AND n.recipient_user_id=p.user_id
-            WHERE p.id=? AND p.endpoint_ciphertext=? AND p.session_id=? AND p.enabled=1',
-            [$entry['id'], ...$device]
+            WHERE p.id=? AND p.enabled=1',
+            [$entry['id'], $entry['device_id']]
         );
         return true;
-    }
-    private static function payload(array $entry, array &$mailCounts): array
-    {
-        $type = $entry['type'];
-        $clean = static fn(string $value, int $max): string => mb_substr(trim(preg_replace('/[\x00-\x1f\x7f]/u', ' ', $value) ?? ''), 0, $max);
-        if ($type === 'mpei_mail') {
-            $subject = $clean($entry['title'], 110) ?: 'Без темы';
-            $address = preg_replace('/\s*<[^<>]+>\s*$/u', '', $entry['body']);
-            $sender = $clean($address ?: $entry['body'], 100) ?: 'Отправитель не указан';
-            $mailCount = null;
-            if (preg_match('/^mpei-mail:([a-f0-9]{64}):/D', $entry['dedupe_key'], $match)) {
-                $mailbox = $entry['recipient_user_id'] . ':' . $match[1];
-                if (!array_key_exists($mailbox, $mailCounts)) {
-                    $mailCounts[$mailbox] = MpeiMailCache::unread([$entry['recipient_user_id'], $match[1], 'inbox']);
-                }
-                $mailCount = $mailCounts[$mailbox];
-                if ($mailCount === null && !empty($entry['pending_count'])) {
-                    $mailCount = (int) $entry['pending_count'];
-                }
-            }
-            $details = (bool) $entry['details_allowed'] ? ['title' => $sender, 'body' => $subject] : [];
-            return ['type' => $type, 'id' => $entry['id'], 'mailCount' => $mailCount] + $details;
-        }
-        $bars = str_starts_with($type, 'bars_');
-        $route = $bars && in_array(
-            $entry['related_type'] ?? '',
-            [
-                'thanks',
-                'orders',
-                'events',
-                'rating-discipline',
-                'attestations',
-                'scholarships',
-                'profile',
-            ],
-            true
-        ) ? ['section' => $entry['related_type']] : [];
-        if ($type !== 'push_test' && preg_match('/^[a-f0-9-]{36}$/iD', (string) ($entry['related_id'] ?? ''))) {
-            $route['target'] = $entry['related_id'];
-        }
-        if ($type === 'market') {
-            $route['section'] = in_array($entry['related_type'],['marketOrder','marketChat','marketAdmin','marketReports','marketSettings'],true) ? $entry['related_type'] : 'marketListing';
-            if (!(bool) $entry['details_allowed']) {
-                return ['type' => $type, 'id' => $entry['id'], 'title' => 'СтудМаркет'] + $route;
-            }
-        }
-        if ($type === 'control_reminder') {
-            $date = (string) ($entry['related_id'] ?? '');
-            if (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)) {
-                $route['target'] = $date;
-            }
-            if (!(bool) $entry['details_allowed']) {
-                return ['type' => $type, 'id' => $entry['id'], 'title' => 'Завтра контрольное мероприятие'] + $route;
-            }
-        }
-        if (!(bool) $entry['details_allowed']) {
-            return ['type' => $type, 'id' => $entry['id']] + ($bars ? [] : ['title' => 'StudPulse']) + $route;
-        }
-        return [
-            'type' => $type,
-            'id' => $entry['id'],
-            'title' => $clean($entry['title'], 90),
-            'body' => $clean($entry['body'], 160),
-        ] + $route;
-    }
-    /**
-     * Обрабатывает ожидающие отправки после записи уведомлений. Итог доставки учитывает доступность
-     * подписки и необходимость повторной попытки.
-     */
-    public static function deliverPending(?float $stopAt = null): array
-    {
-        $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
-        $materials = Notices::materialVisible('n', 'p.user_id');
-        $controls = Notices::controlVisible('n');
-        $preference = 'CASE n.type';
-        foreach (Notices::PREFERENCES as $type => $name) {
-            $preference .= " WHEN '$type' THEN '$.notifications.$name'";
-        }
-        $preference .= " ELSE '$.notifications.always' END";
-        $eligible = "FROM push_subscriptions p JOIN user_sessions s ON s.id=p.session_id AND s.user_id=p.user_id
-            JOIN users u ON u.id=p.user_id AND u.status='active'
-            LEFT JOIN user_preferences pref ON pref.user_id=u.id
-            JOIN notifications n ON n.recipient_user_id=p.user_id AND n.created_at>=p.subscribed_at
-            WHERE p.enabled=1 AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
-            AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY)
-            AND (n.type<>'push_test' OR (n.related_type='pushSubscription' AND n.related_id=p.id))
-            AND NOT EXISTS (SELECT 1 FROM push_deliveries d WHERE d.subscription_id=p.id AND d.notification_id=n.id)
-            AND (n.type<>'market' OR (u.provider='bars' AND u.university_verified_at IS NOT NULL
-                AND (n.dedupe_key NOT LIKE 'market-new:%' OR pref.preferences->>'$.notifications.marketNewTasks'='true')))
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,$preference)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true'
-            AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
-            AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
-            AND $materials AND $controls
-            AND (n.related_type<>'homework' OR n.related_type IS NULL OR EXISTS (
-                SELECT 1 FROM homework h WHERE h.id=n.related_id AND h.deleted_at IS NULL
-                    AND (n.type<>'deadline' OR (h.due_at>UTC_TIMESTAMP(6)
-                        AND n.dedupe_key=CONCAT('deadline:',h.id,':',h.revision,':',u.id)
-                        AND NOT EXISTS (SELECT 1 FROM homework_completions hc WHERE hc.homework_id=h.id AND hc.user_id=u.id)))
-                    AND (
-                    (h.group_id IS NULL AND h.term_id IS NULL AND h.author_user_id=u.id)
-                    OR EXISTS (SELECT 1 FROM group_memberships m WHERE m.user_id=u.id AND m.group_id=h.group_id
-                        AND m.term_id=h.term_id AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6))
-                )
-            ))
-            AND (n.type<>'announcement' OR EXISTS (
-                SELECT 1 FROM group_announcements a JOIN group_memberships m ON m.group_id=a.group_id AND m.term_id=a.term_id
-                WHERE a.id=n.related_id AND a.deleted_at IS NULL AND m.user_id=u.id
-                    AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6)
-            ))
-            AND (n.type<>'journal' OR EXISTS(SELECT 1 FROM headman_class_drafts d JOIN group_memberships gm
-                ON gm.group_id=d.group_id AND gm.term_id=d.term_id AND gm.user_id=u.id
-                WHERE d.id=n.related_id AND d.state='local_draft' AND gm.role IN ('headman','deputy')
-                AND gm.valid_from<=UTC_TIMESTAMP(6) AND gm.valid_to>UTC_TIMESTAMP(6)
-                AND NOT EXISTS (SELECT 1 FROM headman_attendance_drafts ad
-                    WHERE ad.class_draft_id=d.id AND ad.status IN ('recorded','submitted'))))";
-        // Меняем порядок кандидатов каждую минуту. При равенстве сортируем по ID.
-        $devices = DB::all(
-            "SELECT p.id,MAX(n.type='mpei_mail') AS has_mail $eligible GROUP BY p.id
-            ORDER BY CRC32(CONCAT(FLOOR(UNIX_TIMESTAMP()/60),p.id)),p.id LIMIT 100"
-        );
-        $now = microtime(true);
-        $deadline = min($now + 20, max($now + 4, $stopAt ?? INF));
-        $result = [
-            'sent' => 0,
-            'mailSent' => 0,
-            'failed' => 0,
-            'expired' => 0,
-            'candidates' => count($devices),
-            'mailCandidates' => array_sum(array_column($devices, 'has_mail')),
-            'errors' => [],
-        ];
-        $mailCounts = [];
-        foreach ($devices as ['id' => $id, 'has_mail' => $hasMail]) {
-            if (microtime(true) >= $deadline) {
-                break;
-            }
-            $lock = 'studpulse:push:' . $id;
-            if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired']) {
-                continue;
-            }
-            try {
-                $mailCount = $hasMail ? ",SUM(n.type='mpei_mail' AND n.read_at IS NULL) OVER () AS pending_count" : '';
-                $entries = DB::all(
-                    "SELECT p.id AS device_id,p.session_id,p.endpoint_ciphertext,p.keys_encrypted,
-                    COALESCE(pref.preferences->>'$.notifications.pushDetails','true')='true' AS details_allowed,
-                    n.id,n.type,n.title,n.body,n.related_type,n.related_id,n.dedupe_key,n.recipient_user_id$mailCount
-                    $eligible AND p.id=? ORDER BY n.created_at,n.id LIMIT 8",
-                    [$id]
-                );
-                $subscription = null;
-                foreach ($entries as $entry) {
-                    if (microtime(true) >= $deadline) {
-                        break;
-                    }
-                    try {
-                        $subscription ??= self::subscription($entry);
-                        if (!self::deliver($entry, $subscription, $mailCounts)) {
-                            $result['expired']++;
-                            break;
-                        }
-                        $result['sent']++;
-                        if ($entry['type'] === 'mpei_mail') {
-                            $result['mailSent']++;
-                        }
-                    } catch (ApiError $error) {
-                        $result['failed']++;
-                        $details = $error->details;
-                        $key = implode(
-                            '/',
-                            array_filter(
-                                [
-                                    $error->errorCode,
-                                    $details['upstreamStatus'] ?? $details['curlCode'] ?? null,
-                                    $details['providerReason'] ?? null,
-                                ],
-                                static fn($value): bool => $value !== null
-                            )
-                        );
-                        $result['errors'][$key] = ($result['errors'][$key] ?? 0) + 1;
-                        if ($subscription === null || $error->errorCode === 'PUSH_QUOTA') {
-                            break;
-                        }
-                    }
-                }
-            } finally {
-                DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
-            }
-        }
-        return $result;
     }
     public static function authorization(string $origin): string
     {

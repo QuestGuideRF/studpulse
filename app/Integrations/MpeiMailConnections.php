@@ -172,17 +172,7 @@ final class MpeiMailConnections
                                     (int) $result['unread'],
                                     !empty($result['items']) || (int) $row['uid_validity'] !== (int) $result['uidValidity']
                                 );
-                                $notices = [];
-                                foreach ($result['items'] as $mail) {
-                                    $received = isset($mail['date']) ? strtotime($mail['date']) : false;
-                                    $key = "mpei-mail:$mailbox:{$result['uidValidity']}:{$mail['uid']}";
-                                    $notices[] = [
-                                        'type' => 'mpei_mail', 'title' => $mail['subject'],
-                                        'body' => $mail['from'] ?: 'Отправитель не указан', 'target' => 'mpei_mail',
-                                        'key' => $key, 'receivedAt' => $received === false ? null : gmdate('Y-m-d H:i:s', $received),
-                                    ];
-                                }
-                                return Notices::enqueueMany($row['user_id'], $notices);
+                                return Notices::mail($row['user_id'], $mailbox, (int) $result['uidValidity'], $result['items']);
                             }
                         );
                     }

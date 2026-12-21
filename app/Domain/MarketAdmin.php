@@ -76,7 +76,7 @@ final class MarketAdmin
         }
         return $page;
     }
-    public static function command(string $user, array $b): array
+    public static function command(string $user, array $b, string $operation): array
     {
         $a = Input::text($b, 'action', 30);
         $level = match ($a) {'role' => 3, 'publish', 'reject', 'hide', 'review', 'closeReport' => 1, default => 2};
@@ -95,13 +95,13 @@ final class MarketAdmin
                 DB::run('INSERT IGNORE INTO market_members(user_id) VALUES(?)', [$id]);
                 if ($a === 'role') {
                     if (!in_array($value, ['admin', 'moderator', 'student'], true)) Market::invalid('Неизвестная роль.');
-                    DB::run('UPDATE market_members SET role=? WHERE user_id=?', [$value, $id]);
+                    $change = DB::run('UPDATE market_members SET role=? WHERE user_id=?', [$value, $id]);
                 } else {
-                    DB::run('UPDATE market_members SET blocked=? WHERE user_id=?', [(int) ($value === '1'), $id]);
+                    $change = DB::run('UPDATE market_members SET blocked=? WHERE user_id=?', [(int) ($value === '1'), $id]);
                 }
-                $notice = DB::id();
-                Notices::market($id, $a === 'role' ? 'Изменены права в СтудМаркете' : 'Изменён доступ к СтудМаркету',
-                    'marketSettings', $notice, $notice);
+                if ($change->rowCount()) {
+                    Notices::marketAccess($id, $a, $user, $operation);
+                }
                 break;
             case 'publish' :
             case 'hide' :
@@ -118,7 +118,7 @@ final class MarketAdmin
                     }
                 } else Market::closeOffers($id);
                 DB::run('UPDATE market_listings SET state=?,reason=?,revision=revision+1 WHERE id=?', [$a === 'publish' ? 'open' : 'rejected', $reason, $id]);
-                Notices::market($l['owner_user_id'], $a === 'publish' ? 'Объявление опубликовано' : 'Объявление снято с публикации', 'marketListing', $id, DB::id());
+                Notices::listing($l['owner_user_id'], $a, $id, (string) ($l['revision'] + 1));
                 break;
             case 'category' :
             case 'rename' :

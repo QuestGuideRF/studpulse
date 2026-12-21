@@ -468,11 +468,7 @@ final class ControlAssessments
                             continue;
                         }
                         $time = (new DateTimeImmutable($slot['start'], $utc))->setTimezone($moscow)->format('H:i');
-                        $matches[$selectionKey][] = [
-                            mb_substr('Завтра КМ-' . $event['number'] . ' · ' . $event['subject'], 0, 180),
-                            implode(' · ', array_filter([$time, $slot['room']])),
-                            $date, 'control-week:' . $key . ':' . $event['id'], $expires,
-                        ];
+                        $matches[$selectionKey][] = Notices::control($event, $time, $slot['room'] ?? '', $date, $key, $expires);
                     }
                 }
                 foreach ($matches[$selectionKey] as $notice) {

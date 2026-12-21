@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace StudPulse\Domain;
 use StudPulse\Database\DB;
-use StudPulse\Config;
 final class MarketOrders
 {
     public static function create(array $l, string $buyer, ? string $seller = null, ? string $key = null): array
@@ -176,26 +175,7 @@ final class MarketOrders
         $id = DB::id();
         DB::run("INSERT INTO market_order_events(id,order_id,actor_user_id,event,status,comment,recipient,reply_to) VALUES(?,?,?,?,?,?,?,?)",
             [$id, $o['id'], $actor, $event, $o['status'], $comment, $recipient, $reply]);
-        $title = match ($event) {
-            'message' => 'Новое сообщение', 'admin' => 'Сообщение администрации', 'result' => 'Результат передан на проверку',
-            'revision' => 'Заказ отправлен на доработку', 'dispute' => 'Открыт спор', 'support' => 'Обращение в поддержку',
-            'resolve' => 'Спор рассмотрен', 'review' => 'Новый отзыв', 'assigned' => 'Выбран исполнитель',
-            'accept' => 'Исполнитель принял заказ', 'complete' => 'Работа завершена', 'requested' => 'Новый заказ на услугу',
-            'proposeTerms' => 'Предложены условия оплаты', 'acceptTerms' => 'Условия оплаты согласованы', 'contact_share' => 'Обновлён доступ к контактам',
-            'sent' => 'Заказчик отметил перевод', 'received' => 'Исполнитель подтвердил получение', 'startWork' => 'Работа начата',
-            'proposeRefund' => 'Предложен возврат', 'acceptRefund' => 'Согласован возврат', 'refundSent' => 'Исполнитель отметил возврат', 'refundReceived' => 'Заказчик подтвердил возврат',
-            'withdrawMark' => 'Отправитель оспорил свою отметку', 'paymentProblem' => 'Открыт спор по расчётам', 'resolvePayment' => 'Спор по расчётам рассмотрен',
-            'cancel' => 'Заказ отменён', 'extend', 'agree', 'reject' => 'Изменения срока заказа', default => 'Обновление заказа'
-        };
-        $target = in_array($event, ['admin', 'message'], true) ? 'marketChat' : 'marketOrder';
-        $to = $recipient ? [$recipient] : [$o['customer_user_id'], $o['performer_user_id']];
-        $notifyActor = in_array($event, ['assigned', 'dispute', 'complete'], true);
-        $recipients = $notifyActor ? $to : array_values(array_filter($to, static fn( ? string $user): bool => $user !== $actor));
-        if (in_array($event, ['dispute', 'support', 'withdrawMark', 'paymentProblem'], true)) {
-            $admins = array_column(DB::all("SELECT user_id FROM market_members WHERE role='admin' AND blocked=0"), 'user_id');
-            $recipients = [...$recipients, ...array_diff([...$admins, Config::get('MARKET_OWNER_ID')], $to)];
-        }
-        Notices::marketFor($recipients, $title, $target, $o['id'], $id);
+        Notices::order($o, $actor, $event, $recipient, $id);
         return $id;
     }
     public static function move(array $o, ? string $actor, string $event, string $next, string $comment): string
@@ -336,14 +316,6 @@ final class MarketOrders
                 if ($o['status'] === 'submitted' && strtotime($o['review_at'] . ' UTC') <= time()) self::finish($o, null);
             });
         }
-        foreach (['customer_user_id', 'performer_user_id'] as $field) {
-            DB::run("INSERT IGNORE INTO notifications(id,recipient_user_id,type,title,body,related_type,related_id,dedupe_key)
-                SELECT UUID(),$field,'market',IF(due_at<=NOW(),'Срок заказа истёк','До срока заказа меньше трёх часов'),
-                'Откройте заказ в СтудМаркете','marketOrder',id,CONCAT('market-due:',id,':',due_at,':',due_at<=NOW())
-                FROM market_orders o WHERE status IN ('in_progress','revision') AND due_at<=NOW()+INTERVAL 3 HOUR
-                AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.recipient_user_id=o.$field
-                    AND n.dedupe_key=CONCAT('market-due:',o.id,':',o.due_at,':',o.due_at<=NOW()))
-                ORDER BY o.due_at,o.id LIMIT 100");
-        }
+        Notices::marketDeadlines();
     }
 }

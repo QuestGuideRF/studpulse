@@ -367,7 +367,7 @@ final class HeadmanController
                 Input::date($r->body['relatedAt'] ?? null),
             ]
         );
-        Notices::group($m, 'announcement', 'Новое объявление старосты', 'announcement', $id);
+        Notices::group($m, 'announcement', $id);
         Access::audit($a, 'headman.announce', 'announcement', $id, $r->correlationId);
         return ['id' => $id];
     }
@@ -398,7 +398,7 @@ final class HeadmanController
         ) {
             throw new ApiError(409, 'VERSION_CONFLICT', 'Объявление уже изменено');
         }
-        Notices::group($m, 'announcement', 'Объявление старосты обновлено', 'announcement', $id, $revision + 1);
+        Notices::group($m, 'announcement', $id, $revision + 1);
         Access::audit($a, 'headman.announcement.update', 'announcement', $id, $r->correlationId);
         return ['id' => $id, 'revision' => $revision + 1];
     }
