@@ -362,6 +362,10 @@ CREATE TABLE `homework_versions` (
   `new_data` json NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `bars_journal_pending` (
+  `effect_key` char(64) NOT NULL,
+  PRIMARY KEY (`effect_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `idempotency_keys` (
   `user_id` char(36) NOT NULL,
   `key_hash` char(64) NOT NULL,
@@ -434,7 +438,8 @@ CREATE TABLE `notifications` (
   `received_at` datetime(6) DEFAULT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `read_at` datetime(6) DEFAULT NULL,
-  `expires_at` datetime(6) DEFAULT NULL
+  `expires_at` datetime(6) DEFAULT NULL,
+  `deleted_at` datetime(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `oauth_states` (
   `id` char(36) NOT NULL,
