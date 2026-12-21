@@ -3,7 +3,6 @@ declare(strict_types=1);
 namespace StudPulse\Http;
 use DateTimeImmutable;
 use StudPulse\Bars\{BarsClient, BarsJournal, BarsJournalSchedule, BarsLesson, BarsOfficialAdapter, BarsTrainingJournal};
-use StudPulse\Database\DB;
 use StudPulse\Domain\{Access, Input};
 use StudPulse\Security\Auth;
 /**
@@ -160,7 +159,7 @@ final class BarsJournalController
             ...$result['comparison'],
         ];
     }
-    public function correctTeacher(Auth $auth, Request $request): array
+    public function correctTeacher(Auth $auth, Request $request, callable $beginWrite): array
     {
         $auth->require(Auth::JOURNAL_WRITE);
         $scope = $this->scope($auth);
@@ -168,10 +167,9 @@ final class BarsJournalController
         $scope = $this->forDate($scope, $date);
         $id = $this->lessonId($request->body['lessonId'] ?? null);
         $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
-        DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         return $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->correctTeacher($date, $id, $planned),
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope, $beginWrite))->correctTeacher($date, $id, $planned),
             budget: 40
         );
     }
@@ -182,7 +180,7 @@ final class BarsJournalController
         $planned = BarsJournalSchedule::between($scope['code'], $first, $last);
         return ['items' => array_values(array_unique(array_column($planned, 'title')))];
     }
-    public function save(Auth $auth, Request $request): array
+    public function save(Auth $auth, Request $request, callable $beginWrite): array
     {
         $auth->require(Auth::JOURNAL_WRITE);
         $scope = $this->scope($auth);
@@ -193,14 +191,13 @@ final class BarsJournalController
             Input::lessonId($request->body['scheduledId']);
             $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
         }
-        DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         return $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->save($date, $request->body, $planned),
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope, $beginWrite))->save($date, $request->body, $planned),
             budget: 40
         );
     }
-    public function sync(Auth $auth, Request $request): array
+    public function sync(Auth $auth, Request $request, callable $beginWrite): array
     {
         $auth->require(Auth::JOURNAL_WRITE);
         $scope = $this->scope($auth);
@@ -213,24 +210,22 @@ final class BarsJournalController
         if ($confirmation !== null && (!is_string($confirmation) || !preg_match('/^[a-f0-9]{64}$/D', $confirmation))) {
             throw new ApiError(422, 'JOURNAL_REVIEW', 'Проверьте отметки посещаемости.');
         }
-        DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         return $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->sync($date, $id, $planned, $confirmation),
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope, $beginWrite))->sync($date, $id, $planned, $confirmation),
             budget: 40
         );
     }
-    public function delete(Auth $auth, Request $request): array
+    public function delete(Auth $auth, Request $request, callable $beginWrite): array
     {
         $auth->require(Auth::JOURNAL_WRITE);
         $scope = $this->scope($auth);
         $date = $this->date($scope, $request->body['date'] ?? null);
         $scope = $this->forDate($scope, $date);
         $lesson = $this->lessonId($request->body['lessonId'] ?? null);
-        DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         $result = $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->delete($date, $lesson)
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope, $beginWrite))->delete($date, $lesson)
         );
         Access::audit(
             $auth,

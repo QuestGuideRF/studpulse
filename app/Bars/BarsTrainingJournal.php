@@ -14,7 +14,7 @@ final class BarsTrainingJournal
     private string $journal;
     private string $referer;
     private ?array $creation = null;
-    public function __construct(private BarsClient $client, private array $scope)
+    public function __construct(private BarsClient $client, private array $scope, private ?\Closure $beginWrite = null)
     {
         $this->journal = BarsLesson::journalId($scope['url']);
         $this->referer = BarsJournal::JOURNAL . '?tjID=' . $this->journal;
@@ -449,7 +449,6 @@ final class BarsTrainingJournal
         $missing = array_column($comparison['days'][0]['missing'] ?? [], null, 'id');
         return $missing[$id] ?? throw new ApiError(409, 'JOURNAL_CHANGED', 'Пара уже заполнена или расписание изменилось. Обновите журнал.');
     }
-
     public function save(DateTimeImmutable $date, array $input, array $planned = []): array
     {
         $existing = $this->day($date);
@@ -695,6 +694,7 @@ final class BarsTrainingJournal
         }
         $path = BarsLesson::BASE . 'DeleteLesson?lesID=' . $lessonId . '&uip=tj';
         $form = BarsLesson::deletion($this->client->journalPage($path, $this->referer), $lessonId, $this->journal);
+        $this->reserveWrite(['lesson', $lessonId]);
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $form['fields'], deleting: true);
         } catch (ApiError $error) {
@@ -714,6 +714,12 @@ final class BarsTrainingJournal
             'BARS_DELETE_UNCONFIRMED',
             'БАРС не подтвердил удаление. Обновите журнал и проверьте пару.'
         );
+    }
+    private function reserveWrite(array $identity): void
+    {
+        if ($this->beginWrite !== null) {
+            ($this->beginWrite)(hash('sha256', json_encode([$this->journal, $identity], JSON_THROW_ON_ERROR)));
+        }
     }
     private function writeForm(
         DateTimeImmutable $date,
@@ -806,10 +812,13 @@ final class BarsTrainingJournal
                 'AttendanceSheetLessonStudentListSerialized' => json_encode(['AttendanceSheetLessonStudents' => $groups], JSON_THROW_ON_ERROR),
             ]
         );
+        $identity = $form['editing'] ? ['lesson', $lessonId] : ['slot', $fields['Date'],
+            (string) $form['sheet'], (string) $time, (string) $form['type']];
+        $this->reserveWrite($identity);
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $fields);
         } catch (ApiError $error) {
-            if ($form['editing'] || $error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
+            if ($error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
                 throw $error;
             }
         }
@@ -841,7 +850,6 @@ final class BarsTrainingJournal
             }
             return;
         }
-
         // Для закрытой записи доступны только сведения из списка. Форму редактирования не открываем.
         $absences = $saved['absences'];
         if (!$absences['complete']) {

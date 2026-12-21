@@ -91,7 +91,7 @@ final class Router
             if ($auth->apiToken) {
                 RateLimit::check('token:' . $auth->apiToken['id'], 120);
             }
-            $invokeController = function () use ($auth, $r, $class, $action, $style, $ids) {
+            $invokeController = function (?callable $beginJournalWrite = null) use ($auth, $r, $class, $action, $style, $ids) {
                 if ($class === null) {
                     return match ($action) {
                         'me' => $auth->publicUser(),
@@ -103,7 +103,9 @@ final class Router
                 $controller = new $class();
                 return match ($style) {
                     'auth' => $controller->{$action}($auth),
-                    'request' => $controller->{$action}($auth, $r),
+                    'request' => $beginJournalWrite === null
+                        ? $controller->{$action}($auth, $r)
+                        : $controller->{$action}($auth, $r, $beginJournalWrite),
                     'id' => $controller->{$action}($auth, $ids[0]),
                     'requestId' => $controller->{$action}($auth, $r, $ids[0]),
                     'requestIds' => $controller->{$action}($auth, $r, $ids[0], $ids[1]),
@@ -162,7 +164,8 @@ final class Router
                     str_starts_with($pattern, '/headman/classes'), str_starts_with($pattern, '/headman/attendance') => $auth->journal(),
                     default => null,
                 };
-                $external = (str_starts_with($pattern, '/draw/') && $pattern !== '/draw/catalog/{id}') || in_array(
+                $journalWrite = $class === BarsJournalController::class && $scope === Auth::JOURNAL_WRITE;
+                $external = $journalWrite || (str_starts_with($pattern, '/draw/') && $pattern !== '/draw/catalog/{id}') || in_array(
                     $pattern,
                     [
                         '/integrations/google/backup',
@@ -188,7 +191,10 @@ final class Router
                     ],
                     true
                 );
-                $response = Idempotency::execute($auth, $r, $invokeController, $journalScope, $external);
+                if ($journalWrite) {
+                    ignore_user_abort(true);
+                }
+                $response = Idempotency::execute($auth, $r, $invokeController, $journalScope, $external, $journalWrite);
                 if ($pattern === '/materials/{id}/files' && $method === 'POST') {
                     if (!empty($response['groupMaterial'])) {
                         $response['drive'] = self::syncCopies(

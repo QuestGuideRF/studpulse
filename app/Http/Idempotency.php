@@ -19,8 +19,17 @@ final class Idempotency
      * Ответы с одноразовыми секретами очищаются перед сохранением. Ответы черновиков почты дополнительно
      * связаны с сессией и шифруются.
      */
-    public static function execute(Auth $a, Request $r, callable $handler, ?array $journal = null, bool $external = false): mixed
-    {
+    public static function execute(
+        Auth $a,
+        Request $r,
+        callable $handler,
+        ?array $journal = null,
+        bool $external = false,
+        bool $journalWrite = false,
+    ): mixed {
+        if ($journalWrite && (!$external || empty($journal['group_id']) || DB::connection()->inTransaction())) {
+            throw new \LogicException('Journal write requires an external request and a verified group');
+        }
         $keyHash = self::keyHash($r);
         $fileFingerprints = [];
         foreach (Request::uploadedFiles() as $upload) {
@@ -51,7 +60,7 @@ final class Idempotency
             $a->browserOnly();
         }
         $requestHash = $privateBrowserRequest ? Crypto::hash($a->session['id'] . ':' . $payload) : hash('sha256', $payload);
-        $irreversibleExternal = $external && (in_array($r->path, [
+        $irreversibleExternal = $external && ($journalWrite || in_array($r->path, [
             '/api/v1/mail/send', '/api/v1/push/test', '/api/v1/attendance/qr', '/api/v1/grades/auto',
             '/api/v1/integrations/google/backup', '/api/v1/integrations/google/disconnect',
         ], true) || preg_match('~^/api/v1/materials/[^/]+/drive$~D', $r->path) && ($r->body['phase'] ?? null) === 'delete');
@@ -60,13 +69,13 @@ final class Idempotency
             || str_starts_with($r->path, '/api/v1/draw/books/') && in_array($r->body['purged'] ?? null, ['1', 1], true)
             || $market && (str_ends_with($r->path, '/settlement') || $r->path === '/api/v1/market/admin');
         // Для автоматов защитный маркер привязан к ведомости и создаётся после проверки формы.
-        $deferMarker = in_array($r->path, ['/api/v1/mail/send', '/api/v1/grades/auto'], true);
+        $deferMarker = $journalWrite || in_array($r->path, ['/api/v1/mail/send', '/api/v1/grades/auto'], true);
         $claim = function () use ($a, $keyHash, $requestHash, $market, $external, $irreversibleExternal, $deferMarker): ?array {
             $user = $a->user['id'];
             self::requireActive($user, exclusive: !$market && !$external);
             return self::claim($user, $keyHash, $requestHash, $irreversibleExternal, $deferMarker);
         };
-        $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash, $claim, $external, $protected) {
+        $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash, $claim, $external, $protected, $journalWrite) {
             $receipt = $external ? DB::transaction($claim) : $claim();
             if (isset($receipt['response_json'])) {
                 $cachedResponse = json_decode($receipt['response_json'], true, 32, JSON_THROW_ON_ERROR);
@@ -80,9 +89,39 @@ final class Idempotency
                     }
                     return $reply['result'];
                 }
+                if ($r->path === '/api/v1/grades/auto' && !isset($cachedResponse['actualStatus'])
+                    && ($cachedResponse['confirmed'] ?? null) === true && isset($cachedResponse['decision'])) {
+                    $cachedResponse['actualStatus'] = $cachedResponse['decision'] === 'accept' ? 'accepted' : 'declined';
+                }
                 return $cachedResponse;
             }
-            $result = $handler();
+            $journalEffect = null;
+            if ($journalWrite) {
+                try {
+                    $result = $handler(static function (string $effect) use ($a, $keyHash, &$journalEffect): void {
+                        if ($journalEffect !== null) {
+                            throw new \LogicException('Only one journal form can be sent in a request');
+                        }
+                        self::beginJournalWrite($a->user['id'], $keyHash, $effect);
+                        $journalEffect = $effect;
+                    });
+                } catch (\Throwable $error) {
+                    if ($journalEffect === null) {
+                        throw $error;
+                    }
+                    if ($error instanceof ApiError && $error->errorCode === 'BARS_LESSON_REJECTED') {
+                        self::finishRejectedJournalWrite($a->user['id'], $keyHash, $journalEffect);
+                        throw $error;
+                    }
+                    if (!$error instanceof ApiError) {
+                        error_log('StudPulse journal: confirmation failed after sending the form.');
+                    }
+                    throw new ApiError(502, 'JOURNAL_OUTCOME_UNKNOWN',
+                        'БАРС не подтвердил операцию. Проверьте занятие в БАРС. Повторная отправка заблокирована.');
+                }
+            } else {
+                $result = $handler();
+            }
             $cachedResponse = $result;
             if ($r->path === '/api/v1/headman/bars/sync' && ($result['status'] ?? '') === 'review') {
                 // Предпросмотр содержит имена студентов. Не сохраняем его в квитанции запроса.
@@ -113,11 +152,18 @@ final class Idempotency
             if (str_starts_with($r->path, '/api/v1/mail/drafts/')) {
                 $cachedResponse = ['sealed' => Crypto::encrypt(json_encode(['hash' => $keyHash, 'result' => $result], JSON_THROW_ON_ERROR))];
             }
-            $saved = DB::run(
+            $save = static fn(): int => DB::run(
                 'UPDATE idempotency_keys SET response_json=?, state=?, expires_at=UTC_TIMESTAMP(6)+INTERVAL 1 DAY
                  WHERE user_id=? AND key_hash=? AND request_hash=?',
-                [json_encode($cachedResponse, JSON_THROW_ON_ERROR), $protected ? 'protected' : 'completed', $a->user['id'], $keyHash, $requestHash]
+                [json_encode($cachedResponse, JSON_THROW_ON_ERROR), $protected && (!$journalWrite || $journalEffect !== null) ? 'protected' : 'completed', $a->user['id'], $keyHash, $requestHash]
             )->rowCount();
+            $saved = $journalEffect === null ? $save() : DB::transaction(static function () use ($save, $journalEffect): int {
+                $saved = $save();
+                if ($saved) {
+                    DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?', [$journalEffect]);
+                }
+                return $saved;
+            });
             if ($external && !$saved && (DB::one('SELECT status FROM users WHERE id=?', [$a->user['id']])['status'] ?? '') !== 'active') {
                 throw new ApiError(401, 'AUTH_REQUIRED', 'Войдите в StudPulse');
             }
@@ -131,7 +177,11 @@ final class Idempotency
             throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Запрос ещё выполняется');
         }
         try {
-            if ($external) return self::whileAccountActive($a->user['id'], $executeOnce);
+            if ($external) {
+                return self::whileAccountActive($a->user['id'], $journalWrite
+                    ? static fn() => self::whileJournalAvailable($journal['group_id'], $executeOnce)
+                    : $executeOnce);
+            }
             $attempts=$market && !$fileFingerprints && empty($r->body['uploadBatch'])?3:1;
             for ($attempt=1;;++$attempt) {
                 try {
@@ -148,6 +198,43 @@ final class Idempotency
             DB::run('SELECT RELEASE_LOCK(?)', [$lockName]);
         }
     }
+    /** Именованный мьютекс координирует записи старост одной группы без блокировки её строк. */
+    private static function whileJournalAvailable(string $group, callable $handler): mixed
+    {
+        $lock = 'journal:' . $group;
+        if (!(int) (DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired'] ?? 0)) {
+            throw new ApiError(409, 'JOURNAL_BUSY', 'Журнал группы уже обновляется. Повторите после завершения.');
+        }
+        try {
+            return $handler();
+        } finally {
+            DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
+        }
+    }
+
+    /** Фиксируем отправку до POST. Защита действует и при другом ключе или другом старосте. */
+    private static function beginJournalWrite(string $user, string $keyHash, string $effect): void
+    {
+        DB::transaction(static function () use ($user, $keyHash, $effect): void {
+            if (!DB::run('INSERT IGNORE INTO bars_journal_pending(effect_key) VALUES(?)', [$effect])->rowCount()) {
+                throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
+                    'Предыдущее изменение этой пары не подтверждено. Проверьте занятие в БАРС.');
+            }
+            if (!DB::run("UPDATE idempotency_keys SET state='running' WHERE user_id=? AND key_hash=? AND state='retryable'",
+                [$user, $keyHash])->rowCount()) {
+                throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Не удалось зарезервировать отправку.');
+            }
+        });
+    }
+
+    private static function finishRejectedJournalWrite(string $user, string $keyHash, string $effect): void
+    {
+        DB::transaction(static function () use ($user, $keyHash, $effect): void {
+            DB::run("UPDATE idempotency_keys SET state='retryable' WHERE user_id=? AND key_hash=? AND state='running'", [$user, $keyHash]);
+            DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?', [$effect]);
+        });
+    }
+
     public static function requireActive(string $user, bool $exclusive = false): void
     {
         $lock = DB::connection()->inTransaction() ? ($exclusive ? ' FOR UPDATE' : ' FOR SHARE') : '';
@@ -160,12 +247,18 @@ final class Idempotency
     {
         return self::insert($user, hash('sha256', 'exam-auto:' . $ref), $offer, 'protected') === 1;
     }
-    /** Проверяем только предложения с формой, в том числе из кеша до сетевого сбоя. */
+    /** БАРС явно отклонил запрос на запись. Следующая попытка начинается с новой формы. */
+    public static function releaseExamAuto(string $user, string $ref, string $offer): void
+    {
+        DB::run("DELETE FROM idempotency_keys WHERE user_id=? AND key_hash=? AND request_hash=? AND state='protected'",
+            [$user, hash('sha256', 'exam-auto:' . $ref), $offer]);
+    }
+    /** Проверяем ещё не завершённые предложения, включая данные из прошлого снимка. */
     public static function pendingExamAutos(string $user, array $subjects): array
     {
         $keys = [];
         foreach ($subjects as $index => $subject) {
-            if (($subject['exam_auto']['status'] ?? null) === 'available') {
+            if (isset($subject['exam_auto']['ref']) && !in_array($subject['exam_auto']['status'], ['accepted', 'declined'], true)) {
                 $keys[hash('sha256', 'exam-auto:' . $subject['exam_auto']['ref'])] = $index;
             }
         }
