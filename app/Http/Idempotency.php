@@ -84,6 +84,10 @@ final class Idempotency
             }
             $result = $handler();
             $cachedResponse = $result;
+            if ($r->path === '/api/v1/headman/bars/sync' && ($result['status'] ?? '') === 'review') {
+                // Предпросмотр содержит имена студентов. Не сохраняем его в квитанции запроса.
+                $cachedResponse = ['status' => 'manual', 'reason' => 'Откройте свежий список посещаемости.'];
+            }
             if (in_array($r->path, ['/api/v1/sync/refresh', '/api/v1/grades/auto'], true)) {
                 // Повтор возвращает статус. Оценки остаются в персональном кеше БАРС.
                 unset($cachedResponse['grades']);

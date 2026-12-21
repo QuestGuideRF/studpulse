@@ -5,7 +5,6 @@ use DateTimeImmutable;
 use StudPulse\Bars\{BarsClient, BarsJournal, BarsJournalSchedule, BarsLesson, BarsOfficialAdapter, BarsTrainingJournal};
 use StudPulse\Database\DB;
 use StudPulse\Domain\{Access, Input};
-use StudPulse\Integrations\MpeiSchedule;
 use StudPulse\Security\Auth;
 /**
  * Выдаёт данные учебного журнала и принимает изменения посещаемости после проверки области доступа.
@@ -17,16 +16,18 @@ final class BarsJournalController
         $scope = $this->scope($auth);
         $date = $this->date($scope, $_GET['date'] ?? null);
         $scope = $this->forDate($scope, $date);
-        $items = $this->run(
-            $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->dayForClient($date)
-        );
         try {
             $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
         } catch (ApiError) {
             $planned = null;
         }
-        $links = BarsJournalSchedule::links($planned ?? [], $items);
+        [$items, $planned] = $this->run($auth, static function (BarsClient $client) use ($scope, $date, $planned): array {
+            $journal = new BarsTrainingJournal($client, $scope);
+            $items = $journal->dayForClient($date);
+            return [$items, $planned === null ? null : $journal->checkableSchedule($planned)];
+        });
+        $result = BarsJournalSchedule::reconcile($planned ?? [], $items);
+        $links = $result['links'];
         foreach ($items as &$row) {
             $match = $links[$row['id']] ?? null;
             if ($match) {
@@ -38,10 +39,13 @@ final class BarsJournalController
             }
             if (!empty($match['teacher']) && !BarsJournalSchedule::hasUnassignedTeacher($match)) {
                 $row['scheduledTeacher'] = $match['teacher'];
-                $row['teacherMismatch'] = $row['teacher'] !== '' && !MpeiSchedule::sameTeacher($row['teacher'], $match['teacher']);
+                $row['teacherMismatch'] = $row['teacher'] !== '' && BarsJournalSchedule::teacherMismatch($row, [$match]) !== null;
             }
         }
-        return ['items' => $items, 'schedule' => $planned];
+        unset($row);
+        $comparison = $result['comparison'];
+        $missing = array_column($comparison['days'][0]['missing'] ?? [], 'id');
+        return ['items' => $items, 'schedule' => $planned === null ? null : $result['schedule'], 'missingIds' => $missing];
     }
     public function form(Auth $auth): array
     {
@@ -62,7 +66,8 @@ final class BarsJournalController
                 throw new ApiError(422, 'JOURNAL_FORM_SOURCE', 'Выберите пару из расписания или из журнала.');
             }
             $id = Input::lessonId($_GET['scheduledId']);
-            $lesson = $this->scheduledLesson(BarsJournalSchedule::between($scope['code'], $date, $date), $id);
+            $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
+            $lesson = $id;
         } elseif (BarsLesson::number($_GET['lessonId'] ?? null)) {
             try {
                 $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
@@ -73,7 +78,7 @@ final class BarsJournalController
             $auth,
             static function (BarsClient $client) use ($scope, $date, $lesson, $planned): array {
                 $journal = new BarsTrainingJournal($client, $scope);
-                return $lesson ? $journal->scheduledForm($date, $lesson) : $journal->form($date, $_GET, $planned);
+                return $lesson ? $journal->scheduledForm($date, $lesson, $planned) : $journal->form($date, $_GET, $planned);
             }
         );
     }
@@ -139,7 +144,8 @@ final class BarsJournalController
                 return [$checkable, $recorded];
             }
         ) : [[], []];
-        $links = BarsJournalSchedule::links($checkable, $recorded);
+        $result = BarsJournalSchedule::reconcile($checkable, $recorded);
+        $links = $result['links'];
         $teacherMismatches = [];
         foreach ($recorded as $row) {
             $match = isset($links[$row['id']]) ? BarsJournalSchedule::teacherMismatch($row, [$links[$row['id']]]) : null;
@@ -151,7 +157,7 @@ final class BarsJournalController
             'from' => $first->format('Y-m-d'),
             'to' => $last->format('Y-m-d'),
             'teacherMismatches' => $teacherMismatches,
-            ...BarsJournalSchedule::compare($checkable, $recorded, $links),
+            ...$result['comparison'],
         ];
     }
     public function correctTeacher(Auth $auth, Request $request): array
@@ -182,10 +188,15 @@ final class BarsJournalController
         $scope = $this->scope($auth);
         $date = $this->date($scope, $request->body['date'] ?? null);
         $scope = $this->forDate($scope, $date);
+        $planned = [];
+        if (!empty($request->body['scheduledId'])) {
+            Input::lessonId($request->body['scheduledId']);
+            $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
+        }
         DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         return $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->save($date, $request->body),
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->save($date, $request->body, $planned),
             budget: 40
         );
     }
@@ -198,10 +209,14 @@ final class BarsJournalController
         $id = Input::lessonId($request->body['scheduledId'] ?? null);
         $planned = BarsJournalSchedule::between($scope['code'], $date, $date);
         $this->scheduledLesson($planned, $id);
+        $confirmation = $request->body['review'] ?? null;
+        if ($confirmation !== null && (!is_string($confirmation) || !preg_match('/^[a-f0-9]{64}$/D', $confirmation))) {
+            throw new ApiError(422, 'JOURNAL_REVIEW', 'Проверьте отметки посещаемости.');
+        }
         DB::one('SELECT id FROM academic_groups WHERE id=? FOR UPDATE', [$scope['group_id']]);
         return $this->run(
             $auth,
-            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->sync($date, $id, $planned),
+            static fn(BarsClient $client): array => (new BarsTrainingJournal($client, $scope))->sync($date, $id, $planned, $confirmation),
             budget: 40
         );
     }

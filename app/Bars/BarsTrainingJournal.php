@@ -13,6 +13,7 @@ final class BarsTrainingJournal
 {
     private string $journal;
     private string $referer;
+    private ?array $creation = null;
     public function __construct(private BarsClient $client, private array $scope)
     {
         $this->journal = BarsLesson::journalId($scope['url']);
@@ -143,6 +144,7 @@ final class BarsTrainingJournal
         $public = $this->publicForm($form);
         if (
             $form['editing']
+            && count($form['teachers']) <= 1
             && $planned
             && preg_match_all('/\d{2}:\d{2}/', $public['times'][$public['time']] ?? '', $times)
         ) {
@@ -175,11 +177,12 @@ final class BarsTrainingJournal
         }
         return $public;
     }
-    public function scheduledForm(DateTimeImmutable $date, array $lesson): array
+    public function scheduledForm(DateTimeImmutable $date, string $id, array $planned): array
     {
+        $lesson = $this->missingLesson($id, $planned, $this->day($date));
         $upstream = $this->upstreamForm($this->createPath());
         $choices = BarsJournalSchedule::choices($upstream['choices'], $lesson);
-        $sheets = BarsJournalSchedule::sheets($upstream['choices']['AttendanceSheetID'], $lesson['title']);
+        $sheets = BarsJournalSchedule::lessonSheets($upstream['choices']['AttendanceSheetID'], $lesson);
         if (!$sheets) {
             throw new ApiError(
                 422,
@@ -282,7 +285,7 @@ final class BarsTrainingJournal
         if ($row === null) {
             throw new ApiError(404, 'BARS_LESSON_NOT_FOUND', 'Пара не найдена в журнале группы за этот день.');
         }
-        $linked = BarsJournalSchedule::links($planned, $day)[$id] ?? null;
+        $linked = BarsJournalSchedule::links($this->checkableSchedule($planned), $day)[$id] ?? null;
         $match = $linked ? BarsJournalSchedule::teacherMismatch($row, [$linked]) : null;
         if (!$match) {
             return ['saved' => false, 'unchanged' => true];
@@ -299,7 +302,10 @@ final class BarsTrainingJournal
                 'В паре несколько преподавателей. Исправьте список вручную.'
             );
         }
-        $teachers = ($this->plannedTeachers($form, $match) ?: $this->teachersFromSubjectSheets($form, $match)) ?: $this->teachersFromJournal($date, $match);
+        $teachers = $this->plannedTeachers($form, $match, correcting: true);
+        if (!$teachers) {
+            $teachers = $this->teachersFromSubjectSheets($form, $match) ?: $this->teachersFromJournal($date, $match);
+        }
         if (!$teachers) {
             throw new ApiError(
                 422,
@@ -315,6 +321,7 @@ final class BarsTrainingJournal
         $this->writeForm(
             $date,
             [
+                'lessonId' => $id,
                 'absent' => $absent,
                 'status' => $form['status'],
                 'teachers' => [['id' => (string) array_key_first($teachers)]],
@@ -323,26 +330,18 @@ final class BarsTrainingJournal
             $day,
             preserveTheme: true
         );
-        $confirmed = $this->readForm($date, ['lessonId' => $id], $day)['teachers'];
-        if (!isset($confirmed[array_key_first($teachers)])) {
-            throw new ApiError(
-                502,
-                'JOURNAL_TEACHER_UNCONFIRMED',
-                'БАРС принял запрос, но преподаватель в форме пока не обновился. Повторите проверку.'
-            );
-        }
         return ['saved' => true, 'teacher' => $match['teacher']];
     }
-    private function plannedTeachers(array $form, array $lesson, bool $optional = false): array
+    private function plannedTeachers(array $form, array $lesson, bool $optional = false, bool $correcting = false): array
     {
+        if (BarsJournalSchedule::multipleTeachers($lesson)) {
+            return [];
+        }
         $name = trim($lesson['teacherFullName'] ?? '' ?: $lesson['teacher']);
         if ($name === '' || BarsJournalSchedule::hasUnassignedTeacher($lesson)) {
             return [];
         }
-        $available = BarsJournalSchedule::scheduledTeachers($form['teachers'], $name);
-        if (!$available) {
-            $available = BarsJournalSchedule::scheduledTeachers($form['choices']['Lesson_EmployeeID'], $name);
-        }
+        $available = BarsJournalSchedule::scheduledTeachers($form['teachers'] + $form['choices']['Lesson_EmployeeID'], $name);
         if (!$available && ($surname = MpeiSchedule::teacherSurname($name)) !== '') {
             foreach (array_unique([$name, mb_convert_case($surname, MB_CASE_TITLE), $surname]) as $query) {
                 try {
@@ -368,6 +367,9 @@ final class BarsTrainingJournal
                     }
                 }
             }
+        }
+        if ($correcting && count($available) > 1) {
+            throw new ApiError(409, 'JOURNAL_TEACHER_MULTIPLE', 'Найдено несколько преподавателей. Выберите нужного в форме пары.');
         }
         return count($available) === 1 ? $available : [];
     }
@@ -441,7 +443,14 @@ final class BarsTrainingJournal
         $matches = BarsJournalSchedule::scheduledTeachers($teachers, $name);
         return count($matches) === 1 ? $matches : [];
     }
-    public function save(DateTimeImmutable $date, array $input): array
+    private function missingLesson(string $id, array $planned, array $existing): array
+    {
+        $comparison = BarsJournalSchedule::compare($this->checkableSchedule($planned), $existing);
+        $missing = array_column($comparison['days'][0]['missing'] ?? [], null, 'id');
+        return $missing[$id] ?? throw new ApiError(409, 'JOURNAL_CHANGED', 'Пара уже заполнена или расписание изменилось. Обновите журнал.');
+    }
+
+    public function save(DateTimeImmutable $date, array $input, array $planned = []): array
     {
         $existing = $this->day($date);
         $form = $this->readForm($date, $input, $existing);
@@ -452,10 +461,30 @@ final class BarsTrainingJournal
                 'Пара или список студентов изменились. Откройте форму заново.'
             );
         }
+        if (!$form['editing'] && !isset($input['sheet'], $input['type'], $input['time'])) {
+            $this->invalidChoice();
+        }
+        if (!$form['editing'] && ($input['attendanceReviewed'] ?? false) !== true) {
+            throw new ApiError(422, 'JOURNAL_REVIEW', 'Подтвердите посещаемость текущей пары.');
+        }
+        if (!empty($input['scheduledId'])) {
+            $lesson = $this->missingLesson($input['scheduledId'], $planned, $existing);
+            $chosen = [];
+            foreach (['AttendanceSheetID' => 'sheet', 'LessonTypeID' => 'type', 'LessonTimeID' => 'time'] as $field => $key) {
+                $id = $input[$key] ?? null;
+                if (!BarsLesson::number($id) || !isset($form['choices'][$field][$id])) {
+                    $this->invalidChoice();
+                }
+                $chosen[$field] = [$id => $form['choices'][$field][$id]];
+            }
+            if ($form['editing'] || in_array('', BarsJournalSchedule::choices($chosen, $lesson), true)) {
+                throw new ApiError(409, 'JOURNAL_CHANGED', 'Предмет, подгруппа, время или тип не совпадают с РУЗ.');
+            }
+        }
         $this->writeForm($date, $input, $form, $existing);
         return ['saved' => true, 'source' => 'bars'];
     }
-    public function sync(DateTimeImmutable $date, string $id, array $planned): array
+    public function sync(DateTimeImmutable $date, string $id, array $planned, ?string $confirmation): array
     {
         foreach ($planned as $lesson) {
             if ($lesson['id'] === $id && BarsJournalSchedule::hasUnassignedTeacher($lesson)) {
@@ -466,7 +495,9 @@ final class BarsTrainingJournal
             }
         }
         $day = $this->range($date, $date, withAbsences: true);
-        $comparison = BarsJournalSchedule::compare($planned, $day);
+        $result = BarsJournalSchedule::reconcile($this->checkableSchedule($planned), $day);
+        $planned = $result['schedule'];
+        $comparison = $result['comparison'];
         $missing = array_column($comparison['days'][0]['missing'] ?? [], null, 'id');
         if (!isset($missing[$id])) {
             return ['status' => 'exists'];
@@ -510,8 +541,19 @@ final class BarsTrainingJournal
                 'reason' => 'Отметки предыдущей пары не подтверждены. Проверьте посещаемость вручную.',
             ];
         }
-        $slot = BarsJournalSchedule::slotKey($lesson);
-        $parallel = count(array_filter($planned, static fn(array $row): bool => BarsJournalSchedule::slotKey($row) === $slot)) > 1;
+        // Даже точное совпадение предыдущей пары не доказывает явку на текущую.
+        $review = hash('sha256', json_encode([$id, $form['version'], $choice, $teachers, $absent], JSON_THROW_ON_ERROR));
+        if ($confirmation === null) {
+            $students = $this->publicForm($form)['students'];
+            $names = array_column(array_filter($students, static fn(array $row): bool => in_array($row['id'], $absent, true)), 'name');
+            return [
+                'status' => 'review', 'review' => $review, 'teacher' => implode(', ', $teachers),
+                'total' => count($students), 'absent' => $names,
+            ];
+        }
+        if (!hash_equals($review, $confirmation)) {
+            return ['status' => 'manual', 'reason' => 'Состав пары или отметки изменились. Проверьте их вручную.'];
+        }
         $this->writeForm(
             $date,
             $choice + [
@@ -519,19 +561,20 @@ final class BarsTrainingJournal
                 'teachers' => array_map(static fn($id): array => ['id' => $id], array_keys($teachers)),
             ],
             array_replace($form, ['teachers' => $teachers + $form['teachers']]),
-            $day,
-            parallel: $parallel
+            $day
         );
         return ['status' => 'created'];
     }
     public function checkableSchedule(array $planned): array
     {
-        if (
-            !array_filter(
-                $planned,
-                static fn(array $lesson): bool => BarsLesson::isTrainingPractice($lesson['title'])
-            )
-        ) {
+        foreach ($planned as &$row) {
+            if (empty($row['subgroup'])) {
+                $row['subgroup'] = BarsLesson::subgroup($row['title']);
+            }
+        }
+        unset($row);
+        if (!array_filter($planned, static fn(array $row): bool =>
+            BarsLesson::isTrainingPractice($row['title']) || !empty($row['subgroup']))) {
             return $planned;
         }
         try {
@@ -542,12 +585,24 @@ final class BarsTrainingJournal
             }
             throw $error;
         }
-        return $sheets ? array_values(
-            array_filter(
-                $planned,
-                static fn(array $lesson): bool => !BarsLesson::isTrainingPractice($lesson['title']) || BarsJournalSchedule::sheets($sheets, $lesson['title'])
-            )
-        ) : $planned;
+        if (!$sheets) {
+            return $planned;
+        }
+        $result = [];
+        foreach ($planned as $lesson) {
+            $matching = BarsJournalSchedule::sheets($sheets, $lesson['title']);
+            if (!$matching && BarsLesson::isTrainingPractice($lesson['title'])) {
+                continue;
+            }
+            if (!empty($lesson['subgroup']) && $matching) {
+                $lesson['separateSheet'] = (bool) array_filter($matching, BarsLesson::subgroup(...));
+                if (!$lesson['separateSheet'] && count($matching) === 1) {
+                    $lesson['sharedSheet'] = true;
+                }
+            }
+            $result[] = $lesson;
+        }
+        return $result;
     }
     private function retryPreviousMarks(DateTimeImmutable $date, string $start, array $day, array $form, array $expected): ?array
     {
@@ -572,7 +627,7 @@ final class BarsTrainingJournal
     {
         $earlier = array_filter($day, static fn(array $row): bool => $row['start'] < $start);
         if (!$earlier) {
-            return $expected ? null : [];
+            return null;
         }
         $latest = max(array_column($earlier, 'start'));
         $expected = array_filter($expected, static fn(array $row): bool => $row['start'] >= $latest);
@@ -620,7 +675,10 @@ final class BarsTrainingJournal
                     }
                     $person = array_key_first($matches);
                 }
-                array_push($absent, ...$people[$person] ?? []);
+                if (!isset($people[$person])) {
+                    return null;
+                }
+                array_push($absent, ...$people[$person]);
             }
         }
         return array_values(array_unique($absent));
@@ -662,27 +720,29 @@ final class BarsTrainingJournal
         array $input,
         array $form,
         array $existing,
-        bool $parallel = false,
         bool $preserveTheme = false,
     ): void {
         $choices = $form['choices'];
-        $inSlot = null;
         $time = $input['time'] ?? ($form['editing'] ? $form['time'] : '');
         if (!BarsLesson::number($time) || !isset($choices['LessonTimeID'][$time])) {
             $this->invalidChoice();
         }
-        if (!$form['editing']) {
-            if (!isset($choices['AttendanceSheetID'][$form['sheet']])) {
-                BarsLesson::invalid();
-            }
-            preg_match('/\d{2}:\d{2}/', $choices['LessonTimeID'][$time], $start);
-            if (!$start) {
-                BarsLesson::invalid();
-            }
-            $title = BarsLesson::subjectKey($choices['AttendanceSheetID'][$form['sheet']]);
-            $type = BarsJournalSchedule::typeKey($choices['LessonTypeID'][$form['type']]);
-            $inSlot = static fn(array $lesson): bool => $lesson['start'] === $start[0] && BarsLesson::subjectKey($lesson['title']) === $title && (!$parallel || BarsLesson::isSharedJournalSubject($title) || BarsJournalSchedule::typeKey($lesson['type']) === $type);
-            if (array_filter($existing, $inSlot)) {
+        $sheetTitle = $choices['AttendanceSheetID'][$form['sheet']] ?? '';
+        $typeLabel = $choices['LessonTypeID'][$form['type']] ?? '';
+        if (!$sheetTitle || !$typeLabel || !preg_match_all('/\d{2}:\d{2}/', $choices['LessonTimeID'][$time], $times)) {
+            BarsLesson::invalid();
+        }
+        $title = BarsLesson::subjectKey($sheetTitle);
+        $subgroup = BarsLesson::subgroup($sheetTitle);
+        $type = BarsJournalSchedule::typeKey($typeLabel);
+        // Преподаватель может измениться при замене, поэтому проверяем реквизиты самой пары.
+        $inSlot = static fn(array $row): bool => $row['start'] === $times[0][0]
+            && BarsLesson::subjectKey($row['title']) === $title
+            && BarsJournalSchedule::typeKey($row['type']) === $type
+            && ($subgroup === '' || empty($row['subgroup']) || $row['subgroup'] === $subgroup);
+        $lessonId = (string) ($input['lessonId'] ?? '');
+        foreach ($existing as $row) {
+            if ((string) $row['id'] !== $lessonId && $inSlot($row)) {
                 throw new ApiError(409, 'BARS_LESSON_EXISTS', 'Эта пара уже есть в журнале БАРС.');
             }
         }
@@ -727,6 +787,9 @@ final class BarsTrainingJournal
         ) {
             $this->invalidChoice();
         }
+        if (BarsLesson::isClosed($choices['LessonInfoStatusID'][$status] ?? '')) {
+            $this->invalidChoice();
+        }
         $fields = array_replace(
             $form['hidden'],
             [
@@ -736,10 +799,7 @@ final class BarsTrainingJournal
                 'LessonTypeID' => $form['type'],
                 'Theme' => $preserveTheme ? $form['theme'] : Input::text($input + ['theme' => $form['theme']], 'theme', 200, false),
                 'Lesson_EmployeeID' => $this->teacherIds(
-                    $input['teachers'] ?? array_map(
-                        static fn(string $id): array => ['id' => $id],
-                        array_keys($form['teachers'])
-                    ),
+                    $input['teachers'] ?? null,
                     $form['teachers'] + $choices['Lesson_EmployeeID']
                 ),
                 'LessonInfoStatusID' => $status,
@@ -749,22 +809,50 @@ final class BarsTrainingJournal
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $fields);
         } catch (ApiError $error) {
-            if ($inSlot === null || $error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
+            if ($form['editing'] || $error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
                 throw $error;
             }
-            try {
-                $after = $this->day($date);
-            } catch (ApiError) {
-                throw $error;
+        }
+        $after = $this->range($date, $date, withAbsences: true);
+        $matches = array_filter($after, static fn(array $row): bool =>
+            $inSlot($row) && ($lessonId === '' || (string) $row['id'] === $lessonId)
+            && (!isset($times[0][1]) || $times[0][1] === $row['end'])
+            && ($subgroup === '' || $row['subgroup'] === $subgroup)
+            && (!isset($row['attendanceCount']['absent']) || $row['attendanceCount']['absent'] === count($marks)));
+        $unconfirmed = new ApiError(502, 'BARS_WRITE_UNCONFIRMED', 'Не удалось подтвердить пару и отметки. Обновите журнал перед повтором.');
+        if (count($matches) !== 1) {
+            throw $unconfirmed;
+        }
+        $saved = reset($matches);
+        if ($saved['editable']) {
+            // Одинаковое количество пропусков ещё не означает, что отмечены те же студенты.
+            $actual = $this->readForm($date, ['lessonId' => $saved['id']], $after);
+            if ($actual['sheet'] !== $form['sheet'] || $actual['type'] !== $form['type'] || $actual['time'] !== (string) $time) {
+                throw $unconfirmed;
             }
-            if (!array_filter($after, $inSlot)) {
-                throw new ApiError(
-                    502,
-                    'BARS_WRITE_UNCONFIRMED',
-                    'После отправки пара не появилась в журнале БАРС.',
-                    ['retryAllowed' => true]
-                );
+            $teachers = array_fill_keys($fields['Lesson_EmployeeID'], true);
+            if (array_fill_keys(array_keys($actual['teachers']), true) != $teachers) {
+                throw new ApiError(502, 'JOURNAL_TEACHER_UNCONFIRMED', 'БАРС не подтвердил список преподавателей. Обновите журнал.');
             }
+            $students = $this->publicForm($actual)['students'];
+            $absences = array_column(array_filter($students, static fn(array $student): bool => $student['absent']), 'id');
+            if (array_fill_keys($absences, true) != $marks) {
+                throw $unconfirmed;
+            }
+            return;
+        }
+
+        // Для закрытой записи доступны только сведения из списка. Форму редактирования не открываем.
+        $absences = $saved['absences'];
+        if (!$absences['complete']) {
+            throw $unconfirmed;
+        }
+        $expected = array_filter($this->publicForm($form)['students'], static fn(array $student): bool => isset($marks[$student['id']]));
+        $normalize = static fn(string $name): string => BarsLesson::titleKey($name);
+        $expectedNames = array_map($normalize, array_column($expected, 'name'));
+        $actualNames = array_map($normalize, array_column($absences['items'], 'name'));
+        if (array_count_values($expectedNames) != array_count_values($actualNames)) {
+            throw $unconfirmed;
         }
     }
     private function createPath(): string
@@ -773,7 +861,14 @@ final class BarsTrainingJournal
     }
     private function upstreamForm(string $path): array
     {
-        return BarsLesson::form($this->client->journalPage($path, $this->referer), $path, $this->journal);
+        if ($path === $this->createPath() && $this->creation !== null) {
+            return $this->creation;
+        }
+        $result = BarsLesson::form($this->client->journalPage($path, $this->referer), $path, $this->journal);
+        if ($path === $this->createPath()) {
+            $this->creation = $result;
+        }
+        return $result;
     }
     private function readForm(
         DateTimeImmutable $date,

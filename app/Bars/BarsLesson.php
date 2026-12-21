@@ -72,8 +72,16 @@ final class BarsLesson
             ) {
                 self::invalid();
             }
-            $badge = $page->query('.//span[contains(concat(" ", normalize-space(@class), " "), " badge ")]', $row)->item(0);
-            $status = $badge ? BarsHtml::text($badge) : '';
+            $status = '';
+            foreach ($page->query('.//span[contains(concat(" ", normalize-space(@class), " "), " badge ")]', $row) as $badge) {
+                $label = BarsHtml::text($badge);
+                if ($status === '' || self::isUnderReview($label) || self::isClosed($label)) {
+                    $status = $label;
+                }
+                if (self::isClosed($label)) {
+                    break;
+                }
+            }
             $closed = self::isClosed($status);
             $operations = [];
             foreach (
@@ -95,6 +103,7 @@ final class BarsLesson
                 'date' => $day,
                 'slot' => (int) $slot,
                 'title' => trim($title),
+                'subgroup' => self::subgroup($title),
                 'start' => $start,
                 'end' => $end,
                 'type' => trim($type),
@@ -121,7 +130,7 @@ final class BarsLesson
         $total = $pager && preg_match('/из\s+(\d+)/u', BarsHtml::text($pager), $match) ? (int) $match[1] : null;
         return ['items' => array_values($lessons), 'next' => $next, 'total' => $total];
     }
-    private static function isClosed(string $status): bool
+    public static function isClosed(string $status): bool
     {
         return in_array(self::titleKey($status), ['согласовано', 'закрыто'], true);
     }
@@ -433,9 +442,17 @@ final class BarsLesson
         $title = preg_replace('/\s*\((?:зач[её]т|экзамен|защита).*$/ui', '', $title);
         return str_replace('ё', 'е', mb_strtolower(trim(preg_replace('/\s+/u', ' ', $title), ' .')));
     }
+    // Считываем только явно подписанную подгруппу. Номер в названии курса не является подгруппой.
+    private const SUBGROUP = '/(?:\s+|[,(\[]\s*)(?:подгруппа|п\s*\/\s*г\.?)\s*№?\s*(\d+)\s*[)\]]?$/uiD';
+
+    public static function subgroup(string $title): string
+    {
+        return preg_match(self::SUBGROUP, self::titleKey($title), $parts) ? (string) (int) $parts[1] : '';
+    }
+
     public static function subjectKey(string $title): string
     {
-        $key = self::titleKey($title);
+        $key = rtrim(preg_replace(self::SUBGROUP, '', self::titleKey($title)), " ,");
         return match (true) {
             in_array(
                 $key,

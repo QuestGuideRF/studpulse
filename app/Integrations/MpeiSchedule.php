@@ -183,7 +183,11 @@ final class MpeiSchedule
             trim($name)
         );
         preg_match_all('/\p{L}+(?:-\p{L}+)?/u', str_replace('ё', 'е', mb_strtolower($name)), $words);
-        return $words[0];
+        $parts = $words[0];
+        if (count($parts) === 3 && mb_strlen($parts[0]) === 1 && mb_strlen($parts[1]) === 1 && mb_strlen($parts[2]) > 1) {
+            return [$parts[2], $parts[0], $parts[1]];
+        }
+        return $parts;
     }
     public static function sameTeacher(string $left, string $right): bool
     {
