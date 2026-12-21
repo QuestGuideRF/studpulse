@@ -36,7 +36,7 @@ $journalQueries = [
 ];
 $journalOperations = [
     '/headman/classes' => 'Подтверждённая группа и период журнала БАРС. Параметр drafts=1 возвращает до 1000 сохранённых локальных черновиков с актуальными отметками.',
-    '/headman/bars/day' => 'Занятия БАРС за московский день. id, slot, teacher, attendanceCount, absences и agreement относятся к журналу. agreement принимает agreed, pending или null. Редактируемая пара содержит краткосрочный openKey. В schedule возвращается план РУЗ или null. Только однозначно связанная запись содержит scheduledId и room из РУЗ. При известном плановом преподавателе доступны scheduledTeacher и teacherMismatch.',
+    '/headman/bars/day' => 'Занятия БАРС за московский день. id, slot, teacher, attendanceCount, absences и agreement относятся к журналу. agreement принимает agreed, pending или null. Редактируемая пара содержит краткосрочный openKey. В schedule возвращается план РУЗ или null. Только однозначно связанная запись содержит scheduledId и room из РУЗ. При известном плановом преподавателе доступны scheduledTeacher и teacherMismatch. missingIds содержит идентификаторы недостающих занятий по правилам проверки периода.',
     '/headman/bars/form' => 'Форма редактирования записанной пары (lessonId) или создания пары из РУЗ (scheduledId). Совместимый режим view=1 возвращает отметки из списка занятий БАРС.',
     '/headman/bars/attendance' => 'Пропуски по занятиям за день. absences.complete показывает, совпадает ли список с указанным БАРС числом отсутствующих.',
     '/headman/bars/teachers' => 'Поиск преподавателя по фамилии или ФИО в БАРС.',
@@ -44,7 +44,7 @@ $journalOperations = [
     '/headman/bars/correct-teacher' => 'Повторно сверяет одну пару с РУЗ и сохраняет однозначно найденного преподавателя в БАРС.',
     '/headman/bars/sync-subjects' => 'Названия предметов из расписания группы за указанный период. Возвращает items со списком строк для выбора перед синхронизацией.',
     '/headman/bars/save' => 'Создание пары или изменение отметок. Сначала получите форму и её version. Для изменения передайте lessonId и полный список идентификаторов отсутствующих. Пустой список означает, что все присутствуют.',
-    '/headman/bars/sync' => 'Добавление одной недостающей пары из РУЗ. Передайте date и scheduledId из результата проверки. Возможные статусы результата created, exists, skipped и manual.',
+    '/headman/bars/sync' => 'Добавление одной недостающей пары из РУЗ. Передайте date и scheduledId из результата проверки. Возможные статусы результата review, created, exists, skipped и manual.',
     '/headman/bars/delete' => 'Удаление указанной пары и её отметок из БАРС. Требуется разрешение на удаление в журнале БАРС.',
 ];
 foreach (
@@ -261,11 +261,11 @@ foreach (
         }
     }
     if ($route === '/grades') {
-        $op['description'] = 'Ведомость БАРС. В details.subjects возможен exam_auto со статусом notice (метка ПА), available (проверенная форма, offer и необязательная grade), accepted или unknown. Только available допускает подтверждение. fresh=1 запрашивает актуальную ведомость.';
+        $op['description'] = 'Ведомость БАРС. В details.subjects возможен exam_auto со статусом notice (метка ПА), available (проверенная форма, offer, grade и until), accepted, declined, unavailable или unknown. Только available допускает отправку решения. fresh=1 запрашивает актуальную ведомость.';
     }
     if ($route === '/grades/auto') {
         $op['security'] = [['cookieAuth' => []]];
-        $op['description'] = 'Подтверждение автомата по актуальному предложению своего профиля. Без проверенной формы БАРС операция недоступна (409). Успешный ответ содержит confirmed=true после проверки ведомости и сокращённые grades. Повторная квитанция может не содержать grades. При неизвестном результате проверьте GET /grades?fresh=1 без повторной отправки.';
+        $op['description'] = 'Принятие или отказ от автомата по актуальному предложению своего профиля. Перед отказом требуется явное подтверждение пользователя. Без проверенной формы БАРС операция недоступна (409). Успешный ответ содержит confirmed=true после проверки ведомости и сокращённые grades. Повторная квитанция может не содержать grades. При неизвестном результате проверьте GET /grades?fresh=1 без повторной отправки.';
     }
     if ($route === '/attendance/qr') {
         $op['security'] = [['cookieAuth' => []]];
@@ -521,8 +521,8 @@ foreach (
             $hash = ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'];
             $op['requestBody']['content']['application/json']['schema'] = [
                 'type' => 'object', 'additionalProperties' => false,
-                'required' => ['courseId', 'offer', 'confirm'],
-                'properties' => ['courseId' => $hash, 'offer' => $hash, 'confirm' => ['const' => true]],
+                'required' => ['courseId', 'offer', 'decision', 'confirm'],
+                'properties' => ['courseId' => $hash, 'offer' => $hash, 'decision' => ['enum' => ['accept', 'decline']], 'confirm' => ['const' => true]],
             ];
         }
         if ($route === '/attendance/qr') {
@@ -1187,18 +1187,22 @@ $schemas = [
     ],
     'JournalSave' => [
         'type' => 'object',
-        'required' => ['date', 'version', 'absent'],
+        'required' => ['date', 'version', 'absent', 'teachers'],
+        'if' => ['not' => ['required' => ['lessonId']]],
+        'then' => ['required' => ['sheet', 'type', 'time', 'attendanceReviewed'], 'properties' => ['attendanceReviewed' => ['const' => true]]],
         'properties' => [
             'date' => $journalDate,
             'lessonId' => $barsLessonId,
             'version' => $ruzLessonId,
+            'scheduledId' => $ruzLessonId,
+            'attendanceReviewed' => ['type' => 'boolean', 'description' => 'При создании обязательно true после проверки отметок.'],
             'sheet' => $barsLessonId,
             'time' => $barsLessonId,
             'type' => $barsLessonId,
             'status' => $barsLessonId,
             'theme' => ['type' => 'string', 'maxLength' => 200],
             'teachers' => [
-                'type' => 'array',
+                'type' => 'array', 'minItems' => 1, 'maxItems' => 8,
                 'items' => [
                     'type' => 'object',
                     'required' => ['id'],
@@ -1214,8 +1218,8 @@ $schemas = [
     'JournalSync' => [
         'type' => 'object',
         'required' => ['date', 'scheduledId'],
-        'description' => 'При переносе используются подтверждённые отметки предыдущей пары. При отсутствии подтверждения результат manual без записи в БАРС.',
-        'properties' => ['date' => $journalDate, 'scheduledId' => $ruzLessonId],
+        'description' => 'Без review возвращает предложение отметок. После проверки пользователем отправьте review с новым ключом идемпотентности.',
+        'properties' => ['date' => $journalDate, 'scheduledId' => $ruzLessonId, 'review' => $ruzLessonId],
     ],
     'JournalDelete' => [
         'type' => 'object',
@@ -1605,8 +1609,11 @@ $gradesSchema = [
 foreach ([
     'grades' => $gradesSchema,
     'grades/auto' => [
-        'type' => 'object', 'required' => ['confirmed'],
-        'properties' => ['confirmed' => ['const' => true], 'grades' => $gradesSchema],
+        'type' => 'object', 'required' => ['confirmed', 'decision'],
+        'properties' => [
+            'confirmed' => ['const' => true], 'decision' => ['enum' => ['accept', 'decline']],
+            'grades' => $gradesSchema,
+        ],
     ],
     'session' => [
         'type' => 'object', 'required' => ['user', 'csrf'],
@@ -1645,7 +1652,7 @@ $export['responses']['200']['content']['application/json']['schema'] = [
 ];
 unset($export);
 $paths['/api/v1/mail/inbox']['get']['description'] = 'Поиск по заголовкам ограничен 400 письмами за запрос. Параметр scan=1 поддерживается для совместимости. Передайте nextScan как after для продолжения с теми же фильтрами, в том числе после пустой порции.';
-$paths['/api/v1/notifications']['get']['description'] = 'При counts=1 поле unread содержит счётчики и последние уведомления.';
+$paths['/api/v1/notifications']['get']['description'] = 'Ответ содержит categories и destination для записей ленты. При counts=1 поле unread содержит счётчики и последние уведомления.';
 $paths['/api/v1/market/home']['get']['description'] = 'При include=catalog возвращает также catalog с фильтрами и пагинацией /market/listings. При categories=0 справочник не включается.';
 $paths['/api/v1/sync/refresh']['post']['requestBody']['content']['application/json']['schema'] = [
     'type' => 'object', 'properties' => ['view' => ['type' => 'string', 'enum' => ['cards']]],
@@ -1659,7 +1666,7 @@ echo json_encode(
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '129',
+            'version' => '130',
             'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
         ],
         'servers' => [['url' => '/']],
