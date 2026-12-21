@@ -61,18 +61,20 @@ final class Notices
         'bars_other' => 'Прочее в БАРС', 'schedule_change' => 'Расписание', 'control_reminder' => 'Контрольные мероприятия',
         'market' => 'СтудМаркет', 'material' => 'Материалы', 'push_test' => 'Проверка доставки', 'mpei_mail' => 'Почта МЭИ',
     ];
-
     private static function eventKey(string $type, array $identity): string
     {
         return $type . ':' . hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
     }
-
     /** Одна и та же ссылка для ленты и Push. Параметры письма не передаются push-сервису. */
     public static function destination(array $entry): ?array
     {
         $type = $entry['type'];
         $target = $entry['related_type'] ?? '';
         $id = rawurlencode($entry['related_id'] ?? '');
+        $date = $type === 'journal' ? ($entry['journal_date'] ?? $id) : $id;
+        $dateQuery = is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)
+            && checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))
+            ? 'date=' . $date : '';
         if ($type === 'market') {
             return match ($target) {
                 'marketReports' => ['/market/admin?tab=reports', 'Открыть жалобы СтудМаркета'],
@@ -91,25 +93,30 @@ final class Notices
         return match (true) {
             $type === 'material' => ['/materials/' . $id, 'Открыть материал'],
             $target === 'homework' => ['/homework/' . $id, 'Открыть задание'],
-            $type === 'journal' => ['/headman?view=past', 'Открыть журнал'],
+            $type === 'journal' => ['/headman?view=past' . ($dateQuery !== '' ? '&' . $dateQuery : ''), 'Открыть журнал'],
             $type === 'announcement' => ['/notifications?type=announcement', 'Объявления'],
             in_array($type, ['bars_grade', 'bars_grade_change', 'bars_retake'], true) => ['/grades', 'Оценки'],
             $type === 'bars_absence' => ['/attendance', 'Пропуски'],
-            $type === 'control_reminder' && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $id) => ['/schedule?date=' . $id, 'Расписание'],
-            in_array($type, ['schedule_change', 'control_reminder'], true) => ['/schedule', 'Расписание'],
+            in_array($type, ['schedule_change', 'control_reminder'], true)
+                => ['/schedule' . ($dateQuery !== '' ? '?' . $dateQuery : ''), 'Расписание'],
             str_starts_with($type, 'bars_') && in_array($target, array_column(self::SECTIONS, 0), true)
                 => ['/bars?section=' . rawurlencode($target), 'Открыть в кабинете БАРС'],
             default => null,
         };
     }
-
+    public static function journalDateSql(): string
+    {
+        return "CASE WHEN n.type='journal' THEN (
+            SELECT DATE_FORMAT(CONVERT_TZ(d.payload_json->>'$.start_at','+00:00','+03:00'),'%Y-%m-%d')
+            FROM headman_class_drafts d WHERE d.id=n.related_id
+        ) ELSE NULL END";
+    }
     public static function testPush(string $user, string $device, string $operation): void
     {
         self::enqueue($user, 'push_test', 'Проверка уведомлений', 'StudPulse отправляет уведомления на это устройство',
             'pushSubscription', $device, self::eventKey('push-test', [$device, $operation]),
             expiresAt: gmdate('Y-m-d H:i:s', time() + 3600));
     }
-
     public static function mail(string $user, string $mailbox, int $validity, array $items): int
     {
         if (!$items) {
@@ -130,7 +137,6 @@ final class Notices
         }
         return self::enqueueMany($user, $notices);
     }
-
     public static function schedule(string $user, string $group, array $previous, array $days): void
     {
         $notices = [];
@@ -146,7 +152,6 @@ final class Notices
         }
         self::enqueueMany($user, $notices);
     }
-
     public static function section(string $user, string $resource, array $previous, array $values, string $revision): void
     {
         [$section, $type, $title] = self::SECTIONS[$resource];
@@ -163,7 +168,6 @@ final class Notices
         }
         self::enqueueMany($user, $notices);
     }
-
     public static function control(array $event, string $time, string $room, string $date, string $scope, string $expires): array
     {
         return [
@@ -171,7 +175,6 @@ final class Notices
             implode(' · ', array_filter([$time, $room])), $date, 'control-week:' . $scope . ':' . $event['id'], $expires,
         ];
     }
-
     private static function gradeTitle(array $entry): string
     {
         $value = $entry['value'];
@@ -231,7 +234,6 @@ final class Notices
         }
         self::enqueueMany($user, $notices);
     }
-
     public static function order(array $o, ?string $actor, string $event, ?string $recipient, string $id): void
     {
         $title = match ($event) {
@@ -255,7 +257,6 @@ final class Notices
         }
         self::marketFor($recipients, $title, $target, $o['id'], $id);
     }
-
     public static function marketDeadlines(): void
     {
         foreach (['customer_user_id', 'performer_user_id'] as $field) {
@@ -268,7 +269,6 @@ final class Notices
                 ORDER BY o.due_at,o.id LIMIT 100");
         }
     }
-
     private static function enqueue(
         string $recipient,
         string $type,
@@ -397,6 +397,8 @@ final class Notices
     /** Сверяет завтрашние напоминания после сопоставления занятия для каждого получателя. */
     public static function syncControlReminders(array $recipients, array $notices): int
     {
+        $recipients = array_values(array_unique($recipients));
+        sort($recipients, SORT_STRING);
         $byRecipient = [];
         foreach ($notices as $notice) {
             $byRecipient[$notice[0]][$notice[4]] = $notice;
@@ -410,12 +412,12 @@ final class Notices
                     $keys += $byRecipient[$user] ?? [];
                 }
                 $keys = array_keys($keys);
-                $activeKeys = $keys ? ' OR dedupe_key IN (' . implode(',', array_fill(0, count($keys), '?')) . ')' : '';
+                $activeKeys = $keys ? " OR SUBSTRING_INDEX(dedupe_key,':',4) IN (" . implode(',', array_fill(0, count($keys), '?')) . ')' : '';
                 $current = DB::all(
-                    "SELECT id,recipient_user_id,dedupe_key,title,body,related_id,expires_at FROM notifications
+                    "SELECT id,recipient_user_id,dedupe_key,title,body,related_id,expires_at,deleted_at FROM notifications
                     WHERE type='control_reminder' AND recipient_user_id IN ($parameters)
                     AND (created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)$activeKeys)
-                    ORDER BY CHAR_LENGTH(dedupe_key),id FOR UPDATE",
+                    ORDER BY deleted_at IS NULL,CHAR_LENGTH(dedupe_key),id FOR UPDATE",
                     [...$batch, ...$keys]
                 );
                 $pending = $expired = [];
@@ -427,11 +429,14 @@ final class Notices
                     $candidate = $byRecipient[$user][$key] ?? null;
                     if ($candidate !== null) {
                         unset($byRecipient[$user][$key]);
+                        if ($row['deleted_at'] !== null) {
+                            continue;
+                        }
                         if ($row['dedupe_key'] !== $key || $row['title'] !== $candidate[1] || $row['body'] !== $candidate[2]
                             || $row['related_id'] !== $candidate[3] || substr($row['expires_at'] ?? '', 0, 19) !== $candidate[5]) {
                             $pending[] = [$row['id'], ...$candidate];
                         }
-                    } elseif ($row['expires_at'] > $now) {
+                    } elseif ($row['deleted_at'] === null && $row['expires_at'] > $now) {
                         $expired[] = $row['id'];
                     }
                 }
@@ -453,9 +458,13 @@ final class Notices
                     $affected += DB::run(
                         "INSERT INTO notifications(id,recipient_user_id,type,title,body,related_type,related_id,dedupe_key,expires_at)
                         VALUES $values AS incoming ON DUPLICATE KEY UPDATE
-                        created_at=IF(notifications.related_id<=>incoming.related_id,notifications.created_at,UTC_TIMESTAMP(6)),
-                        dedupe_key=incoming.dedupe_key,title=incoming.title,body=incoming.body,
-                        related_id=incoming.related_id,expires_at=incoming.expires_at",
+                        created_at=IF(notifications.deleted_at IS NOT NULL OR notifications.related_id<=>incoming.related_id,
+                            notifications.created_at,UTC_TIMESTAMP(6)),
+                        dedupe_key=IF(notifications.deleted_at IS NULL,incoming.dedupe_key,notifications.dedupe_key),
+                        title=IF(notifications.deleted_at IS NULL,incoming.title,notifications.title),
+                        body=IF(notifications.deleted_at IS NULL,incoming.body,notifications.body),
+                        related_id=IF(notifications.deleted_at IS NULL,incoming.related_id,notifications.related_id),
+                        expires_at=IF(notifications.deleted_at IS NULL,incoming.expires_at,notifications.expires_at)",
                         array_merge(...$rows)
                     )->rowCount();
                 }
@@ -473,21 +482,18 @@ final class Notices
         };
         self::marketFor([$owner], $title, 'marketListing', $id, $action . ':' . $revision);
     }
-
     public static function marketAccess(string $user, string $action, string $actor, string $operation): void
     {
         $title = $action === 'role' ? 'Изменены права в СтудМаркете' : 'Изменён доступ к СтудМаркету';
         $event = self::eventKey('access', [$actor, $operation, $action]);
         self::marketFor([$user], $title, 'marketSettings', $user, $event);
     }
-
     public static function reports(string $id, string $kind): void
     {
         $admins = array_column(DB::all("SELECT user_id FROM market_members WHERE role IN ('admin','moderator') AND blocked=0"), 'user_id');
         self::marketFor([...$admins, Config::get('MARKET_OWNER_ID')], 'Несколько жалоб на один объект',
             'marketReports', $id, $kind . ':' . gmdate('Y-m-d'));
     }
-
     /** @param list<string|null> $recipients */
     private static function marketFor(array $recipients, string $title, string $target, string $id, string $event): void
     {
@@ -627,7 +633,7 @@ final class Notices
                 AND (n.dedupe_key NOT LIKE 'market-new:%' OR pref.preferences->>'$.notifications.marketNewTasks'='true')))
             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,$preference)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true'
             AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
-            AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
+            AND n.deleted_at IS NULL AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
             AND $materials AND $controls
             AND (n.related_type<>'homework' OR n.related_type IS NULL OR EXISTS (
                 SELECT 1 FROM homework h WHERE h.id=n.related_id AND h.deleted_at IS NULL
@@ -681,7 +687,8 @@ final class Notices
                 $entries = DB::all(
                     "SELECT p.id AS device_id,p.session_id,p.endpoint_ciphertext,p.keys_encrypted,
                     COALESCE(pref.preferences->>'$.notifications.pushDetails','true')='true' AS details_allowed,
-                    n.id,n.type,n.title,n.body,n.related_type,n.related_id,n.dedupe_key,n.recipient_user_id$mailCount
+                    n.id,n.type,n.title,n.body,n.related_type,n.related_id,n.dedupe_key,n.recipient_user_id,"
+                    . self::journalDateSql() . " AS journal_date$mailCount
                     $eligible AND p.id=? ORDER BY n.created_at,n.id LIMIT 8",
                     [$id]
                 );

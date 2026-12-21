@@ -435,9 +435,9 @@ final class ControlAssessments
         $notices = $recipients = [];
         foreach ($groups as $key => $members) {
             $scope = $members[0];
-            array_push($recipients, ...array_column($members, 'user_id'));
             $events = self::events($scope, $plans[$key] ?? []);
-            if (!$events || !array_filter(array_column($members, 'reminders'))) {
+            $needsNotices = $events && array_filter(array_column($members, 'reminders'));
+            if (!$needsNotices && !array_filter(array_column($members, 'active_reminder'))) {
                 continue;
             }
             try {
@@ -445,8 +445,12 @@ final class ControlAssessments
             } catch (ApiError) {
                 continue;
             }
-            if (!empty($schedule->details['stale'])
+            if (!empty($schedule->details['stale']) || empty($schedule->details['dayObservedAt'][$date])
                 || BarsGroupCode::key($schedule->details['group'] ?? '') !== BarsGroupCode::key($scope['canonical_code'])) {
+                continue;
+            }
+            array_push($recipients, ...array_column($members, 'user_id'));
+            if (!$needsNotices) {
                 continue;
             }
             $aliases = GroupRatingReport::subjectIds($catalogs[$key] ?? []);

@@ -74,7 +74,8 @@ try {
             [],
         ],
         [
-            'DELETE FROM notifications WHERE created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 90 DAY)',
+            "DELETE FROM notifications WHERE created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 90 DAY)
+             AND (type<>'control_reminder' OR deleted_at IS NULL)",
             [],
         ],
         [

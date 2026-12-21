@@ -94,12 +94,16 @@ final class GroupRating
                 WHERE " . self::MEMBER_DATES . " AND (? IS NULL OR m.user_id=?)
             )
             SELECT m.*,p.preferences->'$.subgroups' AS subgroups,
-                COALESCE(p.preferences->>'$.notifications.controlReminders','true')='true' AS reminders
+                COALESCE(p.preferences->>'$.notifications.controlReminders','true')='true' AS reminders,
+                EXISTS (SELECT 1 FROM notifications n WHERE n.recipient_user_id=m.user_id
+                    AND n.type='control_reminder' AND n.deleted_at IS NULL AND n.expires_at>UTC_TIMESTAMP(6)) AS active_reminder
             FROM members m LEFT JOIN user_preferences p ON p.user_id=m.user_id
             WHERE ? BETWEEN m.begins_at AND m.ends_at
             AND NOT EXISTS (SELECT 1 FROM members peer WHERE peer.user_id=m.user_id
                 AND (peer.group_id<>m.group_id OR peer.term_id<>m.term_id))
-            AND EXISTS (SELECT 1 FROM km WHERE group_id=m.group_id AND term_id=m.term_id)",
+            AND (EXISTS (SELECT 1 FROM km WHERE group_id=m.group_id AND term_id=m.term_id)
+                OR EXISTS (SELECT 1 FROM notifications n WHERE n.recipient_user_id=m.user_id
+                    AND n.type='control_reminder' AND n.deleted_at IS NULL AND n.expires_at>UTC_TIMESTAMP(6)))",
             [$user, $user, $day]
         );
     }

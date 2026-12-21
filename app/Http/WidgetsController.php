@@ -733,7 +733,8 @@ final class WidgetsController
         $bodyColumn = $withBody ? 'n.body,' : '';
         $rows = DB::all(
             "SELECT n.id,n.type,n.title,$bodyColumn n.created_at,n.related_type,n.related_id FROM notifications n
-            WHERE n.recipient_user_id=? AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6)) AND n.type NOT IN ('mpei_mail','journal')
+            WHERE n.recipient_user_id=? AND n.deleted_at IS NULL
+                AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6)) AND n.type NOT IN ('mpei_mail','journal')
                 AND " . Notices::materialVisible('n', 'n.recipient_user_id') . "
                 AND " . Notices::controlVisible('n') . "
             ORDER BY n.created_at DESC,n.id DESC LIMIT 30",
@@ -748,7 +749,7 @@ final class WidgetsController
             $target = match ($row['related_type']) {
                 'material' => $row['related_id'] ? '/materials/' . $row['related_id'] : '/library',
                 'homework' => $row['related_id'] ? '/homework/' . $row['related_id'] : '/homework',
-                default => $this->notificationLink($row['type']),
+                default => Notices::destination($row)[0] ?? $this->notificationLink($row['type']),
             };
             $item = [
                 'id' => $row['id'],

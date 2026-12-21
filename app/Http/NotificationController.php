@@ -34,7 +34,7 @@ final class NotificationController
             $where .= ' AND n.read_at IS NULL';
         }
         $rows = DB::all(
-            "SELECT n.* FROM notifications n WHERE $where ORDER BY n.created_at DESC,n.id DESC LIMIT " . ($limit + 1),
+            "SELECT n.*," . Notices::journalDateSql() . " AS journal_date FROM notifications n WHERE $where ORDER BY n.created_at DESC,n.id DESC LIMIT " . ($limit + 1),
             $params
         );
         $more = count($rows) > $limit;
@@ -56,6 +56,7 @@ final class NotificationController
                 }
             }
             $row['destination'] = Notices::destination($row);
+            unset($row['journal_date'], $row['deleted_at']);
         }
         unset($row);
         $result = ['items' => $rows, 'categories' => Notices::CATEGORIES, 'nextCursor' => $more ? end($rows)['id'] : null];
@@ -98,7 +99,7 @@ final class NotificationController
         $recent = static fn(string $type): string => "SELECT id,type,title,body,dedupe_key,created_at FROM notifications
             WHERE recipient_user_id=? AND read_at IS NULL AND $type
                 AND created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 15 MINUTE)
-                AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6))
+                AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP(6))
             ORDER BY created_at DESC,id DESC LIMIT 5";
         $preview = $recent("type IN ('bars_grade','bars_retake','bars_grade_change')");
         $params[] = $user;
@@ -145,11 +146,12 @@ final class NotificationController
         }
         return $result;
     }
-    private function visible(Auth $a): array
+    private function visible(Auth $a, bool $includeExpired = false): array
     {
         $mail = $a->apiToken ? " AND n.type NOT IN ('mpei_mail','market')" : '';
+        $active = $includeExpired ? "" : " AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))";
         return [
-            "n.recipient_user_id=? AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
+            "n.recipient_user_id=? AND n.deleted_at IS NULL$active
             AND " . Notices::materialVisible('n', 'n.recipient_user_id') . "
             AND " . Notices::controlVisible('n') . "
             AND (n.type<>'journal' OR EXISTS(SELECT 1 FROM headman_class_drafts d
@@ -174,9 +176,9 @@ final class NotificationController
     public function delete(Auth $a, string $id): array
     {
         $a->browserOnly();
-        [$where, $params] = $this->visible($a);
+        [$where, $params] = $this->visible($a, includeExpired: true);
         DB::run(
-            "UPDATE notifications n SET n.expires_at=UTC_TIMESTAMP(6),n.read_at=COALESCE(n.read_at,UTC_TIMESTAMP(6))
+            "UPDATE notifications n SET n.deleted_at=UTC_TIMESTAMP(6),n.read_at=COALESCE(n.read_at,UTC_TIMESTAMP(6))
             WHERE n.id=? AND $where",
             [$id, ...$params]
         );
