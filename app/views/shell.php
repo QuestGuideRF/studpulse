@@ -20,9 +20,9 @@
   <?php elseif ($path === '/notifications') : ?>
   <link rel="modulepreload" href="/assets/js/pages-notifications.js?v=127">
   <?php elseif (in_array($path, ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=157">
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=159">
   <?php if (in_array($path, ['/grades', '/bars'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-bars.js?v=136">
+  <link rel="modulepreload" href="/assets/js/pages-bars.js?v=138">
   <?php elseif (in_array($path, ['/attendance', '/rating'], true)) : ?>
   <link rel="modulepreload" href="/assets/js/pages-statistics.js?v=131">
   <?php endif; ?>
@@ -33,7 +33,7 @@
   <?php if ($path === '/mail') : ?>
   <link rel="stylesheet" id="mail-styles" href="/assets/css/mail.css?v=126">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=185"></script>
+  <script type="module" src="/assets/js/app.js?v=187"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

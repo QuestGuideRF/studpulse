@@ -80,7 +80,7 @@ foreach (
             $params[] = [
                 'name' => $name,
                 'in' => 'query',
-                'description' => 'Дата по московскому времени. Границы включены.',
+                'description' => 'Дата по московскому времени. Допускается до 92 календарных дней, включая обе границы.',
                 'schema' => ['type' => 'string', 'format' => 'date'],
             ];
         }
@@ -265,7 +265,10 @@ foreach (
     }
     if ($route === '/grades/auto') {
         $op['security'] = [['cookieAuth' => []]];
-        $op['description'] = 'Принятие или отказ от автомата по актуальному предложению своего профиля. Перед отказом требуется явное подтверждение пользователя. Без проверенной формы БАРС операция недоступна (409). Успешный ответ содержит confirmed=true после проверки ведомости и сокращённые grades. Повторная квитанция может не содержать grades. При неизвестном результате проверьте GET /grades?fresh=1 без повторной отправки.';
+        $op['description'] = 'Отправляет решение по актуальной форме БАРС. В ответе decision содержит выбор студента, actualStatus — подтверждённое состояние, confirmed — совпадение между ними. При 429 учитывайте Retry-After. При неизвестном результате перепроверьте GET /grades?fresh=1.';
+    }
+    if ($method === 'POST' && str_starts_with($route, '/headman/bars/')) {
+        $op['description'] .= ' При неизвестном результате (JOURNAL_OUTCOME_UNKNOWN) проверьте журнал БАРС перед любыми дальнейшими правками. Запись одной и той же пары блокируется даже при новом ключе.';
     }
     if ($route === '/attendance/qr') {
         $op['security'] = [['cookieAuth' => []]];
@@ -1585,6 +1588,7 @@ foreach ([
         if (in_array($name, array_column($operation['parameters'] ?? [], 'name'), true)) continue;
         $operation['parameters'][] = [
             'in' => 'query', 'name' => $name,
+            ...($name === 'fresh' ? ['description' => 'Запрашивает актуальные данные у БАРС. Ограничение для каждого ресурса — один запрос за 30 секунд. При временной недоступности возможен ответ со старым снимком и details.stale.'] : []),
             'schema' => $values ? ['type' => 'string', 'enum' => $values] : ['type' => 'string', 'maxLength' => 48],
         ];
     }
@@ -1609,9 +1613,10 @@ $gradesSchema = [
 foreach ([
     'grades' => $gradesSchema,
     'grades/auto' => [
-        'type' => 'object', 'required' => ['confirmed', 'decision'],
+        'type' => 'object', 'required' => ['confirmed', 'decision', 'actualStatus'],
         'properties' => [
-            'confirmed' => ['const' => true], 'decision' => ['enum' => ['accept', 'decline']],
+            'confirmed' => ['type' => 'boolean'], 'decision' => ['enum' => ['accept', 'decline']],
+            'actualStatus' => ['enum' => ['accepted', 'declined']],
             'grades' => $gradesSchema,
         ],
     ],
@@ -1652,7 +1657,7 @@ $export['responses']['200']['content']['application/json']['schema'] = [
 ];
 unset($export);
 $paths['/api/v1/mail/inbox']['get']['description'] = 'Поиск по заголовкам ограничен 400 письмами за запрос. Параметр scan=1 поддерживается для совместимости. Передайте nextScan как after для продолжения с теми же фильтрами, в том числе после пустой порции.';
-$paths['/api/v1/notifications']['get']['description'] = 'Ответ содержит categories и destination для записей ленты. При counts=1 поле unread содержит счётчики и последние уведомления.';
+$paths['/api/v1/notifications']['get']['description'] = 'Ответ содержит categories и destination. Для расписания и журнала ссылка передаёт московскую дату, если она известна. При counts=1 поле unread содержит счётчики и последние уведомления.';
 $paths['/api/v1/market/home']['get']['description'] = 'При include=catalog возвращает также catalog с фильтрами и пагинацией /market/listings. При categories=0 справочник не включается.';
 $paths['/api/v1/sync/refresh']['post']['requestBody']['content']['application/json']['schema'] = [
     'type' => 'object', 'properties' => ['view' => ['type' => 'string', 'enum' => ['cards']]],
@@ -1666,7 +1671,7 @@ echo json_encode(
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '130',
+            'version' => '131',
             'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
         ],
         'servers' => [['url' => '/']],

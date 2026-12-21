@@ -462,7 +462,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
                   ? "./campus-map.js?v=124"
                   : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(path) ||
                       /^\/(subjects|teachers|rooms)\//.test(path)
-                    ? "./pages-study.js?v=157"
+                    ? "./pages-study.js?v=159"
                     : path.startsWith("/headman")
                       ? "./pages-journal.js?v=123"
                       : path.startsWith("/settings")

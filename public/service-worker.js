@@ -49,7 +49,7 @@ const drawShell = "/assets/draw/shell.html",
     ["/assets/vendor/pdfjs-6.5.438/", "studpulse-pdfjs-6.5.438-2"],
     ["/assets/vendor/maplibre-6.18.0/", "studpulse-maplibre-6.18.0"],
   ]),
-  shellCache = "studpulse-shell-v130-1",
+  shellCache = "studpulse-shell-v131-1",
   icon192 = "/icons/icon-192.png",
   shellAssets = [
     "/offline-shell.html",
