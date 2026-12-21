@@ -4,6 +4,8 @@ import { readCachedData, saveCachedData } from "./offline.js?v=124";
 
 const decisions = new Map();
 const pending = new Set();
+const unresolved = new Map();
+const retryAt = new Map();
 const channelName = "studpulse-exam-auto";
 const labels = { accepted: "Автомат принят", declined: "Отказ от автомата подтверждён" };
 
@@ -21,7 +23,7 @@ export function autoButton(course, ctx, grades) {
        ${action ? `data-action="${action}"` : "disabled"}><span>${label}</span>${action ? icon("chevron") : ""}</button>`;
   if (labels[status]) return button(labels[status]);
   if (pending.has(id)) return button("Проверяем решение…");
-  if (status === "unknown") return button("Проверьте решение в БАРС");
+  if (status === "unknown" || unresolved.has(auto?.ref)) return button("Проверить решение в БАРС", "recheckExamAuto");
   if (status === "available" && auto.offer && canSend(ctx, grades)) return button("Автомат", "askExamAuto");
   return button("А что с автоматом?", "gradeAuto");
 }
@@ -30,7 +32,7 @@ export function bindExamAuto(ctx, grades, courses) {
   for (const { exam_auto: auto } of courses.values()) {
     if (labels[auto?.status]) decisions.set(auto.ref, auto.status);
   }
-  if (![...courses.values()].some((course) => course.exam_auto?.status === "available")) return;
+  if (![...courses.values()].some(({ exam_auto: auto }) => auto && ["available", "unknown"].includes(auto.status))) return;
 
   const owner = ctx.state.cacheOwner;
   const user = ctx.state.user.id;
@@ -49,7 +51,8 @@ export function bindExamAuto(ctx, grades, courses) {
       auto?.status === "available" &&
       auto.offer &&
       !pending.has(id) &&
-      !decisions.has(auto.ref)
+      !decisions.has(auto.ref) &&
+      !unresolved.has(auto.ref)
     );
   }
 
@@ -73,6 +76,7 @@ export function bindExamAuto(ctx, grades, courses) {
       const auto = cached?.data?.details?.subjects?.find((course) => course.id === data.id)?.exam_auto;
       if (!current() || auto?.ref !== data.ref || !labels[auto.status]) return;
       decisions.set(auto.ref, auto.status);
+      unresolved.delete(auto.ref);
       updateButtons();
       await refresh(cached.data);
     };
@@ -81,6 +85,7 @@ export function bindExamAuto(ctx, grades, courses) {
   function showDecision(id, declining = false) {
     if (!available(id)) return updateButtons();
     const { title, exam_auto: auto } = courses.get(id);
+    if (showWait(auto.ref)) return;
     const action = (name, label) =>
       `<button type="button" class="btn" data-action="chooseExamAuto" data-exam-decision="${name}" data-value="${esc(id)}">${label}</button>`;
     ctx.modal(
@@ -97,6 +102,125 @@ export function bindExamAuto(ctx, grades, courses) {
     prompt = document.querySelector("#modal [data-exam-decision]")?.parentElement;
   }
 
+  function showWait(ref) {
+    const seconds = Math.ceil(((retryAt.get(ref) ?? 0) - Date.now()) / 1000);
+    if (seconds <= 0) {
+      retryAt.delete(ref);
+      return false;
+    }
+    ctx.toast(`Временное ограничение БАРС. Повторите через ${seconds} сек.`, true);
+    return true;
+  }
+
+  async function request(ref, path, options = {}) {
+    let retryAfter;
+    try {
+      return await ctx.api(path, {
+        ...options,
+        onResponse: (response) => { retryAfter = response.headers.get("Retry-After"); },
+      });
+    } catch (error) {
+      const headerMs = retryAfter && /^\d+$/.test(retryAfter)
+        ? Number(retryAfter) * 1000 : Date.parse(retryAfter || "") - Date.now();
+      const delay = error.details?.retryAfterMs ?? (headerMs > 0 ? headerMs : Number(error.details?.retryAfter) * 1000);
+      if (error.status === 429 || Number.isFinite(delay) && delay > 0) {
+        retryAt.set(ref, Date.now() + (Number.isFinite(delay) && delay > 0 ? delay : 30000));
+      }
+      throw error;
+    }
+  }
+
+  function confirmedAuto(snapshot, id, ref) {
+    if (!snapshot || snapshot.details?.stale) return undefined;
+    const auto = snapshot.details?.subjects?.find((course) => course.id === id)?.exam_auto;
+    return auto?.ref && (!ref || auto.ref === ref) && labels[auto.status] ? auto : undefined;
+  }
+
+  async function verifiedSnapshot(id, ref, snapshot, decision) {
+    const official = confirmedAuto(snapshot, id, ref);
+    if (!official || !sameUser()) return false;
+    ref = official.ref;
+    let status = official.status;
+    if (owner) {
+      const newer = await saveCachedData(owner, "/grades", snapshot, {
+        scope: "bars", invalidate: ["bars"], isCurrent: sameUser,
+      }).catch(() => null);
+      if (!sameUser()) return false;
+      const newerAuto = confirmedAuto(newer?.data, id, ref);
+      if (newerAuto) {
+        snapshot = newer.data;
+        status = newerAuto.status;
+      }
+    }
+    decisions.set(ref, status);
+    unresolved.delete(ref);
+    if (owner && typeof BroadcastChannel !== "undefined") {
+      const notice = new BroadcastChannel(channelName);
+      notice.postMessage({ id, ref });
+      notice.close();
+    }
+    if (current()) {
+      const expected = decision === "accept" ? "accepted" : decision === "decline" ? "declined" : null;
+      const mismatch = expected && expected !== status;
+      const text = mismatch
+        ? status === "declined"
+          ? "Согласие не записано. БАРС показывает отказ от автомата."
+          : "Отказ не записан. БАРС показывает, что автомат принят."
+        : labels[status];
+      ctx.toast(text, Boolean(mismatch));
+      pending.delete(id);
+      await refresh(snapshot);
+    }
+    return true;
+  }
+
+  async function freshGrades(ref) {
+    const snapshot = await request(ref, "/grades?view=cards&fresh=1");
+    const seconds = Number(snapshot.details?.retryAfter);
+    if (snapshot.details?.stale && Number.isFinite(seconds) && seconds > 0) {
+      retryAt.set(ref, Date.now() + seconds * 1000);
+    }
+    return snapshot;
+  }
+
+  async function check(id, auto, decision) {
+    let snapshot;
+    try {
+      snapshot = await freshGrades(auto.ref);
+    } catch {
+      return false;
+    }
+    return verifiedSnapshot(id, auto.ref, snapshot, decision);
+  }
+
+  function unresolvedSnapshot(id, ref) {
+    return {
+      ...grades,
+      details: {
+        ...grades.details,
+        subjects: grades.details.subjects.map((subject) =>
+          subject.id === id ? { ...subject, exam_auto: { status: "unknown", ref } } : subject
+        ),
+      },
+    };
+  }
+
+  ctx.actions.recheckExamAuto = async (button) => {
+    const id = button.dataset.value;
+    const auto = courses.get(id)?.exam_auto;
+    if (!auto || !current() || !navigator.onLine || pending.has(id) || showWait(auto.ref)) return;
+    pending.add(id);
+    button.disabled = true;
+    try {
+      if (!(await check(id, auto, unresolved.get(auto.ref))) && current() && !showWait(auto.ref)) {
+        ctx.toast("БАРС пока не подтвердил решение. Проверьте ведомость позже.", true);
+      }
+    } finally {
+      pending.delete(id);
+      if (current()) button.disabled = false;
+    }
+  };
+
   ctx.actions.askExamAuto = (button) => showDecision(button.dataset.value);
   ctx.actions.chooseExamAuto = async (button) => {
     const { value: id, examDecision: decision } = button.dataset;
@@ -104,56 +228,56 @@ export function bindExamAuto(ctx, grades, courses) {
     if (decision === "ask" || decision === "back") return showDecision(id, decision === "ask");
     if (decision !== "accept" && decision !== "decline") return;
     const auto = courses.get(id).exam_auto;
+    if (showWait(auto.ref)) return;
     prompt = null;
     pending.add(id);
     updateButtons();
-    let snapshot;
-    let error;
     try {
-      // После потери ответа допустимо лишь контрольное чтение. В офлайн-очередь решение не попадает.
+      let response;
+      let error;
       try {
-        const result = await ctx.api("/grades/auto", {
+        response = await request(auto.ref, "/grades/auto", {
           method: "POST",
           body: { courseId: id, offer: auto.offer, decision, confirm: true },
         });
-        if (result.confirmed === true && result.decision === decision) snapshot = result.grades;
       } catch (failure) {
         error = failure;
       }
       if (!sameUser()) return;
-      if (!snapshot && navigator.onLine && ![401, 403, 422, 429].includes(error?.status)) {
-        snapshot = await ctx.api("/grades?view=cards&fresh=1").catch(() => null);
-      }
+      if (current() && button.isConnected && button.closest("dialog")?.open) ctx.closeModal();
+      if (await verifiedSnapshot(id, auto.ref, response?.grades, decision)) return;
       if (!sameUser()) return;
-      if (snapshot?.details?.stale) snapshot = null;
-      if (snapshot && owner) {
-        const newer = await saveCachedData(owner, "/grades", snapshot, {
-          scope: "bars",
-          invalidate: ["bars"],
-          isCurrent: sameUser,
-        });
-        snapshot = newer?.data ?? snapshot;
+      if (error?.status === 429) {
+        if (current()) showWait(auto.ref);
+        return;
       }
-      const result = snapshot?.details?.subjects?.find((course) => course.id === id)?.exam_auto;
-      const verified = result?.ref === auto.ref && labels[result.status];
-      if (verified) {
-        decisions.set(auto.ref, result.status);
-        if (typeof BroadcastChannel !== "undefined") {
-          const notice = new BroadcastChannel(channelName);
-          notice.postMessage({ id, ref: auto.ref });
-          notice.close();
+      if ([401, 403, 422].includes(error?.status)) {
+        if (current()) ctx.toast(error.message || "БАРС отклонил действие. Решение не записано.", true);
+        return;
+      }
+      if (error?.code === "BARS_AUTO_CHANGED") {
+        try {
+          const snapshot = await freshGrades(auto.ref);
+          if (await verifiedSnapshot(id, auto.ref, snapshot, decision)) return;
+          if (current() && snapshot && !snapshot.details?.stale) {
+            ctx.toast("Предложение изменилось. Решение не отправлено.", true);
+            pending.delete(id);
+            await refresh(snapshot);
+            return;
+          }
+        } catch {
+          // Сервер отклонил устаревшую форму до записи.
         }
+        if (current() && !showWait(auto.ref)) ctx.toast(error.message, true);
+        return;
       }
+      // При потерянном ответе выполняем только чтение ведомости.
+      unresolved.set(auto.ref, decision);
+      if (navigator.onLine && (retryAt.get(auto.ref) ?? 0) <= Date.now() && await check(id, auto, decision)) return;
       if (!current()) return;
-      if (button.isConnected && button.closest("dialog")?.open) ctx.closeModal();
-      if (!snapshot) {
-        snapshot = structuredClone(grades);
-        const subject = snapshot.details.subjects.find((course) => course.id === id);
-        if (subject) subject.exam_auto = { status: "unknown" };
-      }
-      ctx.toast(verified || error?.message || "БАРС не подтвердил решение. Проверьте ведомость.", !verified);
+      if (!showWait(auto.ref)) ctx.toast("БАРС пока не подтвердил решение. Проверьте ведомость позже.", true);
       pending.delete(id);
-      await refresh(snapshot);
+      await refresh(unresolvedSnapshot(id, auto.ref));
     } finally {
       pending.delete(id);
       if (current()) updateButtons();

@@ -51,7 +51,10 @@ export async function renderPage(ctx, path) {
       ctx.actions.openScheduleQr = (t) => openScheduleQr(ctx, t);
       const params = new URLSearchParams(location.search),
         requestedDate = params.get("date"),
-        date = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate || "") ? requestedDate : dayKey(),
+        requestedDay = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate ?? "")
+          ? new Date(requestedDate + "T12:00:00+03:00") : null,
+        date = requestedDay && Number.isFinite(requestedDay.getTime()) && dayKey(requestedDay) === requestedDate
+          ? requestedDate : dayKey(),
         today = dayKey(),
         days = weekDays(date),
         goToDay = (t) => ctx.navigate(`/schedule?date=${t}`),
@@ -448,7 +451,7 @@ function studyModule(modulePath) {
       throw e;
     }));
 }
-const loadBars = studyModule("./pages-bars.js?v=136"),
+const loadBars = studyModule("./pages-bars.js?v=138"),
   loadStatistics = studyModule("./pages-statistics.js?v=131");
 async function showGrades(ctx) {
   const [{ renderGradeBook }, grades] = await Promise.all([loadBars(), loadResource(ctx, "grades")]);

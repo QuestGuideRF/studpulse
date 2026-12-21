@@ -145,11 +145,10 @@ final class BarsOfficialAdapter extends UnavailableAdapter
     /** Проверка, одна отправка и контрольное чтение под общей блокировкой сессии БАРС. */
     public function decideExamAuto(string $course, string $offer, string $decision): ProviderResult
     {
-        $expected = $decision === 'accept' ? 'accepted' : 'declined';
         $this->gradebookCaptured = false;
         $this->gradebookSummary = null;
-        $confirmed = false;
-        $entry = $this->read('grades', function (BarsClient $client, array &$state) use ($course, $offer, $decision, $expected, &$confirmed): array {
+        $status = null;
+        $entry = $this->read('grades', function (BarsClient $client, array &$state) use ($course, $offer, $decision, &$status): array {
             $student = $state['profile']['id'] ?? '';
             if ($student === '' || $student !== ($this->auth->user['external_subject'] ?? null)) {
                 throw new ApiError(403, 'BARS_PROFILE_SCOPE', 'Подключите собственный профиль БАРС.');
@@ -157,8 +156,8 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             $before = $client->gradebook($student, $forms, $course);
             $auto = self::courseAuto($before, $course);
             unset($state['studyCache']['section:v2:rating-study']);
-            if (($auto['status'] ?? '') === $expected) {
-                $confirmed = true;
+            if (in_array($auto['status'] ?? '', ['accepted', 'declined'], true)) {
+                $status = $auto['status'];
                 return $this->loadGradebook($client, $state, true, true, $before);
             }
             if (($auto['status'] ?? '') !== 'available' || !isset($forms[$course]) || !hash_equals($auto['offer'], $offer)) {
@@ -166,39 +165,42 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             }
             // Ключ браузера может отличаться во второй вкладке. Резервируем саму ведомость
             // до сетевого вызова, чтобы даже обрыв процесса не привёл к повторной записи.
-            if (Idempotency::reserveExamAuto($this->auth->user['id'], $auto['ref'], $offer)) {
-                try {
-                    $client->submitExamAuto($student, $forms[$course], $decision);
-                } catch (ApiError) {
-                    // После тайм-аута и перенаправления проверяем результат тем же чтением, что после HTTP 200.
-                }
-                $after = $client->gradebook($student);
-                // После решения кнопка может исчезнуть. Перечитываем именно исходную форму,
-                // не считаем исчезновение кнопки или HTTP 200 подтверждением.
-                if (self::courseAuto($after, $course) === null) {
-                    $modal = $client->examModal($student, $course, $forms[$course]['sheet']);
-                    if (in_array($modal['public']['status'] ?? '', ['accepted', 'declined'], true)) {
-                        foreach ($after['subjects'] as &$subject) {
-                            if ($subject['id'] === $course) {
-                                $subject['exam_auto'] = $modal['public'];
-                            }
-                        }
-                        unset($subject);
-                    }
-                }
-            } else {
-                // Другой запрос мог уже записать подтверждённый результат в кеш.
-                // Не заменяем его запоздавшей копией предложения.
+            $user = $this->auth->user['id'];
+            if (!Idempotency::reserveExamAuto($user, $auto['ref'], $offer)) {
                 throw new ApiError(409, 'BARS_AUTO_UNKNOWN', 'Запрос уже отправлен. Проверьте ведомость БАРС.');
             }
+            try {
+                $client->submitExamAuto($student, $forms[$course], $decision);
+            } catch (ApiError $error) {
+                if ($error->errorCode === 'BARS_RATE_LIMIT') {
+                    Idempotency::releaseExamAuto($user, $auto['ref'], $offer);
+                    throw $error;
+                }
+                if (in_array($error->details['upstreamStatus'] ?? null, [400, 403, 422], true)) {
+                    Idempotency::releaseExamAuto($user, $auto['ref'], $offer);
+                    throw new ApiError(422, 'BARS_AUTO_REJECTED', 'БАРС отклонил действие. Решение не записано.');
+                }
+                // При тайм-ауте или перенаправлении только проверяем ведомость.
+            }
+            try {
+                $after = $client->gradebook($student, priority: $course, recheck: [$auto['ref'] => true]);
+            } catch (ApiError $error) {
+                if ($error->status !== 429) {
+                    throw $error;
+                }
+                throw new ApiError(502, 'BARS_AUTO_UNKNOWN',
+                    'Запрос отправлен, но БАРС ограничил контрольное чтение. Проверьте ведомость позже.', $error->details);
+            }
             $actual = self::courseAuto($after, $course);
-            $confirmed = ($actual['status'] ?? '') === $expected && $actual['ref'] === $auto['ref'];
+            if (($actual['ref'] ?? null) === $auto['ref'] && in_array($actual['status'], ['accepted', 'declined'], true)) {
+                $status = $actual['status'];
+            }
             return $this->loadGradebook($client, $state, true, true, $after);
         }, force: true, mutation: true);
         $this->gradebookEntry = $entry;
         $this->gradebookForced = true;
         $grades = $this->gradesResult($entry, true);
-        if (!$confirmed) {
+        if ($status === null) {
             throw new ApiError(502, 'BARS_AUTO_UNKNOWN', 'БАРС не подтвердил выбранное решение. Проверьте ведомость.');
         }
         return $grades;
@@ -221,7 +223,8 @@ final class BarsOfficialAdapter extends UnavailableAdapter
         $details = ['subjects' => $grades['subjects'] ?? [], 'semester' => $grades['semester'] ?? null, 'group' => $grades['reportGroup'] ?? null];
         if ($calendar) {
             foreach (Idempotency::pendingExamAutos($this->auth->user['id'], $details['subjects']) as $index) {
-                $details['subjects'][$index]['exam_auto'] = ['status' => 'unknown'];
+                $details['subjects'][$index]['exam_auto']['status'] = 'unknown';
+                unset($details['subjects'][$index]['exam_auto']['offer']);
             }
         }
         $reused = !empty($entry['reused']);
@@ -639,7 +642,11 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             // После отказа ссылка ПА может остаться пустой. Старый снимок лишь подсказывает,
             // какие формы перечитать. Подтверждение всегда берём из текущего ответа БАРС.
             $recheck = [];
-            foreach ($state['studyCache']['grades']['value']['subjects'] ?? [] as $subject) {
+            $previous = $state['studyCache']['grades']['value']['subjects'] ?? [];
+            foreach (Idempotency::pendingExamAutos($this->auth->user['id'], $previous) as $refIndex) {
+                $recheck[$previous[$refIndex]['exam_auto']['ref']] = true;
+            }
+            foreach ($previous as $subject) {
                 $auto = $subject['exam_auto'] ?? null;
                 if (isset($auto['ref']) && in_array($auto['status'], ['accepted', 'declined', 'unknown'], true)) {
                     $recheck[$auto['ref']] = true;

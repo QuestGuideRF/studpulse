@@ -38,7 +38,7 @@ final class StudyController
         }
         $start = new \DateTimeImmutable($from, $tz);
         $end = (new \DateTimeImmutable($to, $tz))->modify('+1 day');
-        if ($end <= $start || $end->getTimestamp() - $start->getTimestamp() > 93 * 86400) {
+        if ($end <= $start || $end > $start->modify('+92 days')) {
             throw new ApiError(422, 'INVALID_RANGE', 'Диапазон не более 92 дней');
         }
         return [
@@ -200,7 +200,11 @@ final class StudyController
         }
         RateLimit::check('bars-auto:' . $a->user['id'], 6);
         $grades = $this->bars($a)->decideExamAuto($course, $offer, $decision);
-        return ['confirmed' => true, 'decision' => $decision, 'grades' => self::gradeCards($grades)];
+        $actual = array_column($grades->details['subjects'], 'exam_auto', 'id')[$course]['status'] ?? null;
+        return [
+            'confirmed' => $actual === ($decision === 'accept' ? 'accepted' : 'declined'),
+            'decision' => $decision, 'actualStatus' => $actual, 'grades' => self::gradeCards($grades),
+        ];
     }
     /** Проекция для карточек после обработки истории, рейтинга и календаря полной ведомости. */
     private static function gradeCards(ProviderResult $grades): ProviderResult

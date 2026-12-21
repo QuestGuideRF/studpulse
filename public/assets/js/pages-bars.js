@@ -1,4 +1,4 @@
-import { autoButton, bindExamAuto } from "./grade-auto.js?v=130";
+import { autoButton, bindExamAuto } from "./grade-auto.js?v=131";
 import { icon } from "./icons.js?v=115";
 import { empty, esc, freshness, heading, ruzTeacherButton } from "./ui.js?v=116";
 import { renderBarsBlocks } from "./bars-blocks.js?v=4";
@@ -154,16 +154,19 @@ export function assessmentScore(row, parsed = parseScore(row)) {
       ? '<span title="Оценка ожидается">' + html + "</span>"
       : html;
 }
-export function assessmentMean(rows) {
-  const scores = [];
-  for (const t of rows) {
-    if ("assessment" !== gradeKind(t)) continue;
-    const e = scoreValue(t);
-    if (!/^\d+(?:,\d+)?$/.test(e)) continue;
-    const a = Number(e.replace(",", "."));
-    Number.isFinite(a) && scores.push(a);
+function assessmentMean(rows) {
+  let total = 0;
+  let count = 0;
+  for (const row of rows) {
+    if (gradeKind(row) !== "assessment") continue;
+    const mark = scoreValue(row);
+    if (!/^-?\d+(?:,\d+)?$/.test(mark)) continue;
+    const score = Number(mark.replace(",", "."));
+    if (!Number.isFinite(score)) continue;
+    total += score;
+    count += 1;
   }
-  return scores.length ? scores.sort((e, s) => e - s).reduce((e, s) => e + s, 0) / scores.length : null;
+  return count ? meanFormat.format(total / count) : null;
 }
 const scoreValue = (e) => parseScore(e).score,
   poorScore = (e) => /^(?:0|2)$/.test(normalizeScore(e));
@@ -173,12 +176,8 @@ function courseKind(course) {
   );
 }
 const meanFormat = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
-function formattedAssessmentMean(course) {
-  return null === course.mean ? null : meanFormat.format(course.mean);
-}
 function courseDetails(course, ctx, grades) {
-  const mean = formattedAssessmentMean(course),
-    metadata = [
+  const metadata = [
       course.due_date &&
         `сдать до ${formatDate(course.due_date, { day: "2-digit", month: "2-digit", year: "numeric" })}`,
       course.credits && `${course.credits} з.е.`,
@@ -227,7 +226,7 @@ function courseDetails(course, ctx, grades) {
         ${course.teacher ? `<div class="mt-sm">${ruzTeacherButton(course.teacher, "")}</div>` : ""}
         ${metadata.length ? `<p class="muted">${esc(metadata.join(" · "))}</p>` : ""}
       </div>
-      <div class="grade-detail-score">${scoreHtml(mean, true)}</div>
+      <div class="grade-detail-score" title="Средний балл за КМ">${scoreHtml(course.assessmentMean, true)}</div>
     </div>
     ${"coursework" !== courseKind(course) ? autoButton(course, ctx, grades) : ""}
     <h3>Контрольные мероприятия</h3>
@@ -258,15 +257,17 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
         byCourse.has(t) || byCourse.set(t, { id: t, title: e.subject_title, rows: [] });
         const a = byCourse.get(t),
           r = gradeKind(e);
-        if ((e.subject_id && (a.subject_id = e.subject_id), "assessment" === r || "control_week" === r))
+        if (e.subject_id) a.subject_id = e.subject_id;
+        if (r === "assessment" || r === "control_week")
           a.rows.push({ ...e, [parsedScore]: parseScore(e) });
         else {
           const s = scoreValue(e);
-          ["current", "exam", "final"].includes(r) && (a[r + "_score"] = s || null);
+          if (r === "current") a.current_score = s || (a.current_score ?? null);
+          else if (r === "exam" || r === "final") a[r + "_score"] = s || null;
         }
       }
       if (included) for (const e of byCourse.keys()) included.has(e) || byCourse.delete(e);
-      for (const e of byCourse.values()) e.mean = assessmentMean(e.rows);
+      for (const course of byCourse.values()) course.assessmentMean = assessmentMean(course.rows);
       return [...byCourse.values()].sort((e, s) => {
         const t = (e) => {
           const s = assessmentTypes.indexOf(e.assessment_type);
@@ -380,13 +381,12 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
     .join("");
   return `${header}${u ? `<section class="card card-pad grade-retakes mb"><h2>Нужно пересдать</h2>${u}</section>` : ""}<section class="grade-book" aria-label="Оценки по предметам">${subjects
     .map((e) => {
-      const s = formattedAssessmentMean(e),
-        t =
+      const t =
           assessmentLabel(e.assessment_type) ||
           `${e.rows.filter((e) => "assessment" === gradeKind(e)).length} КМ`;
       return `<button class="grade-subject grade-type-${courseKind(e)}" data-action="openGradeCourse" data-value="${esc(e.id)}">
       <span class="grade-subject-text"><strong>${esc(e.title)}</strong><span class="grade-type-label">${esc(t)}</span></span>
-      ${scoreHtml(s)}
+      ${scoreHtml(e.assessmentMean)}
       ${icon("chevron")}
     </button>`;
     })

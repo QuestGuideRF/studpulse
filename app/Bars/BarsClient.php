@@ -186,7 +186,10 @@ final class BarsClient
             }
             try {
                 $form = $this->examModal($studentId, $course, $sheets[$course], min(4, $remaining));
-            } catch (ApiError) {
+            } catch (ApiError $error) {
+                if ($priority === $course && $error->status === 429) {
+                    throw $error;
+                }
                 break;
             }
             if ($form && (!isset($form['fields']) || $subject['exam_auto']['status'] === 'notice')) {
@@ -199,7 +202,6 @@ final class BarsClient
         unset($subject);
         return $result;
     }
-
     public function examModal(string $studentId, string $course, string $sheet, int $timeout = 5): ?array
     {
         $path = BarsExamAuto::path($sheet);
@@ -209,7 +211,6 @@ final class BarsClient
         }
         return BarsExamAuto::modal(BarsHtml::document($response['html']), $course, $sheet);
     }
-
     public function submitExamAuto(string $studentId, #[\SensitiveParameter] array $form, string $decision): void
     {
         $this->request(
@@ -217,7 +218,6 @@ final class BarsClient
             timeout: 8, referer: self::studyPath($studentId), nativeForm: true
         );
     }
-
     public function navigation(string $studentId): array
     {
         $xpath = $this->studyPage($studentId);
@@ -623,7 +623,7 @@ final class BarsClient
                     429,
                     'BARS_RATE_LIMIT',
                     'БАРС временно ограничил число запросов.',
-                    ['retryAfter' => max(60, min(86400, $seconds))]
+                    ['retryAfter' => $retryAfter === '' ? 60 : max(1, $seconds)]
                 );
             }
             if ($status < 200 || $status >= 300) {
