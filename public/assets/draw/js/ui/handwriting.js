@@ -1,7 +1,7 @@
 import { clamp } from "../core/model.js?v=121";
 import { distance } from "../engine/geometry.js?v=123";
 import { paintLine, requiredGlyphs } from "../engine/handwriting.js?v=118";
-import { handwritingId } from "../storage/db.js?v=134";
+import { handwritingId } from "../storage/db.js?v=135";
 import { dialog, esc, toast } from "./dom.js?v=118";
 import { input } from "./fields.js?v=118";
 export function handwriting(I, C, O) {

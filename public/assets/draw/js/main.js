@@ -1,9 +1,9 @@
 import { timeoutSignal } from "./core/binary.js?v=6";
 import { defaults, makeNotebook, makePage, localDay, stableId, uuid } from "./core/model.js?v=121";
-import { Store } from "./storage/db.js?v=134";
-import { DriveSync } from "./sync/drive.js?v=147";
-import { ServerSync } from "./sync/server.js?v=143";
-import { Library } from "./ui/library.js?v=140";
+import { Store } from "./storage/db.js?v=135";
+import { DriveSync } from "./sync/drive.js?v=148";
+import { ServerSync } from "./sync/server.js?v=144";
+import { Library } from "./ui/library.js?v=141";
 import { esc, toast } from "./ui/dom.js?v=118";
 import { api, setCsrf, bindDrawRequests } from "../../js/api.js?v=130";
 import { applyAppearance, bindDrawOfflineOwner, drawOfflineOwner } from "../../js/offline.js?v=124";
@@ -404,7 +404,7 @@ class DrawApp {
     try {
       if (((s = await this.lockDeviceBook(e)), !s)) throw new Error("Тетрадь открыта в другой вкладке.");
       // Под блокировкой тетради и до получения серверной версии.
-      const i = await this.store.recoverInk(e);
+      const i = await this.store.recoverWrites(e);
       if (this.online && navigator.onLine && (!i || !(await this.store.get("queue", e))))
         try {
           await this.server.beforeOpen(e, i ? timeoutSignal(1500) : void 0);
@@ -415,7 +415,7 @@ class DrawApp {
       const [n, r, { Editor: o }] = await Promise.all([
         this.store.get("notebooks", e),
         this.store.by("attachments", "bookId", e),
-        import("./ui/editor.js?v=145"),
+        import("./ui/editor.js?v=146"),
       ]);
       if (!n || n.deleted)
         throw new Error("Тетрадь недоступна на устройстве. Проверьте подключение и серверную копию.");

@@ -174,7 +174,7 @@ function transport(e, t) {
     r && a.set(r, c);
     const m = r?.querySelector(".mk-progress");
     if (l.length) {
-      const { hashArchive: t, filePart: a } = await import("./upload-parts.js?v=11");
+      const { hashArchive: t, filePart: a } = await import("./upload-parts.js?v=12");
       if (l.length > 12) throw Error("До 12 вложений за раз.");
       for (const [s, i] of l.entries()) {
         if (i.size > 52428800) throw Error("Размер одного файла не должен превышать 50 МиБ.");

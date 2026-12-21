@@ -8,7 +8,7 @@ import {
   writingLine,
   writingWords,
 } from "./handwriting.js?v=118";
-import { prepareImage } from "../export/files.js?v=141";
+import { prepareImage } from "../export/files.js?v=142";
 const it = () => ({ index: 0, offset: 0 }),
   st = (t, e) => Math.ceil((t - 1e-4) / e) * e;
 export function checkWritingGlyphs(t, e) {

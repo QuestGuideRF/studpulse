@@ -20,10 +20,10 @@ async function snapshot({ owner: e, id: a, expected: s, flags: t }) {
       { encodeArchive: l },
       { archiveBlocks: c },
     ] = await Promise.all([
-      import("../storage/db.js?v=134"),
-      import("../sync/server.js?v=143"),
-      import("../export/files.js?v=141"),
-      import("../sync/uploads.js?v=23"),
+      import("../storage/db.js?v=135"),
+      import("../sync/server.js?v=144"),
+      import("../export/files.js?v=142"),
+      import("../sync/uploads.js?v=24"),
     ]),
     p = await new r().open(e, true);
   let h;
@@ -46,7 +46,7 @@ self.onmessage = async ({ data: { kind: e, value: a } }) => {
     if ("sha256" === e) s = await hash(a);
     else if ("snapshot" === e) s = await snapshot(a);
     else {
-      const { encodeArchive: e } = await import("../export/files.js?v=141");
+      const { encodeArchive: e } = await import("../export/files.js?v=142");
       s = await e(a);
     }
     self.postMessage({ value: s });

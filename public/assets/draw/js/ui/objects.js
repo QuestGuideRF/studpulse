@@ -2,11 +2,11 @@ import { api } from "../../../js/api.js?v=130";
 import { CATEGORIES, localDay, moscowDay } from "../core/model.js?v=121";
 import { about, multiply } from "../engine/geometry.js?v=123";
 import { HANDWRITING_FONTS } from "../engine/handwriting.js?v=118";
-import { checkWritingGlyphs, placeWriting } from "../engine/writing.js?v=140";
-import { readWritingDocument } from "../export/files.js?v=141";
+import { checkWritingGlyphs, placeWriting } from "../engine/writing.js?v=141";
+import { readWritingDocument } from "../export/files.js?v=142";
 import { dialog, esc, pickFile, toast } from "./dom.js?v=118";
 import { check, color, field, input, num, row, select, textarea } from "./fields.js?v=118";
-import { handwriting } from "./handwriting.js?v=134";
+import { handwriting } from "./handwriting.js?v=135";
 function N(t, e, a = []) {
   if (!t || !a.length) return [{ text: e }];
   const o = [];

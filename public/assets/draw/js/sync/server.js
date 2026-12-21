@@ -1,6 +1,6 @@
 import { attachmentIssue, throwIfAborted } from "../core/binary.js?v=6";
-import { archiveTask } from "../../../js/upload-parts.js?v=11";
-import { verifyAttachment } from "../storage/db.js?v=134";
+import { archiveTask } from "../../../js/upload-parts.js?v=12";
+import { verifyAttachment } from "../storage/db.js?v=135";
 import { api } from "../../../js/api.js?v=130";
 import { stableId } from "../core/model.js?v=121";
 import {
@@ -9,11 +9,11 @@ import {
   fromArchive,
   toArchive,
   readDrawResponse,
-} from "../export/files.js?v=141";
+} from "../export/files.js?v=142";
 import { toast } from "../ui/dom.js?v=118";
 import { notebookJobs } from "./jobs.js?v=121";
-import { mergeBundles } from "./merge.js?v=135";
-import { rememberArchive, submitServerArchive } from "./uploads.js?v=23";
+import { mergeBundles } from "./merge.js?v=136";
+import { rememberArchive, submitServerArchive } from "./uploads.js?v=24";
 export const bundleStamp = (t) => t.journal.at(-1)?.id ?? t.book.id;
 export function containsVersion(t, e) {
   return bundleStamp(t) === e || t.journal.some((t) => t.id === e || t.mergedFrom?.includes(e));

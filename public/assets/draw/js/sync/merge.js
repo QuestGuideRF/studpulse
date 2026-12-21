@@ -1,5 +1,5 @@
 import { diff, localDay, now, uuid } from "../core/model.js?v=121";
-import { hashArchive } from "../export/files.js?v=141";
+import { hashArchive } from "../export/files.js?v=142";
 const k = Symbol(),
   w = (o, t) => o === t || JSON.stringify(o) === JSON.stringify(t),
   I = (o, t, u) => (w(t, u) || w(o, u) ? t : w(o, t) ? u : k);

@@ -1,7 +1,7 @@
 import { readRange, throwIfAborted } from "../core/binary.js?v=6";
 import { openZip } from "../export/zip.js?v=121";
 import { api } from "../../../js/api.js?v=130";
-import { filePart, hashArchive, sha256 } from "../../../js/upload-parts.js?v=11";
+import { filePart, hashArchive, sha256 } from "../../../js/upload-parts.js?v=12";
 const k = 524288,
   z = new Set(["DRAW_UPLOAD_MISSING", "DRAW_UPLOAD_EXPIRED", "DRAW_UPLOAD_INCOMPLETE", "DRAW_UPLOAD_HASH"]),
   L = new Set([

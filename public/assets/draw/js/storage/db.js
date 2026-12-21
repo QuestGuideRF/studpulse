@@ -2,6 +2,51 @@ import { attachmentIssue, readRange } from "../core/binary.js?v=6";
 import { uuid, now, inverse, localDay } from "../core/model.js?v=121";
 import { packInk, packRevision, unpackHistory, unpackInk, checkpointHistory } from "./ink.js?v=119";
 export const handwritingId = "00000000-0000-4000-8000-000000000001";
+
+const bookFields = new Set(["pageIds", "title", "subjectId", "cover", "deleted", "color", "paper"]);
+const changeStores = new Set(["pages", "objects", "attachments"]);
+const writeBackupKey = (bookId) => "pending-ink:" + bookId;
+const validId = (id) => typeof id === "string" && id.length > 0;
+
+function validBackupChange(change, bookId) {
+  if (!validId(change?.id) || (change.before === null && change.after === null)) return false;
+  const { store, id, before, after } = change;
+  if (store === "book") {
+    return !!bookFields.has(id) && [before, after].every(
+      id === "pageIds"
+        ? (ids) => Array.isArray(ids) && ids.length > 0 && ids.every(validId) && new Set(ids).size === ids.length
+        : (value) => value === null || typeof value === "string"
+    );
+  }
+  return changeStores.has(store) && [before, after].every(
+    (item) => item === null || (item?.id === id && item.bookId === bookId && (store !== "objects" || validId(item.pageId)))
+  );
+}
+
+function validWriteBackup(backup, bookId) {
+  const { stamp, token, writes } = backup;
+  if (!validId(stamp) || !validId(token) || !Array.isArray(writes)) return false;
+  const first = writes?.[0]?.revision;
+  if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(first + writes.length)) return false;
+  const stamps = new Set([stamp]);
+  for (const [index, write] of writes.entries()) {
+    if (
+      write?.revision !== first + index ||
+      typeof write.operation !== "string" ||
+      !["edit", "undo", "redo"].includes(write.meta?.action) ||
+      (write.meta.pageId !== null && !validId(write.meta.pageId)) ||
+      !Array.isArray(write.changes) ||
+      !write.changes.length
+    ) return false;
+    if (backup.owner || write.stamp !== undefined) {
+      if (!validId(write.stamp) || stamps.has(write.stamp)) return false;
+      stamps.add(write.stamp);
+    }
+    for (const change of write.changes) if (!validBackupChange(change, bookId)) return false;
+  }
+  return true;
+}
+
 const stores = {
     subjects: [],
     notebooks: [],
@@ -465,35 +510,36 @@ export class Store {
   }
   // Запасная запись нужна только при долгой или прерванной транзакции.
   // settings не входит в обычную транзакцию штрихов и доступна отдельно.
-  async clearInkBackup(bookId, token) {
-    const key = "pending-ink:" + bookId;
+  saveWriteBackup(bookId, backup) {
+    return this.put("settings", { ...backup, id: writeBackupKey(bookId) });
+  }
+
+  async clearWriteBackup(bookId, { owner, token }) {
+    const key = writeBackupKey(bookId);
     return this.transaction(["settings"], "readwrite", async (store) => {
       const settings = store("settings");
-      if ((await requestResult(settings.get(key)))?.token === token) settings.delete(key);
+      const backup = await requestResult(settings.get(key));
+      if ((owner && backup?.owner === owner) || (token && backup?.token === token)) settings.delete(key);
     });
   }
 
-  async recoverInk(bookId) {
-    const [book, backup] = await Promise.all([
-      this.get("notebooks", bookId),
-      this.get("settings", "pending-ink:" + bookId),
-    ]);
+  async recoverWrites(bookId) {
+    const [book, backup] = await this.transaction(["notebooks", "settings"], "readonly", (store) =>
+      Promise.all([
+        requestResult(store("notebooks").get(bookId)),
+        requestResult(store("settings").get(writeBackupKey(bookId))),
+      ])
+    );
     if (!backup) return book;
+    if (!validWriteBackup(backup, bookId)) throw new Error("Не удалось проверить резервную очередь тетради.");
     const { stamp, token, writes } = backup;
-    if (!book || book.deleted || !stamp || book.stamp !== stamp || book.revision !== writes[0]?.revision) {
-      // Запись уже завершилась или на устройстве появилась другая версия.
-      await this.clearInkBackup(bookId, token);
+    const committed = (book?.revision ?? -1) - writes[0].revision;
+    const expected = committed === 0 ? stamp : writes[committed - 1]?.stamp;
+    if (!book || book.deleted || committed < 0 || committed >= writes.length || !expected || book.stamp !== expected) {
+      await this.clearWriteBackup(bookId, { token });
       return book;
     }
-    if (!writes.every(({ changes, revision }, index) => {
-      const [change] = changes;
-      return revision === book.revision + index && changes.length === 1 &&
-        change.store === "objects" && change.before === null &&
-        change.after?.type === "stroke" && change.after.bookId === bookId;
-    })) {
-      throw new Error("Не удалось проверить резервную запись штрихов.");
-    }
-    return this.applyBatch(bookId, book.revision, writes, backup);
+    return this.applyBatch(bookId, book.revision, writes.slice(committed), { stamp: expected, token });
   }
 
   async applyBatch(t, e, s, backup = null) {
@@ -503,7 +549,7 @@ export class Store {
     for (const { changes: t } of s)
       for (const e of t)
         if ("book" !== e.store) {
-          if (!["pages", "objects", "attachments"].includes(e.store))
+          if (!changeStores.has(e.store))
             throw new Error("Недопустимая операция хранилища.");
           o.add(e.store);
           "objects" === e.store && (o.add("pages"), o.add("styles"));
@@ -517,7 +563,7 @@ export class Store {
         if (!n || n.revision !== e)
           throw new Error("Тетрадь изменилась в другом окне. Сохраните рабочую копию или откройте её заново.");
         if (backup) {
-          const key = "pending-ink:" + t;
+          const key = writeBackupKey(t);
           const settings = o("settings");
           if (n.deleted || n.stamp !== backup.stamp || (await requestResult(settings.get(key)))?.token !== backup.token)
             throw new Error("Версия тетради изменилась. Откройте её заново.");
@@ -527,11 +573,12 @@ export class Store {
         const r = new Map(),
           c = new Set(),
           d = new Map();
-        for (const { operation: e, changes: l, meta: u, at: b } of s) {
+        for (const write of s) {
+          const { operation: e, changes: l, meta: u, at: b } = write;
           for (const e of l) {
             const { store: s, id: d, before: l, after: u } = e;
             if ("book" === s) {
-              if (!["pageIds", "title", "subjectId", "cover", "deleted", "color", "paper"].includes(d))
+              if (!bookFields.has(d))
                 throw new Error("Недопустимое поле тетради.");
               n[d] = u;
               continue;
@@ -541,6 +588,8 @@ export class Store {
               w = p ? null : await requestResult(b.get(d));
             if ((w && w.bookId !== t) || (u && (u.bookId !== t || u.id !== d)))
               throw new Error("Конфликт идентификаторов тетради.");
+            if (backup && !p && Boolean(w) !== (l !== null))
+              throw new Error("Резервная операция не соответствует сохранённому объекту.");
             if (("pages" === s && c.delete(d), u && "objects" === s && !c.has(u.pageId))) {
               if ((await requestResult(o("pages").get(u.pageId)))?.bookId !== t)
                 throw new Error("Объект ссылается на чужую или отсутствующую страницу.");
@@ -562,7 +611,7 @@ export class Store {
           }
           n.updated = b ?? now();
           n.revision++;
-          n.stamp = uuid();
+          n.stamp = (write.stamp ??= uuid());
           n.subjectId &&
             !d.has(n.subjectId) &&
             d.set(n.subjectId, (await requestResult(o("subjects").get(n.subjectId)))?.title);
@@ -713,7 +762,7 @@ export class Store {
         s("notebooks").delete(t);
         s("queue").delete(t);
         s("settings").delete("server-blocks:" + t);
-        s("settings").delete("pending-ink:" + t);
+        s("settings").delete(writeBackupKey(t));
         const n = await requestResult(s("sync").get(t));
         return (
           s("sync").put({
@@ -763,7 +812,7 @@ export class Store {
         }
         await releaseAssets(o, c);
         o("settings").delete("server-blocks:" + t);
-        o("settings").delete("pending-ink:" + t);
+        o("settings").delete(writeBackupKey(t));
         for (const e of ["notebooks", "queue"]) o(e).delete(t);
         return o("sync").put({ ...r, id: t, pendingPurge: null, purged: true, purgedAt: now() }), true;
       }

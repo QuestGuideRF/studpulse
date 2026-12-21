@@ -1,4 +1,4 @@
-import { archiveTask, hashArchive as wt } from "../../../js/upload-parts.js?v=11";
+import { archiveTask, hashArchive as wt } from "../../../js/upload-parts.js?v=12";
 export { wt as hashArchive };
 import { attachmentIssue, readRange, throwIfAborted, timeoutSignal } from "../core/binary.js?v=6";
 export async function readDrawResponse(e, { signal: t, size: a, sha256: r, owner, onArchive: n } = {}) {

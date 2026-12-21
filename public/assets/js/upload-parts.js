@@ -22,7 +22,7 @@ export async function archiveTask(e, t, r, o) {
   if ((throwIfAborted(r), typeof Worker != "function")) return o();
   try {
     return await new Promise((n, c) => {
-      const s = new Worker(new URL("../draw/js/workers/archive-worker.js?v=141", import.meta.url)),
+      const s = new Worker(new URL("../draw/js/workers/archive-worker.js?v=142", import.meta.url)),
         u = (a, d) => {
           r?.removeEventListener("abort", w);
           s.terminate();

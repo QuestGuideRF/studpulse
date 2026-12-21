@@ -1,5 +1,5 @@
 import { throwIfAborted } from "../core/binary.js?v=6";
-import { attachmentHash } from "../storage/db.js?v=134";
+import { attachmentHash } from "../storage/db.js?v=135";
 import {
   CATEGORIES,
   PAPER,
@@ -18,10 +18,10 @@ import { GLYPH_ASSET_TYPE } from "../engine/handwriting.js?v=118";
 import { Surface } from "../engine/surface.js?v=131";
 import { PageStack } from "../engine/pages.js?v=131";
 import { canvasPage } from "../engine/render.js?v=125";
-import { Media, fileName, fromPDF, saveFile, toArchive } from "../export/files.js?v=141";
+import { Media, fileName, fromPDF, saveFile, toArchive } from "../export/files.js?v=142";
 import { confirmAction, dialog, esc, icon, pickFile, toast } from "./dom.js?v=118";
 import { actions, check, color, num, row, select } from "./fields.js?v=118";
-import { ObjectTools } from "./objects.js?v=141";
+import { ObjectTools } from "./objects.js?v=142";
 const M = { ball: "Шариковая", fountain: "Перьевая", dashed: "Пунктирная", dashdot: "Штрихпунктирная" },
   it = {
     line: ["Линия", "M3 12h18"],
@@ -169,12 +169,14 @@ export class Editor {
       this.engine.endInput();
       (this.pending || this.pendingInputs.size || this.failed) && (t.preventDefault(), (t.returnValue = ""));
     };
+    this.onPageHide = () => this.backupWrites();
     this.root.addEventListener("click", this.onClick);
     this.root.addEventListener("input", this.onChange);
     document.addEventListener("pointerdown", this.onOutside, true);
     document.addEventListener("keydown", this.onKey);
     document.addEventListener("paste", this.onPaste);
     window.addEventListener("beforeunload", this.onUnload);
+    window.addEventListener("pagehide", this.onPageHide);
     const t = (await this.store.get("settings", "draw-position:" + this.book.id))?.value;
     Object.hasOwn(TOOLS, t?.tool) && (this.tool = t.tool);
     this.paintTools();
@@ -189,6 +191,7 @@ export class Editor {
   }
   destroy() {
     clearTimeout(this.savingTimer);
+    clearTimeout(this.backupTimer);
     this.rememberPosition(true);
     clearTimeout(this.indicatorTimer);
     const activeOptions = this.stack?.active?.options;
@@ -208,6 +211,7 @@ export class Editor {
     document.removeEventListener("keydown", this.onKey);
     document.removeEventListener("paste", this.onPaste);
     window.removeEventListener("beforeunload", this.onUnload);
+    window.removeEventListener("pagehide", this.onPageHide);
     this.root.hidden = true;
     this.root.innerHTML = "";
   }
@@ -447,9 +451,7 @@ export class Editor {
     }
     this.writes.push({ revision, operation, changes, at, meta: { pageId: pageId ?? null, action } });
     if (this.failed || ++this.pending !== 1) {
-      // Устаревший снимок не должен вернуть отменённый штрих.
-      if (this.backupToken && !ink) this.clearInkBackup().catch(() => {});
-      else if (this.failed || this.backupToken) this.scheduleInkBackup();
+      if (this.failed || this.backupOwner) this.scheduleWriteBackup();
       return;
     }
     this.confirmedStamp = this.book.stamp;
@@ -477,47 +479,38 @@ export class Editor {
     return this.writes.slice(0, count);
   }
 
-  scheduleInkBackup() {
+  scheduleWriteBackup() {
     if (this.backupTimer || !this.writes.length) return;
     this.backupTimer = setTimeout(() => {
       this.backupTimer = null;
-      this.backupInk();
+      this.backupWrites();
     }, 40);
   }
 
-  async backupInk() {
-    const writes = this.nextWriteBatch();
-    if (!writes.length || !this.confirmedStamp) return;
-    if (!writes.every(({ changes }) =>
-      changes.length === 1 &&
-      changes[0].store === "objects" &&
-      changes[0].before === null &&
-      changes[0].after?.type === "stroke"
-    )) return;
-
-    const token = uuid();
-    this.backupToken = token;
+  async backupWrites() {
+    if (!this.writes.length || !this.confirmedStamp) return;
+    const owner = (this.backupOwner ??= uuid());
+    const writes = this.writes.slice();
+    for (const write of writes) write.stamp ??= uuid();
     try {
-      await this.store.put("settings", {
-        id: "pending-ink:" + this.book.id,
+      await this.store.saveWriteBackup(this.book.id, {
         stamp: this.confirmedStamp,
-        token,
+        owner,
+        token: uuid(),
         writes,
       });
     } catch {
       // При нехватке места рабочая копия остаётся в памяти для экспорта.
-      if (this.backupToken === token) this.backupToken = null;
     }
   }
 
-  async clearInkBackup() {
+  async clearWriteBackup() {
     clearTimeout(this.backupTimer);
     this.backupTimer = null;
-    if (!this.backupToken) return;
-    const token = this.backupToken;
-    // Несколько Undo подряд не должны запускать очистку одного снимка повторно.
-    this.backupToken = null;
-    await this.store.clearInkBackup(this.book.id, token);
+    if (!this.backupOwner) return;
+    const owner = this.backupOwner;
+    this.backupOwner = null;
+    await this.store.clearWriteBackup(this.book.id, { owner });
   }
 
   async saveBatch(batch) {
@@ -543,7 +536,7 @@ export class Editor {
       while (this.writes.length) {
         // В журнале у каждого штриха остаются своя ревизия и своя отмена.
         const batch = this.nextWriteBatch();
-        this.scheduleInkBackup();
+        this.scheduleWriteBackup();
         const saved = await this.saveBatch(batch);
         // Следующий пакет получает собственный срок. Длинная очередь быстрых
         // транзакций не требует резервной записи каждые 40 мс.
@@ -571,12 +564,12 @@ export class Editor {
       this.report(error);
       this.hint("Запись прервана. Повторите синхронизацию или сохраните копию.", "rescue", "Скачать .draw");
       this.undoButtons();
-      await this.backupInk();
+      await this.backupWrites();
     }
-    if (!this.failed && this.backupToken) {
+    if (!this.failed && this.backupOwner) {
       // Сбой очистки не отменяет уже подтверждённую запись. При открытии
       // устаревший снимок отсекается проверкой ревизии и stamp.
-      this.clearInkBackup().catch(() => {});
+      this.clearWriteBackup().catch(() => {});
     }
     clearTimeout(this.savingTimer);
     this.status();
@@ -1525,7 +1518,7 @@ export class Editor {
           "Закрыть рабочую копию?",
           "В хранилище осталась последняя сохранённая версия. Текущие изменения можно сохранить кнопкой «Скачать .draw».",
           async () => {
-            await this.clearInkBackup();
+            await this.clearWriteBackup();
             await this.app.close();
           },
           "Закрыть без сохранения"
