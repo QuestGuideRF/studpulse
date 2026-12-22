@@ -463,9 +463,6 @@ final class BarsTrainingJournal
         if (!$form['editing'] && !isset($input['sheet'], $input['type'], $input['time'])) {
             $this->invalidChoice();
         }
-        if (!$form['editing'] && ($input['attendanceReviewed'] ?? false) !== true) {
-            throw new ApiError(422, 'JOURNAL_REVIEW', 'Подтвердите посещаемость текущей пары.');
-        }
         if (!empty($input['scheduledId'])) {
             $lesson = $this->missingLesson($input['scheduledId'], $planned, $existing);
             $chosen = [];

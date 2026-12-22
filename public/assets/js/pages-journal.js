@@ -1,5 +1,5 @@
 import { esc } from "./ui.js?v=116";
-import { barsJournal } from "./pages-journal-bars.js?v=121";
+import { barsJournal } from "./pages-journal-bars.js?v=122";
 async function announcements(ctx) {
   if (!ctx.state.user.group?.canManageContent) return "";
   const response = await ctx.api("/announcements").catch(() => null);

@@ -136,13 +136,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
     form.querySelector("[data-journal-count]").textContent =
       `Присутствуют ${students.length - absent} · Отсутствуют ${absent}`;
   }
-  function requireReview(form, required) {
-    const review = form.elements.attendanceReviewed;
-    review.closest("label").classList.toggle("hidden", !required);
-    review.disabled = !required;
-    review.required = required;
-    review.checked = false;
-  }
   async function openJournalForm({ lessonId = "", scheduledId = "", openKey = "", fromCheck = false } = {}) {
     const sequence = ++formSequence,
       lessonTitle = plan.find((e) => e.id === scheduledId)?.subject_title;
@@ -180,7 +173,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
       <button class="btn" type="button" data-action="journalPreviousMarks">${icon("attendance")}По предыдущей паре</button>
       <div data-journal-roster>${renderRoster(data)}</div>
       <p class="muted" data-journal-form-status role="status"></p>
-      <label class="hidden"><input type="checkbox" name="attendanceReviewed" disabled>Я проверил(а) отметки посещаемости</label>
       <button class="btn primary" type="submit">Сохранить в БАРС</button>
     </form>`
       );
@@ -192,7 +184,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
       renderTeachers();
       updateCounters(form);
       form.querySelector("[type=submit]").disabled = !data.version;
-      requireReview(form, !lessonId);
     } catch (e) {
       loadingElement.isConnected && (loadingElement.textContent = e.message);
     }
@@ -269,7 +260,7 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
               .filter((e) => n.has(e.personKey) || o.has(normalizeName(e.name)))
               .map((e) => e.id)
           ),
-          message: "Отметки перенесены с пары в " + a[0].start + ". Проверьте текущую посещаемость.",
+          message: "Отметки перенесены с пары в " + a[0].start + ".",
         };
       };
     form.dataset.previousLoading = "1";
@@ -289,22 +280,19 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
       }
       if (!isCurrent()) return;
       if (!t) {
-        requireReview(form, true);
-        return void (progress.textContent =
-          "Отметки предыдущей пары не подтверждены. Проверьте текущие отметки перед сохранением.");
+        progress.textContent = "Не удалось загрузить подтверждённые отметки предыдущей пары.";
+        return;
       }
       if (
         submit.disabled ||
         form.elements.time.value !== timeId ||
         checkboxes.some((e, t) => !e.isConnected || e.checked !== originalMarks[t])
       ) {
-        requireReview(form, true);
-        return void (progress.textContent =
-          "Отметки изменились во время загрузки. Проверьте текущие отметки перед сохранением.");
+        progress.textContent = "Отметки изменились во время загрузки. Перенос отменён.";
+        return;
       }
       for (const e of checkboxes) e.checked = t.absent.has(e.value);
       updateCounters(form);
-      requireReview(form, true);
       progress.textContent = t.message;
     } finally {
       delete form.dataset.previousLoading;
@@ -377,8 +365,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
     const form = target.closest('[data-form="journalBarsSave"]');
     if (!form || !editState) return;
     if (target.name === "absent") updateCounters(form);
-    if (["absent", "time", "sheet", "type"].includes(target.name))
-      form.elements.attendanceReviewed.checked = false;
     if (!["sheet", "type"].includes(target.name)) return;
     const { lessonId } = editState,
       sheet = form.elements.sheet.value,
@@ -412,9 +398,7 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
       roster.innerHTML = renderRoster(e, sameSheet ? absentIds : void 0);
       updateCounters(form);
       renderTeachers();
-      progress.textContent = form.elements.attendanceReviewed.disabled
-        ? ""
-        : "Проверьте текущие отметки перед сохранением.";
+      progress.textContent = "";
       submit.disabled = false;
     } catch (e) {
       if (sequence !== formSequence || !form.isConnected) return;
@@ -427,8 +411,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
   };
   ctx.actions["form:journalBarsSave"] = async (fields, form) => {
     if (form.dataset.previousLoading) throw new Error("Дождитесь загрузки отметок предыдущей пары.");
-    if (!form.elements.attendanceReviewed.disabled && !form.elements.attendanceReviewed.checked)
-      throw new Error("Проверьте и подтвердите отметки посещаемости.");
     const state = editState;
     if (!editState.teachers.size) throw new Error("Выберите преподавателя.");
     if (
@@ -442,7 +424,6 @@ export async function barsJournal(ctx, { period, journalUrl }, announcementsHtml
         type: state.form.type,
         version: state.form.version,
         scheduledId: state.form.scheduled?.id,
-        attendanceReviewed: form.elements.attendanceReviewed.checked,
         lessonId: editState.lessonId || undefined,
         time: fields.get("time"),
         theme: fields.get("theme"),
