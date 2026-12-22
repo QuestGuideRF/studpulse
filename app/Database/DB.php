@@ -12,8 +12,8 @@ final class DB
     private static ?PDO $pdo = null;
     private static ?\WeakMap $queryFailures = null;
     /**
-     * Создаёт PDO-соединение для текущего процесса. Проверка версии MySQL и UTC обеспечивают одинаковое
-     * поведение SQL на сервере и у планировщика.
+     * Создаёт PDO-соединение с единым часовым поясом для приложения и планировщика.
+     * Версию и схему проверяет bin/preflight.php. Баннер прокси может отличаться от версии MySQL.
      */
     public static function connection(): PDO
     {
@@ -39,10 +39,6 @@ final class DB
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]
         );
-        $mysqlVersion = (string) $pdo->getAttribute(PDO::ATTR_SERVER_VERSION);
-        if (!preg_match('/^8\.0\./', $mysqlVersion) || stripos($mysqlVersion, 'MariaDB') !== false) {
-            throw new \RuntimeException('BLOCKED_HOSTING: requires MySQL 8.0');
-        }
         $pdo->exec("SET time_zone = '+00:00'");
         return self::$pdo = $pdo;
     }

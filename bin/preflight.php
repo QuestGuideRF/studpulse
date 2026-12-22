@@ -52,7 +52,13 @@ function checkDatabaseSchema(): bool
     $stage = 'подключение';
     try {
         $database = DB::connection();
-        echo 'MySQL ' . $database->getAttribute(PDO::ATTR_SERVER_VERSION) . " OK\n";
+        $version = (string) $database->query('SELECT VERSION()')->fetchColumn();
+        if (stripos($version, 'MariaDB') !== false || !preg_match('/\b(\d+\.\d+\.\d+)\b/', $version, $match)
+            || version_compare($match[1], '8.0.25', '<')) {
+            echo "Версия сервера $version. Для StudPulse требуется MySQL 8.0.25 или новее.\n";
+            return false;
+        }
+        echo "MySQL $version OK\n";
         $stage = 'сверка схемы';
         $differences = Schema::differences();
     } catch (PDOException $error) {
