@@ -451,7 +451,7 @@ function studyModule(modulePath) {
       throw e;
     }));
 }
-const loadBars = studyModule("./pages-bars.js?v=140"),
+const loadBars = studyModule("./pages-bars.js?v=141"),
   loadStatistics = studyModule("./pages-statistics.js?v=131");
 async function showGrades(ctx) {
   const [{ renderGradeBook }, grades] = await Promise.all([loadBars(), loadResource(ctx, "grades")]);

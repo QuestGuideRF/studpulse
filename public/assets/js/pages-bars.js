@@ -311,7 +311,7 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
       ctx.modal("А что с автоматом?", '<p class="muted" data-grade-plan>Загрузка пропусков…</p>');
       const placeholder = document.querySelector("[data-grade-plan]"),
         [{ renderGradePlan }, attendanceData] = await Promise.all([
-          import("./grade-plan.js?v=119"),
+          import("./grade-plan.js?v=120"),
           attendance ||
             ctx
               .api("/attendance")

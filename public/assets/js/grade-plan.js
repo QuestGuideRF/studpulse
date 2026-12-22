@@ -97,6 +97,5 @@ export function renderGradePlan(course, assessments, attendance) {
       <h3>${icon("attendance")} Пропуски без уважительной причины</h3>
       ${attendanceInfo(course, attendance)}
     </section>
-    <p class="auto-note">Прогноз ориентировочный. Решение можно принять, когда БАРС откроет доступ к автомату.</p>
   </div>`;
 }
