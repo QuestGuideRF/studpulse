@@ -18,14 +18,22 @@ function canSend(ctx, grades) {
 export function autoButton(course, ctx, grades) {
   const { id, exam_auto: auto } = course;
   const status = decisions.get(auto?.ref) ?? auto?.status;
-  const button = (label, action = "") =>
-    `<button type="button" class="grade-auto-trigger" data-value="${esc(id)}"
-       ${action ? `data-action="${action}"` : "disabled"}><span>${label}</span>${action ? icon("chevron") : ""}</button>`;
+  const button = (label, action = "", hint = "") => {
+    const symbol = action === "gradeAuto" ? "grades" : action === "askExamAuto" ? "bolt"
+      : status === "accepted" ? "check" : status === "declined" ? "close" : "clock";
+    return `<button type="button" class="grade-auto-trigger" data-value="${esc(id)}"
+      ${action ? `data-action="${action}"` : "disabled"}>
+      <span class="auto-symbol">${icon(symbol)}</span>
+      <span>${label}${hint ? `<small>${esc(hint)}</small>` : ""}</span>
+      ${action ? icon("chevron") : ""}
+    </button>`;
+  };
   if (labels[status]) return button(labels[status]);
   if (pending.has(id)) return button("Проверяем решение…");
   if (status === "unknown" || unresolved.has(auto?.ref)) return button("Проверить решение в БАРС", "recheckExamAuto");
-  if (status === "available" && auto.offer && canSend(ctx, grades)) return button("Автомат", "askExamAuto");
-  return button("А что с автоматом?", "gradeAuto");
+  if (status === "available" && auto.offer && canSend(ctx, grades))
+    return button("Автомат", "askExamAuto", `Оценка ${auto.grade} · до ${auto.until}`);
+  return button("А что с автоматом?", "gradeAuto", "Прогноз по КМ и пропускам");
 }
 
 export function bindExamAuto(ctx, grades, courses) {
@@ -86,20 +94,27 @@ export function bindExamAuto(ctx, grades, courses) {
     if (!available(id)) return updateButtons();
     const { title, exam_auto: auto } = courses.get(id);
     if (showWait(auto.ref)) return;
-    const action = (name, label) =>
-      `<button type="button" class="btn" data-action="chooseExamAuto" data-exam-decision="${name}" data-value="${esc(id)}">${label}</button>`;
+    const action = (name, label, style) =>
+      `<button type="button" class="btn ${style}" data-action="chooseExamAuto"
+        data-exam-decision="${name}" data-value="${esc(id)}">${label}</button>`;
     ctx.modal(
       declining ? "Ты точно хочешь отказаться от автомата?" : "Автомат",
-      `<div class="stack"><p>${esc(title)} · Оценка <strong>${esc(auto.grade)}</strong></p>
-       <p>Решение можно принять до ${esc(auto.until)} включительно.</p>
-       <p>Чтобы отозвать согласие или отказ, потребуется заявление начальнику курса.</p>
-       <div class="row">${
+      `<div class="grade-auto">
+        <section class="auto-hero">
+          <div><span class="auto-caption">${declining ? "Отказ от оценки" : "Предложение БАРС"}</span>
+            <h3>${esc(title)}</h3></div>
+          <strong class="auto-grade" aria-label="Оценка ${esc(auto.grade)}">${esc(auto.grade)}</strong>
+        </section>
+        <p class="auto-deadline">${icon("clock")}<span>Решение до <strong>${esc(auto.until)}</strong> включительно</span></p>
+        <p class="auto-warning">${icon("info")}<span>Чтобы отозвать согласие или отказ, потребуется заявление начальнику курса.</span></p>
+        <div class="auto-actions">${
          declining
-           ? action("decline", "Да") + action("back", "Нет")
-           : action("accept", "Согласиться") + action("ask", "Отказаться")
+           ? action("decline", "Да", "danger") + action("back", "Нет", "primary")
+           : action("accept", "Согласиться", "primary") + action("ask", "Отказаться", "danger")
        }</div></div>`
     );
     prompt = document.querySelector("#modal [data-exam-decision]")?.parentElement;
+    if (declining) prompt?.querySelector('[data-exam-decision="back"]')?.focus();
   }
 
   function showWait(ref) {

@@ -1432,45 +1432,198 @@ dialog {
   color: var(--muted);
   font-size: 0.75rem;
 }
-.grade-auto-trigger,
-.grade-plan-marks li {
-  justify-content: space-between;
-  align-items: center;
-  display: flex;
+.grade-checkpoints,
+.grade-plan-marks,
+.grade-auto,
+.auto-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
 }
-.grade-auto-trigger {
-  border: 1px solid var(--accent);
-  background: var(--accent-soft);
+.grade-checkpoints {
+  border-block-start: 1px solid var(--line);
+  padding-top: 14px;
+}
+.grade-checkpoints .grade-assessment {
+  padding: 9px 12px;
+}
+.grade-control-active,
+.grade-assessment .grade-control-label {
   color: var(--accent-text);
-  text-align: start;
-  border-radius: 12px;
-  padding: 12px;
   font-weight: 650;
 }
-.grade-auto,
-.grade-auto section {
-  gap: 10px;
-  display: grid;
+.grade-control-active {
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent);
 }
-.grade-auto > .btn {
+.summary-grade .grade-control-active {
+  min-width: 1.6em;
+  height: 1.6em;
+}
+.grade-auto-trigger,
+.auto-hero {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  text-align: start;
+}
+.grade-auto-trigger {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 12px 14px;
+  font-weight: 700;
+}
+.grade-auto-trigger[data-action="askExamAuto"] {
+  background: var(--green-soft);
+  color: var(--green);
+  border-color: var(--green);
+}
+.grade-auto-trigger:enabled:hover {
+  border-color: currentColor;
+}
+.grade-auto-trigger:disabled:not([data-action]) {
+  opacity: 1;
+  cursor: default;
+}
+.grade-auto-trigger small {
+  display: block;
+  font-weight: 500;
+  margin-top: 3px;
+}
+.auto-symbol,
+.auto-grade,
+.grade-plan-marks b {
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border-radius: 50%;
+  width: 38px;
+  height: 38px;
+}
+.grade-auto {
+  gap: 14px;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.auto-back,
+.auto-panel h3,
+.auto-deadline,
+.auto-warning {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.auto-back {
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-weight: 600;
+  text-align: start;
   justify-self: start;
 }
+.auto-hero {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 18px;
+}
+.auto-caption {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.auto-hero h3 {
+  margin-block: 3px;
+  font-size: 1.17rem;
+  color: var(--text);
+}
+.auto-grade {
+  font-size: 1.42rem;
+  font-variant-numeric: tabular-nums;
+  width: 3.2em;
+  height: 3.2em;
+  border: 2px solid currentColor;
+}
+.auto-panel {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 15px;
+}
+.auto-panel h3 {
+  font-size: 0.96rem;
+}
+.auto-panel .icon,
+.auto-deadline .icon {
+  color: var(--accent-text);
+}
+.auto-panel p,
+.auto-hero p,
+.auto-warning,
+.auto-deadline,
+.auto-metric {
+  font-size: 0.88rem;
+}
+.auto-metric,
+.grade-plan-marks li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.auto-metric strong {
+  font-size: 1.1rem;
+}
+.auto-negative {
+  color: var(--red);
+}
+.auto-progress {
+  accent-color: var(--accent);
+  height: 8px;
+  width: 100%;
+}
 .grade-plan-marks {
-  gap: 6px;
+  list-style: none;
   margin: 0;
   padding: 0;
-  list-style: none;
-  display: grid;
+  gap: 6px;
 }
 .grade-plan-marks li {
+  border-radius: 10px;
+  padding: 9px 12px;
   background: var(--surface-2);
-  border-radius: 7px;
-  gap: 8px;
-  padding: 6px 9px;
+  font-size: 0.9rem;
 }
 .grade-plan-marks small {
-  color: var(--muted);
   display: block;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.grade-plan-marks b {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.auto-note {
+  color: var(--muted);
+  font-size: 0.81rem;
+}
+.auto-warning {
+  align-items: flex-start;
+  color: var(--amber);
+  background: var(--amber-soft);
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.auto-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 10px;
+}
+.auto-actions .btn {
+  min-height: 46px;
 }
 @media screen and (min-width: 851px) {
   .main:has(#page > :is(.grades-overview, .schedule-overview, .attendance-overview, .journal-overview)) {
