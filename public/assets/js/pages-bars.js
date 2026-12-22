@@ -1,4 +1,4 @@
-import { autoButton, bindExamAuto } from "./grade-auto.js?v=131";
+import { autoButton, bindExamAuto } from "./grade-auto.js?v=132";
 import { icon } from "./icons.js?v=115";
 import { empty, esc, freshness, heading, ruzTeacherButton } from "./ui.js?v=116";
 import { renderBarsBlocks } from "./bars-blocks.js?v=4";
@@ -45,17 +45,17 @@ function scoreHtml(value, compact = false, maximum = 5) {
   return `<span class="grade-score ${tone}${compact ? " grade-score-large" : ""}${label.length > 4 ? " grade-score-text" : ""}"${label ? ` data-graded="${c}"` : ""} aria-label="${esc(label ? `Балл ${label}` : "Балла пока нет")}">${d}<span>${esc(label || "—")}</span></span>`;
 }
 function gradeKind(row) {
-  if (row.kind) return row.kind;
-  const title = row.assessment_title || "";
+  const title = (row.assessment_title || "").trim();
+  // В старых снимках срезы могли попадать в общий список КМ.
+  if (/^(?:Контрольная\s+неделя|КН)(?=\s|№|[-–—:.]|\d|$)/iu.test(title)) return "control_week";
+  if (row.kind && row.kind !== "assessment") return row.kind;
   return /^(?:Баллы?\s+текущего|Текущий\s+балл)/iu.test(title)
     ? "current"
     : /^Итоговая оценка/iu.test(title)
       ? "final"
       : /^(Оценка ПА|Промежуточная аттестация)/iu.test(title)
         ? "exam"
-        : /^Контрольная неделя(?:\s|$)/iu.test(title)
-          ? "control_week"
-          : "assessment";
+        : "assessment";
 }
 function validDate(value) {
   if (!value) return false;
@@ -87,7 +87,7 @@ function parseScore(row) {
     null == row.source_score &&
     null != row.display_score
   )
-    return { score: normalizeScore(row.display_score), previous: [] };
+    return { ...parseMark(row.display_score), previous: [] };
   const source = String(row.source_score ?? row.display_score ?? row.raw_score ?? ""),
     [latest, ...retakes] = source.split(/\s*(?:пересдан[ао]?|пересдача)\s*:\s*/iu),
     mark = parseMark(retakes.length ? latest : (row.display_score ?? row.raw_score ?? latest)),
@@ -146,79 +146,95 @@ export function gradeRows(items, controlWeeks = {}, today = dayKey()) {
   });
 }
 const credit = '<span class="grade-score good" role="img" title="Зачёт" aria-label="Зачёт">К</span>';
+const controlMarker = '<span class="grade-score grade-control-active" role="img" title="Идёт контрольная неделя" aria-label="Идёт контрольная неделя">К</span>';
 export function assessmentScore(row, parsed = parseScore(row)) {
+  if (row.pendingControl && !parsed.score) return controlMarker;
   const html = scoreHtml(parsed.score, false, row.max_score ?? 5);
   return parsed.uncertain
     ? '<span title="Ноль без подтверждения БАРС не учтён">' + html + "</span>"
-    : !parsed.score && row.pendingControl
-      ? '<span title="Оценка ожидается">' + html + "</span>"
-      : html;
-}
-function assessmentMean(rows) {
-  let total = 0;
-  let count = 0;
-  for (const row of rows) {
-    if (gradeKind(row) !== "assessment") continue;
-    const mark = scoreValue(row);
-    if (!/^-?\d+(?:,\d+)?$/.test(mark)) continue;
-    const score = Number(mark.replace(",", "."));
-    if (!Number.isFinite(score)) continue;
-    total += score;
-    count += 1;
-  }
-  return count ? meanFormat.format(total / count) : null;
+    : html;
 }
 const scoreValue = (e) => parseScore(e).score,
   poorScore = (e) => /^(?:0|2)$/.test(normalizeScore(e));
+const scoreFormat = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
+function markNumber(value) {
+  const text = normalizeScore(value);
+  return /^\d+(?:,\d+)?$/.test(text) ? Number(text.replace(",", ".")) : null;
+}
+function courseAssessments(rows) {
+  return rows
+    .filter((row) => gradeKind(row) === "assessment" && !row.control_event?.cancelled && !row.cancelled)
+    .map((row) => ({
+      title: row.assessment_title,
+      score: scoreValue(row) || null,
+      weight: markNumber(String(row.weight ?? row.source_weight ?? "").replace(/\s*%$/, "")),
+      maximum: row.max_score,
+    }));
+}
+// Пока ведомость неполная, нормируем веса только по выставленным КМ.
+// После закрытия КМ БАРС учитывает собственные правила пересдач и округления.
+function courseScore(assessments, current) {
+  const marks = assessments.filter((item) => item.score !== "К" && item.weight !== 0);
+  const recorded = marks.filter((item) => markNumber(item.score) !== null);
+  if (!recorded.length) return null;
+  if (recorded.length === marks.length && markNumber(current) !== null) return normalizeScore(current);
+  const weighted = recorded.every((item) => item.weight > 0);
+  let total = 0;
+  let weights = 0;
+  for (const item of recorded) {
+    const weight = weighted ? item.weight : 1;
+    total += markNumber(item.score) * weight;
+    weights += weight;
+  }
+  return scoreFormat.format(total / weights);
+}
 function courseKind(course) {
   return (
     ["exam", "graded", "credit", "coursework"][assessmentTypes.indexOf(course.assessment_type)] || "other"
   );
 }
-const meanFormat = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
+function assessmentItem(row) {
+  const mark = parseScore(row);
+  const details = [];
+  const shortDate = (date) => `${date.slice(8, 10)}.${date.slice(5, 7)}`;
+  if (row.week) {
+    details.push(`${row.week}-я неделя`);
+    if (row.week_start && row.week_end) details.push(`${shortDate(row.week_start)}–${shortDate(row.week_end)}`);
+  } else if (row.source_maximum && row.max_score == null) {
+    const period = /^(\d+)\s*\((\d\d\.\d\d)\.\d{2,4}\s*[-–—]\s*(\d\d\.\d\d)\.\d{2,4}\)$/.exec(row.source_maximum);
+    if (period) details.push(`${period[1]}-я неделя`, `${period[2]}–${period[3]}`);
+    else details.push(row.source_maximum);
+  }
+  if (mark.uncertain) details.push("Ноль без подтверждения БАРС не учтён");
+  const weight = row.source_weight || row.weight;
+  if (weight != null && String(weight).trim()) details.push(`вес ${weight}${String(weight).includes("%") ? "" : "%"}`);
+  if (row.max_score != null) details.push(`максимум ${normalizeScore(row.max_score)}`);
+  const date = mark.date || (row.marked_at && formatDate(row.marked_at, { day: "2-digit", month: "2-digit" }));
+  if (date) details.push(`выставлено ${date}`);
+  const active = row.pendingControl && !mark.score;
+  const retakes = mark.previous.map(({ score, date }) =>
+    `<small>Пересдана: ${esc(score)}${date ? " · " + esc(date) : ""}</small>`
+  ).join("");
+  return `<li class="grade-assessment">
+    <div><strong>${esc(row.assessment_title)}</strong>
+      ${details.length ? "<p>" + esc(details.join(" · ")) + "</p>" : ""}
+      ${active ? '<p class="grade-control-label">Идёт контрольная неделя</p>' : ""}
+    </div>
+    <div class="grade-assessment-score">${assessmentScore(row, mark)}${retakes}</div>
+  </li>`;
+}
 function courseDetails(course, ctx, grades) {
   const metadata = [
-      course.due_date &&
-        `сдать до ${formatDate(course.due_date, { day: "2-digit", month: "2-digit", year: "numeric" })}`,
-      course.credits && `${course.credits} з.е.`,
-    ].filter(Boolean),
-    rows = course.rows
-      .map((e) => {
-        const s = parseScore(e);
-        return `
-    <li class="grade-assessment">
-      <div><strong>${esc(e.assessment_title)}</strong><p>${esc(
-        (function (e, s) {
-          const t = [];
-          if (e.week) {
-            if ((t.push(`${e.week}-я неделя`), e.week_start && e.week_end)) {
-              const s = (e) => `${e.slice(8, 10)}.${e.slice(5, 7)}`;
-              t.push(`${s(e.week_start)}–${s(e.week_end)}`);
-            }
-          } else if (e.source_maximum && null == e.max_score) {
-            const s = /^(\d+)\s*\((\d\d\.\d\d)\.\d{2,4}\s*[-–—]\s*(\d\d\.\d\d)\.\d{2,4}\)$/.exec(
-              e.source_maximum
-            );
-            s ? t.push(`${s[1]}-я неделя`, `${s[2]}–${s[3]}`) : t.push(e.source_maximum);
-          }
-          s.uncertain && t.push("Ноль без подтверждения БАРС не учтён");
-          const a = e.source_weight || e.weight;
-          null != a && "" !== String(a).trim() && t.push(`вес ${a}${String(a).includes("%") ? "" : "%"}`);
-          null != e.max_score && t.push(`максимум ${normalizeScore(e.max_score)}`);
-          const r = s.date || (e.marked_at && formatDate(e.marked_at, { day: "2-digit", month: "2-digit" }));
-          r && t.push(`выставлено ${r}`);
-          return t.join(" · ");
-        })(e, s)
-      )}</p></div>
-      <div class="grade-assessment-score">${assessmentScore(e, s)}${s.previous.map(({ score: e, date: s }) => `<small>Пересдана: ${esc(e)}${s ? ` · ${esc(s)}` : ""}</small>`).join("")}</div>
-    </li>`;
-      })
-      .join(""),
-    totals = [
-      ["Текущий балл БАРС", course.current_score],
-      ["Оценка ПА", course.exam_score],
-      ["Итоговая оценка", course.final_score],
-    ];
+    course.due_date &&
+      `сдать до ${formatDate(course.due_date, { day: "2-digit", month: "2-digit", year: "numeric" })}`,
+    course.credits && `${course.credits} з.е.`,
+  ].filter(Boolean);
+  const rows = course.rows.filter((row) => gradeKind(row) === "assessment").map(assessmentItem).join("");
+  const weeks = course.rows.filter((row) => gradeKind(row) === "control_week").map(assessmentItem).join("");
+  const totals = [
+    ["Оценка ПА", course.exam_score],
+    ["Итоговая оценка", course.final_score],
+  ];
   return `<div class="grade-detail grade-type-${courseKind(course)}">
     <div class="grade-detail-overview">
       <div>
@@ -226,11 +242,12 @@ function courseDetails(course, ctx, grades) {
         ${course.teacher ? `<div class="mt-sm">${ruzTeacherButton(course.teacher, "")}</div>` : ""}
         ${metadata.length ? `<p class="muted">${esc(metadata.join(" · "))}</p>` : ""}
       </div>
-      <div class="grade-detail-score" title="Средний балл за КМ">${scoreHtml(course.assessmentMean, true)}</div>
+      <div class="grade-detail-score" title="Балл по КМ">${scoreHtml(course.score, true)}</div>
     </div>
     ${"coursework" !== courseKind(course) ? autoButton(course, ctx, grades) : ""}
     <h3>Контрольные мероприятия</h3>
     ${rows ? `<ul class="grade-assessments">${rows}</ul>` : '<p class="muted">БАРС пока не прислал мероприятия по этому предмету.</p>'}
+    ${weeks ? `<section class="grade-checkpoints"><h3>Контрольные недели</h3><p class="muted small">Промежуточные результаты не входят в балл по КМ.</p><ul class="grade-assessments">${weeks}</ul></section>` : ""}
     ${totals.map(([e, s]) => `<div class="grade-assessment"><strong>${esc(e)}</strong>${scoreHtml(s)}</div>`).join("")}
   </div>`;
 }
@@ -267,7 +284,10 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
         }
       }
       if (included) for (const e of byCourse.keys()) included.has(e) || byCourse.delete(e);
-      for (const course of byCourse.values()) course.assessmentMean = assessmentMean(course.rows);
+      for (const course of byCourse.values()) {
+        course.assessments = courseAssessments(course.rows);
+        course.score = courseScore(course.assessments, course.current_score);
+      }
       return [...byCourse.values()].sort((e, s) => {
         const t = (e) => {
           const s = assessmentTypes.indexOf(e.assessment_type);
@@ -288,22 +308,10 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
     (ctx.actions.gradeAuto = async (button) => {
       const course = courses.get(button.dataset.value);
       if (!course) return;
-      const assessments = course.rows
-        .filter((e) => "assessment" === gradeKind(e))
-        .map((e) => ({
-          title: e.assessment_title,
-          weight:
-            e.weight ??
-            String(e.source_weight ?? "")
-              .replace(/%$/, "")
-              .replace(",", "."),
-          score: scoreValue(e) || null,
-          maximum: e.max_score,
-        }));
       ctx.modal("А что с автоматом?", '<p class="muted" data-grade-plan>Загрузка пропусков…</p>');
       const placeholder = document.querySelector("[data-grade-plan]"),
         [{ renderGradePlan }, attendanceData] = await Promise.all([
-          import("./grade-plan.js?v=118"),
+          import("./grade-plan.js?v=119"),
           attendance ||
             ctx
               .api("/attendance")
@@ -313,7 +321,7 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
       attendance = attendanceData;
       placeholder?.isConnected &&
         placeholder.closest("dialog")?.open &&
-        ctx.modal("А что с автоматом?", renderGradePlan(course, assessments, attendance));
+        ctx.modal("А что с автоматом?", renderGradePlan(course, course.assessments, attendance));
     }),
     (ctx.actions.refreshGrades = async () => {
       const owner = ctx.state?.cacheOwner,
@@ -386,7 +394,7 @@ export function renderGradeBook(ctx, grades, title = "Оценки", subjectId =
           `${e.rows.filter((e) => "assessment" === gradeKind(e)).length} КМ`;
       return `<button class="grade-subject grade-type-${courseKind(e)}" data-action="openGradeCourse" data-value="${esc(e.id)}">
       <span class="grade-subject-text"><strong>${esc(e.title)}</strong><span class="grade-type-label">${esc(t)}</span></span>
-      ${scoreHtml(e.assessmentMean)}
+      ${scoreHtml(e.score)}
       ${icon("chevron")}
     </button>`;
     })
@@ -531,7 +539,7 @@ function summaryTable(rows, s = {}) {
           { grade: o } = i[e.column],
           c = a || r || e.header || 1 !== e.colspan || !o ? "" : summaryMark(e, i[e.column], s, today),
           l = a ? (e.colspan > 1 ? "colgroup" : "col") : r ? "row" : "";
-        return `<${n} ${[l && `scope="${l}"`, r && 'class="summary-subject"', r && !a && `title="${esc(summaryTitle(e.text))}"`, c && `class="summary-grade ${c}"`].filter(Boolean).join(" ")} colspan="${e.colspan}" rowspan="${e.rowspan}">${"pending" === c ? '<span title="Оценка ожидается">—</span>' : "good" === c && "К" === normalizeScore(e.text) ? credit : "empty" === c ? '<span aria-label="Оценка отсутствует">—</span>' : r && !a ? shortTitle(summaryTitle(e.text)) : esc(e.text)}</${n}>`;
+        return `<${n} ${[l && `scope="${l}"`, r && 'class="summary-subject"', r && !a && `title="${esc(summaryTitle(e.text))}"`, c && `class="summary-grade ${c}"`].filter(Boolean).join(" ")} colspan="${e.colspan}" rowspan="${e.rowspan}">${"pending" === c ? controlMarker : "good" === c && "К" === normalizeScore(e.text) ? credit : "empty" === c ? '<span aria-label="Оценка отсутствует">—</span>' : r && !a ? shortTitle(summaryTitle(e.text)) : esc(e.text)}</${n}>`;
       })
       .join("")}</tr>`;
   return `<div class="table-wrap summary-scroll summary-scroll--grades" tabindex="0" role="region" aria-label="Оценки по неделям">

@@ -390,9 +390,6 @@ final class BarsHtml
                 $timing = self::assessmentTiming($row, $values, $columns, $kind, $period, $title)
                     + array_intersect_key($hints, ['week_start' => true, 'week_end' => true]);
                 $control = $kind === 'assessment' ? self::controlEvent($row, $values, $columns, $title, $timing) : null;
-                if ($kind === 'control_week' && !isset($timing['week']) && preg_match('/^\d{1,2}$/D', $maximum)) {
-                    $timing['week'] = (int) $maximum;
-                }
                 if (!empty($control['cancelled']) || preg_match('/^(?:cancelled|canceled|отмен[её]н[ао]?)$/iuD', $rowStatus)) {
                     $graded = false;
                 }
@@ -616,27 +613,36 @@ final class BarsHtml
     }
     private static function assessmentTiming(\DOMElement $row, array $values, array $columns, string $kind, array $period, string $title): array
     {
-        $periodValue = $values[$columns['period'] ?? -1] ?? '';
+        // В сокращённой строке «Контрольная неделя №1 | 4 | 5» номер среза и оценка
+        // не задают учебную неделю. Заголовок таблицы рассчитан на полные строки КМ.
+        $checkpoint = $kind === 'control_week';
+        $periodValue = $checkpoint && count($values) <= 3
+            ? (count($values) === 3 ? $values[1] : '')
+            : ($values[$columns['period'] ?? -1] ?? '');
         $period = self::assessmentPeriod($periodValue) + $period;
-        if (!$period && $kind === 'control_week') {
-            foreach (array_slice($values, 0, -1) as $value) {
+        if (!$period && $checkpoint) {
+            foreach (array_slice($values, 1, -1) as $value) {
                 $period = self::assessmentPeriod($value);
                 if ($period) {
                     break;
                 }
             }
+            if (!$period) {
+                $period = self::assessmentPeriod($title);
+                unset($period['week']);
+            }
         }
         $start = self::isoDate($row->getAttribute('data-week-start')) ?? $period['week_start'] ?? null;
         $end = self::isoDate($row->getAttribute('data-week-end')) ?? $period['week_end'] ?? null;
         $week = $period['week'] ?? null;
-        if ($week === null && preg_match('/(?:(?:контрольная|учебная)\s+неделя|КН)\s*№?\s*(\d{1,2})/ui', $title . ' ' . $periodValue, $match)) {
+        if ($week === null && preg_match('/^[1-9]\d?$/D', $row->getAttribute('data-week') ?: $periodValue)) {
+            $week = (int) ($row->getAttribute('data-week') ?: $periodValue);
+        }
+        if ($week === null && !$checkpoint && preg_match('/(?:(?:контрольная|учебная)\s+неделя|КН)\s*№?\s*(\d{1,2})/ui', $title . ' ' . $periodValue, $match)) {
             $week = (int) $match[1];
         }
         if ($week === null && preg_match('/(?<!\d)(\d{1,2})(?:\s*-?\s*(?:я|ой))?\s+(?:учебн\p{L}+\s+)?недел\p{L}*/ui', $title . ' ' . $periodValue, $match)) {
             $week = (int) $match[1];
-        }
-        if ($week === null && preg_match('/^\d{1,2}$/D', $row->getAttribute('data-week') ?: $periodValue)) {
-            $week = (int) ($row->getAttribute('data-week') ?: $periodValue);
         }
         $dueLabel = $values[$columns['deadline'] ?? -1] ?? '';
         $deadline = self::isoDate($row->getAttribute('data-deadline')) ?? self::isoDate($dueLabel);
@@ -758,7 +764,7 @@ final class BarsHtml
         if (preg_match('/^(?:Оценка\s+ПА|Промежуточная\s+аттестация)/ui', $title)) {
             return 'exam';
         }
-        if (preg_match('/^Контрольная\s+неделя(?:\s|$)/ui', $title)) {
+        if (preg_match('/^(?:Контрольная\s+неделя|КН)(?=\s|№|[-–—:.]|\d|$)/ui', trim($title))) {
             return 'control_week';
         }
         return 'assessment';

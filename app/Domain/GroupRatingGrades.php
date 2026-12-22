@@ -318,7 +318,7 @@ final class GroupRatingGrades
     public static function assessmentKind(string $title): string
     {
         return match (true) {
-            preg_match('/^(?:КН(?:\s*№?\s*\d+)?$|Контрольная\s+неделя(?:\s|$))/iu', $title) === 1 => 'control_week',
+            preg_match('/^(?:Контрольная\s+неделя|КН)(?=\s|№|[-–—:.]|\d|$)/iu', trim($title)) === 1 => 'control_week',
             preg_match('/^(?:ТБ|(?:Баллы?\s+текущего|Текущий\s+балл)(?:\s.*)?)$/iu', $title) === 1 => 'current',
             preg_match('~^(?:ПА|Оценка ПА|Промежуточная аттестация|Экзамен|Зач[её]т(?:\s+(?:с оценкой|без оценки))?|Защита\s+К[ПР](?:/КР)?)$~iu', $title) === 1 => 'exam',
             preg_match('/^(?:ИБ|Итогов(?:ый балл|ая оценка)(?:\s*\(ИБ\))?)$/iu', $title) === 1 => 'final',
@@ -340,7 +340,8 @@ final class GroupRatingGrades
     }
     private static function isAssessment(array $assessment): bool
     {
-        return ($assessment['kind'] ?? self::assessmentKind((string) ($assessment['title'] ?? ''))) === 'assessment';
+        return ($assessment['kind'] ?? 'assessment') === 'assessment'
+            && self::assessmentKind((string) ($assessment['title'] ?? '')) === 'assessment';
     }
     public static function publicSubject(array $subject): array
     {

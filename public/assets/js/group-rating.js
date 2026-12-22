@@ -105,9 +105,8 @@ function B(t, a, n) {
     );
   return `<span class="group-rating-attempts">${null == s ? "" : x(s)} ${i.join(" ")}</span>`;
 }
-function C(t) {
+function subjectMarks(t) {
   const a = [
-    ["Текущий балл БАРС", t.current],
     [
       t.examTitle || (/зач[её]т/i.test(t.exam ?? "") ? "Зачёт" : "Промежуточная аттестация"),
       t.exam,
@@ -133,7 +132,7 @@ function D(t) {
     ? `<div class="group-rating-subjects">${s
         .map((n) => {
           const e = esc(n.title || "—");
-          return `<section class="group-rating-subject"><header class="group-rating-subject-head"><h3>${n.ratingId ? `<a class="text-link" href="${esc(g(a, n.ratingId))}">${e} ${icon("chevron")}</a>` : e}</h3>\n            ${null == n.place ? "" : `<span class="group-rating-subject-place ${h(n.place)}">${esc(p(n.place))}</span>`}</header>\n            ${C(n) || `<p class="muted small">${esc(R(t.reportStatus))}</p>`}</section>`;
+          return `<section class="group-rating-subject"><header class="group-rating-subject-head"><h3>${n.ratingId ? `<a class="text-link" href="${esc(g(a, n.ratingId))}">${e} ${icon("chevron")}</a>` : e}</h3>\n            ${null == n.place ? "" : `<span class="group-rating-subject-place ${h(n.place)}">${esc(p(n.place))}</span>`}</header>\n            ${subjectMarks(n) || (n.current != null ? x(n.current) : `<p class="muted small">${esc(R(t.reportStatus))}</p>`)}</section>`;
         })
         .join("")}</div>`
     : `<p class="muted">${esc(R(t.reportStatus))}</p>`;
@@ -183,8 +182,8 @@ async function H(t, a) {
   }
 }
 function J(t, a, n) {
-  const e = (t.grades ?? []).map(C).join("");
-  return `<li class="group-rating-subject-row ${a ? "is-selected" : ""}" ${a ? 'aria-current="true"' : ""}>\n        <div class="group-rating-subject-summary">\n            <span class="group-rating-position ${h(t.position)}">${esc(p(t.position))}</span>\n            <strong>${esc(t.name || "—")}</strong>\n            <span class="group-rating-current"><span class="muted small">Текущий балл БАРС</span><strong>${esc(v(t.score))}</strong></span>\n        </div>\n        ${e ? `<details ${a ? "open" : ""}><summary>Оценки</summary>${e}</details>` : `<p class="muted small">${esc(R(n))}</p>`}\n    </li>`;
+  const e = (t.grades ?? []).map(subjectMarks).join("");
+  return `<li class="group-rating-subject-row ${a ? "is-selected" : ""}" ${a ? 'aria-current="true"' : ""}>\n        <div class="group-rating-subject-summary">\n            <span class="group-rating-position ${h(t.position)}">${esc(p(t.position))}</span>\n            <strong>${esc(t.name || "—")}</strong>\n            <strong class="group-rating-current" title="Балл по дисциплине">${esc(v(t.score))}</strong>\n        </div>\n        ${e ? `<details ${a ? "open" : ""}><summary>Оценки</summary>${e}</details>` : t.score == null ? `<p class="muted small">${esc(R(n))}</p>` : ""}\n    </li>`;
 }
 async function W(t, a, n) {
   try {

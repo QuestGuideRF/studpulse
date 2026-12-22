@@ -245,6 +245,7 @@ final class StudyController
             }
             if (!empty($item['control_event']['cancelled'])) {
                 $row['graded'] = false;
+                $row['cancelled'] = true;
                 $row['control_closed'] = true;
             }
             if (($item['source_weight'] ?? '') !== '' && $item['source_weight'] !== ($item['weight'] ?? '') . '%') {
