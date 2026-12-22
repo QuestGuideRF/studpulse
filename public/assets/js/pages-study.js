@@ -354,7 +354,7 @@ export async function renderPage(ctx, path) {
   if ("/grades" === path) return showGrades(ctx);
   if ("/rating" === path) {
     const t = new URLSearchParams(location.search);
-    return `<div class="rating-overview">${("bars" !== t.get("view") && (t.has("view") || !t.has("metric"))) || t.has("student") || t.has("subject") ? await (await import("./group-rating.js?v=140")).renderGroupRating(ctx, t) : await showRating(ctx, "/rating?view=bars")}</div>`;
+    return `<div class="rating-overview">${("bars" !== t.get("view") && (t.has("view") || !t.has("metric"))) || t.has("student") || t.has("subject") ? await (await import("./group-rating.js?v=141")).renderGroupRating(ctx, t) : await showRating(ctx, "/rating?view=bars")}</div>`;
   }
   return "/attendance" === path
     ? showAttendance(ctx)
@@ -451,7 +451,7 @@ function studyModule(modulePath) {
       throw e;
     }));
 }
-const loadBars = studyModule("./pages-bars.js?v=138"),
+const loadBars = studyModule("./pages-bars.js?v=140"),
   loadStatistics = studyModule("./pages-statistics.js?v=131");
 async function showGrades(ctx) {
   const [{ renderGradeBook }, grades] = await Promise.all([loadBars(), loadResource(ctx, "grades")]);

@@ -445,7 +445,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
         publicPage && "/offline" !== path
           ? null
           : Promise.all([
-              pageStyles("study-styles", "/assets/css/study.css?v=144"),
+              pageStyles("study-styles", "/assets/css/study.css?v=145"),
               "/mail" === path && pageStyles("mail-styles", "/assets/css/mail.css?v=126"),
             ]),
       t = publicPage
@@ -462,7 +462,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
                   ? "./campus-map.js?v=124"
                   : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(path) ||
                       /^\/(subjects|teachers|rooms)\//.test(path)
-                    ? "./pages-study.js?v=159"
+                    ? "./pages-study.js?v=161"
                     : path.startsWith("/headman")
                       ? "./pages-journal.js?v=123"
                       : path.startsWith("/settings")
@@ -665,6 +665,30 @@ for (const e of ["online", "offline"])
           })
       : "/schedule" === location.pathname && renderPage();
   });
+function openSavedPage() {
+  const target = location.pathname === "/offline"
+    ? history.state?.offlineTarget
+    : ["/", "/login"].includes(location.pathname) || location.pathname.startsWith("//")
+      ? null
+      : location.pathname + location.search + location.hash;
+  appState.user = null;
+  history.replaceState({ offlineTarget: target }, "", "/offline" + location.search);
+  return renderPage();
+}
+function showSessionError(error, saved) {
+  activePage?.reads?.abort();
+  activePage?.cleanup?.();
+  activePage = { actions: { retrySession: bootstrap, openSavedPage } };
+  const unavailable = [502, 503, 504].includes(error.status);
+  const title = unavailable ? "StudPulse временно недоступен" : "Не удалось проверить сессию";
+  const message = unavailable
+    ? `Сервер вернул ошибку ${error.status}. Попробуйте снова через несколько минут.`
+    : error.message;
+  const detail = error.correlationId ? `${message} Код запроса ${error.correlationId}.` : message;
+  const actions = `<button class="btn primary" data-action="retrySession">${icon("refresh")}Повторить</button>
+    ${saved && unavailable ? '<button class="btn text" data-action="openSavedPage">Открыть офлайн</button>' : ""}`;
+  appRoot.innerHTML = `<div class="boot">${empty(title, detail, "cloud", actions)}</div>`;
+}
 async function bootstrap() {
   let e,
     t = false;
@@ -697,25 +721,9 @@ async function bootstrap() {
       t = true;
       setCsrf(null);
     } else {
-      if (
-        navigator.onLine &&
-        ((!offlineOwner() && !drawOfflineOwner()) || ![0, 502, 503, 504].includes(e.status))
-      ) {
-        activePage = { actions: { retrySession: bootstrap } };
-        const t = e.correlationId ? `${e.message} Код запроса ${e.correlationId}.` : e.message;
-        return void (appRoot.innerHTML = `<div class="boot">${empty("Не удалось проверить сессию", t, "wifi", '<button class="btn" data-action="retrySession">Повторить</button>')}</div>`);
-      }
-      (appState.user = null),
-        history.replaceState(
-          {
-            offlineTarget:
-              location.pathname.startsWith("//") || ["/", "/offline", "/login"].includes(location.pathname)
-                ? null
-                : location.pathname + location.search + location.hash,
-          },
-          "",
-          "/offline" + location.search
-        );
+      const saved = Boolean(offlineOwner() || drawOfflineOwner());
+      if (!navigator.onLine || (saved && e.status === 0)) return openSavedPage();
+      return showSessionError(e, saved);
     }
   }
   if (appState.user)

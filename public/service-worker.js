@@ -1,9 +1,7 @@
 const drawShell = "/assets/draw/shell.html",
   drawCore = [
     drawShell,
-    "/assets/js/api.js?v=130",
     "/assets/js/upload-parts.js?v=12",
-    "/runtime-config.js",
     "/assets/js/pdf-engine.js?v=5",
     ...[
       "js/core/binary.js?v=6",
@@ -49,13 +47,18 @@ const drawShell = "/assets/draw/shell.html",
     ["/assets/vendor/pdfjs-6.5.438/", "studpulse-pdfjs-6.5.438-2"],
     ["/assets/vendor/maplibre-6.18.0/", "studpulse-maplibre-6.18.0"],
   ]),
-  shellCache = "studpulse-shell-v131-1",
+  shellCache = "studpulse-shell-v132-1",
   icon192 = "/icons/icon-192.png",
   shellAssets = [
     "/offline-shell.html",
+    // Сеть может пропасть между получением HTML и запуском модуля приложения.
+    "/runtime-config.js",
+    "/assets/js/app.js?v=189",
+    "/assets/js/api.js?v=130",
+    "/assets/js/pages-account.js?v=143",
     "/assets/js/offline-shell.js?v=125",
     "/assets/css/app.css?v=127",
-    "/assets/css/study.css?v=144",
+    "/assets/css/study.css?v=145",
     "/assets/js/ui.js?v=116",
     "/assets/js/schedule-tools.js?v=118",
     "/assets/js/icons.js?v=115",
@@ -120,6 +123,7 @@ async function navigate(request, isDraw) {
     timeout = setTimeout(() => controller.abort(), isDraw ? 4e3 : 4500);
   try {
     const e = await fetch(request, { signal: controller.signal });
+    if (!isDraw && e.headers.get("X-StudPulse-Shell") === "1") return e;
     return ([502, 503, 504].includes(e.status) && (await offline())) || e;
   } catch {
     return (await offline()) || Response.error();

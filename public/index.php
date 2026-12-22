@@ -188,6 +188,7 @@ try {
             throw $e;
         } catch (\Throwable) {
             http_response_code(503);
+            header('X-StudPulse-Shell: 1');
             require ROOT . '/app/views/shell.php';
             exit;
         }
