@@ -1671,7 +1671,7 @@ echo json_encode(
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '131',
+            'version' => '132',
             'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
         ],
         'servers' => [['url' => '/']],
