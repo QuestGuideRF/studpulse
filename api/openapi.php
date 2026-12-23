@@ -95,7 +95,15 @@ foreach (
             'parent' => ['type' => 'string', 'pattern' => '^[A-Za-z0-9_-]{1,160}$', 'default' => 'root'],
             'pageToken' => ['type' => 'string', 'maxLength' => 2000],
         ],
+        '/files/{id}' => [
+            'preview' => ['enum' => ['1'], 'description' => 'Предпросмотр поддерживаемого файла в браузере'],
+            'share' => ['enum' => ['1'], 'description' => 'Передать определённый сервером тип содержимого при скачивании'],
+        ],
+        '/market/settings' => ['details' => ['enum' => ['1']]],
         '/library' => [
+            'unfiled' => ['enum' => ['1'], 'description' => 'Только материалы без предмета'],
+            'teacher' => ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'],
+            'common' => ['enum' => ['1'], 'description' => 'Общие материалы, если teacher не указан'],
             'directory' => [
                 'type' => 'string',
                 'maxLength' => 160,
@@ -170,7 +178,7 @@ foreach (
             '/draw/catalog/{id}' => 'Сохраняет объект каталога по stamp и expected. Для почерка можно передать JSON в поле profile запроса multipart.',
             '/draw/books/{id}' => $method === 'GET'
                 ? 'Возвращает полный архив .draw. Параметр stamp проверяет текущую версию. При verify=1 сверяет SHA‑256 и возвращает состояние архива в JSON.'
-                : 'Сохраняет полный архив с проверкой предыдущего stamp.',
+                : 'Публикует проверенный архив .draw. Перед фиксацией сервер ещё раз проверяет владельца и версию expected. При конфликте версий возвращает 409 (DRAW_VERSION). Локальная запись в IndexedDB и экспорт PDF не требуют этого вызова.',
             default => 'Личные данные текущего аккаунта StudPulse.',
         };
         if ($method === 'GET' && $route === '/draw/books/{id}') {
@@ -268,7 +276,7 @@ foreach (
         $op['description'] = 'Отправляет решение по актуальной форме БАРС. В ответе decision содержит выбор студента, actualStatus — подтверждённое состояние, confirmed — совпадение между ними. При 429 учитывайте Retry-After. При неизвестном результате перепроверьте GET /grades?fresh=1.';
     }
     if ($method === 'POST' && str_starts_with($route, '/headman/bars/')) {
-        $op['description'] .= ' При неизвестном результате (JOURNAL_OUTCOME_UNKNOWN) проверьте журнал БАРС перед любыми дальнейшими правками. Запись одной и той же пары блокируется даже при новом ключе.';
+        $op['description'] .= ' При неизвестном результате (JOURNAL_OUTCOME_UNKNOWN) проверьте журнал БАРС перед любыми дальнейшими правками. Пока квитанция доступна, повтор с тем же ключом сверяет неизвестный результат без повторной отправки. Для новой попытки откройте актуальную форму через две минуты. Сервер повторно сверит занятие в БАРС.';
     }
     if ($route === '/attendance/qr') {
         $op['security'] = [['cookieAuth' => []]];
@@ -1599,7 +1607,6 @@ $paths['/api/v1/homework']['get']['parameters'][] = [
 foreach ($paths['/api/v1/market/listings']['get']['parameters'] as $filter) {
     if ($filter['in'] === 'query') $paths['/api/v1/market/home']['get']['parameters'][] = $filter;
 }
-
 $gradesSchema = [
     'type' => 'object', 'required' => ['items', 'source', 'observedAt'],
     'properties' => [
@@ -1644,7 +1651,6 @@ foreach ([
         ],
     ];
 }
-
 $export = & $paths['/api/v1/privacy/export']['get'];
 $export['description'] = 'При download=1 возвращается файл JSON с данными текущего пользователя без оболочки ответа.';
 $export['responses']['200']['content']['application/json']['schema'] = [
@@ -1670,8 +1676,11 @@ echo json_encode(
         'openapi' => '3.1.0',
         'info' => [
             'title' => 'StudPulse API',
-            'version' => '132',
-            'description' => 'StudPulse API. Login, 2FA, student profiles and grades via BARS. Personal/group permissions are checked server-side.',
+            'version' => '133',
+            'description' => 'StudPulse API. Вход, двухфакторная аутентификация, профили студентов и оценки БАРС. '
+                . 'Сервер проверяет личные и групповые права. Draw сохраняет изменения в IndexedDB и синхронизирует их при восстановлении связи. '
+                . 'Первый экспорт PDF возможен офлайн после фонового кеширования ресурсов Draw. '
+                . 'Для отправки резервных копий в Google Drive нужны сеть и подключённый аккаунт.',
         ],
         'servers' => [['url' => '/']],
         'paths' => $paths,
