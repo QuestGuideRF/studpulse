@@ -106,7 +106,6 @@ export function bindExamAuto(ctx, grades, courses) {
           <strong class="auto-grade" aria-label="Оценка ${esc(auto.grade)}">${esc(auto.grade)}</strong>
         </section>
         <p class="auto-deadline">${icon("clock")}<span>Решение до <strong>${esc(auto.until)}</strong> включительно</span></p>
-        <p class="auto-warning">${icon("info")}<span>Чтобы отозвать согласие или отказ, потребуется заявление начальнику курса.</span></p>
         <div class="auto-actions">${
          declining
            ? action("decline", "Да", "danger") + action("back", "Нет", "primary")

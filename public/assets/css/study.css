@@ -1510,8 +1510,7 @@ dialog {
 }
 .auto-back,
 .auto-panel h3,
-.auto-deadline,
-.auto-warning {
+.auto-deadline {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1559,7 +1558,6 @@ dialog {
 }
 .auto-panel p,
 .auto-hero p,
-.auto-warning,
 .auto-deadline,
 .auto-metric {
   font-size: 0.88rem;
@@ -1609,13 +1607,6 @@ dialog {
 .auto-note {
   color: var(--muted);
   font-size: 0.81rem;
-}
-.auto-warning {
-  align-items: flex-start;
-  color: var(--amber);
-  background: var(--amber-soft);
-  padding: 12px 14px;
-  border-radius: 12px;
 }
 .auto-actions {
   display: grid;

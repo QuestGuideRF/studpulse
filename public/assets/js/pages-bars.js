@@ -1,4 +1,4 @@
-import { autoButton, bindExamAuto } from "./grade-auto.js?v=132";
+import { autoButton, bindExamAuto } from "./grade-auto.js?v=133";
 import { icon } from "./icons.js?v=115";
 import { empty, esc, freshness, heading, ruzTeacherButton } from "./ui.js?v=116";
 import { renderBarsBlocks } from "./bars-blocks.js?v=4";
