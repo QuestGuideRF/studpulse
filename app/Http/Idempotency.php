@@ -128,19 +128,17 @@ final class Idempotency
                             throw new \LogicException('Only one journal form can be sent in a request');
                         }
                         // Не держим транзакцию при повторном чтении формы БАРС.
-                        $pending = DB::one('SELECT lease_until>UTC_TIMESTAMP(6) AS busy
-                            FROM bars_journal_pending WHERE effect_key=?', [$effect]);
+                        $pending = JournalLease::pending($effect);
                         if (!empty($pending['busy'])) {
                             throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
                                 'Результат отправки уточняется. Обновите журнал через две минуты.');
                         }
                         if ($pending && !$verify()) {
+                            $lease->clearConfirmed($effect, $pending['lease_token']);
                             $journalEffect = $effect;
-                            DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?
-                                AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))', [$effect]);
                             return false;
                         }
-                        self::beginJournalWrite($a->user['id'], $keyHash, $effect, $lease, $proof);
+                        self::beginJournalWrite($a->user['id'], $keyHash, $effect, $lease, $proof, $pending);
                         $journalEffect = $effect;
                         return true;
                     });
@@ -254,12 +252,14 @@ final class Idempotency
         string $keyHash,
         string $effect,
         JournalLease $lease,
-        array $proof
+        array $proof,
+        ?array $previous
     ): void {
-        DB::transaction(static function () use ($user, $keyHash, $effect, $lease, $proof): void {
+        $lease->guardDispatch();
+        DB::transaction(static function () use ($user, $keyHash, $effect, $lease, $proof, $previous): void {
             $lease->check();
             self::requireActive($user);
-            if (!JournalLease::reserve($effect, $lease->token)) {
+            if (!$lease->reserveEffect($effect, $previous)) {
                 throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
                     'Предыдущее изменение этой пары не подтверждено. Проверьте занятие в БАРС.');
             }
