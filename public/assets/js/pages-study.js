@@ -114,6 +114,7 @@ export async function renderPage(ctx, path) {
       ]);
       bindRuzTeacher(ctx);
       b && ({ result: schedule, offline: m, savedAt: h, hasSaved: v } = b);
+      if (m) ctx.offlineData = true;
       const w = !m || schedule?.details?.offlineDays?.includes(date);
       schedule &&
         (schedule = {
@@ -151,7 +152,8 @@ export async function renderPage(ctx, path) {
                 dataset: { value: a.teacher_name, date: dayKey(dateValue(a.start_at)) },
               });
       };
-      ctx.actions.lessonDetails = async (t) => {
+      let updateTimers;
+      ctx.actions.lessonDetails = (t) => {
         const a = byId.get(t.dataset.value);
         a &&
           ctx.modal(
@@ -165,6 +167,7 @@ export async function renderPage(ctx, path) {
       ${m ? "" : drawLessonLink(a)}
     </div>`,
           );
+        updateTimers?.();
       };
       ctx.onChange = (t) => {
         "schedule-date" === t.target.id && t.target.value && ctx.navigate(`/schedule?date=${t.target.value}`);
@@ -177,35 +180,56 @@ export async function renderPage(ctx, path) {
           const a = t.target.closest("[data-lesson-card]");
           a && ctx.actions.lessonDetails({ dataset: { value: a.dataset.lessonCard } });
         };
-        let o = [...container.querySelectorAll("[data-lesson-card]")];
+        ctx.scheduleGroup = schedule?.details?.group;
+        const collectTimers = () => [...container.querySelectorAll("[data-lesson-card]")].map((card) => {
+          const lesson = byId.get(card.dataset.lessonCard);
+          return {
+            card,
+            lesson,
+            progress: card.querySelector(".lesson-progress"),
+            start: Number(dateValue(lesson.start_at)),
+            end: Number(dateValue(lesson.end_at)),
+          };
+        });
+        let timers = collectTimers();
         let tick;
         const r = () => {
           clearTimeout(tick);
           if (document.hidden || !ctx.isCurrent()) return;
           const e = Date.now();
-          for (const t of o) {
-            const a = byId.get(t.dataset.lessonCard),
-              s = lessonState(a, e),
-              n = t.querySelector(".lesson-progress");
-            if (((n.hidden = "current" !== s), !n.hidden)) {
-              const t = Number(dateValue(a.start_at)),
-                s = Number(dateValue(a.end_at));
-              n.value = ((e - t) / (s - t)) * 100;
+          let next = Infinity;
+          for (const timer of timers) {
+            const { card, lesson, progress, start, end } = timer;
+            // Повторно определяем состояние только при переходе границы занятия
+            // или переводе системных часов назад.
+            if (!timer.state || e >= timer.until || e < timer.since) {
+              const state = lessonState(lesson, e);
+              timer.since = state === "current" ? start : state === "past" ? end : -Infinity;
+              timer.until = state === "future" ? start : state === "current" ? end : Infinity;
+              timer.state = state;
+              progress.hidden = state !== "current";
+              card.classList.toggle("current", state === "current");
+              card.classList.toggle("past", state === "past");
             }
-            t.classList.toggle("current", "current" === s);
-            t.classList.toggle("past", "past" === s);
+            next = Math.min(next, timer.until - e);
+            if (timer.state === "current") {
+              progress.value = ((e - start) / (end - start)) * 100;
+              next = Math.min(next, 1000);
+            }
           }
-          const t = document.querySelector("dialog[open] [data-lesson-timing]");
-          t &&
-            byId.has(t.dataset.lessonTiming) &&
-            (t.textContent = lessonCountdown(byId.get(t.dataset.lessonTiming), e));
-          if (date === dayKey() && o.length) tick = setTimeout(r, 1000);
-          else if (date > dayKey() && o.length) {
-            const midnight = new Date(date + "T00:00:00+03:00").getTime();
-            tick = setTimeout(r, Math.min(86400000, Math.max(1000, midnight - e)));
+          const label = document.querySelector("dialog[open] [data-lesson-timing]");
+          const lesson = label && byId.get(label.dataset.lessonTiming);
+          if (lesson) {
+            const text = lessonCountdown(lesson, e);
+            if (label.textContent !== text) label.textContent = text;
+            const start = Number(dateValue(lesson.start_at));
+            const remaining = (start > e ? start : Number(dateValue(lesson.end_at))) - e;
+            if (lesson.status !== "cancelled" && remaining > 0) next = Math.min(next, remaining % 60000 || 60000);
           }
+          if (Number.isFinite(next)) tick = setTimeout(r, Math.min(86400000, Math.max(50, next)));
         };
         let pendingWeek;
+        updateTimers = r;
         r();
         const flushWeek = () => {
           if (!pendingWeek || !ctx.isCurrent() || document.querySelector("dialog[open]")) return;
@@ -231,7 +255,7 @@ export async function renderPage(ctx, path) {
             for (const e of h) byId.set(e.id, e);
             i.innerHTML = y(h, v);
             markControlLessons(i, h);
-            o = [...i.querySelectorAll("[data-lesson-card]")];
+            timers = collectTimers();
             r();
           }
         };
@@ -248,12 +272,12 @@ export async function renderPage(ctx, path) {
           pendingWeek = { week, fallback };
           flushWeek();
         };
-        ctx.refreshSchedule = async () => {
+        ctx.refreshSchedule = async (revalidate = true) => {
           if (!container.isConnected || m) return;
           const request = ++sequence;
           let fallback = false;
           const week = await ctx.api(`/schedule?from=${days[0]}&to=${days[6]}`, {
-            revalidate: true,
+            revalidate,
             onCachedFallback: () => {
               fallback = true;
             },
@@ -276,7 +300,7 @@ export async function renderPage(ctx, path) {
           r();
           if (!navigator.onLine || document.hidden || !ctx.isCurrent()) return;
           if (m) return ctx.refresh();
-          ctx.refreshSchedule().catch(() => {});
+          ctx.refreshSchedule(false).catch(() => {});
         };
         document.addEventListener("visibilitychange", resume);
 
@@ -463,7 +487,7 @@ function studyModule(modulePath) {
       throw e;
     }));
 }
-const loadBars = studyModule("./pages-bars.js?v=141"),
+const loadBars = studyModule("./pages-bars.js?v=142"),
   loadStatistics = studyModule("./pages-statistics.js?v=131");
 async function showGrades(ctx) {
   const [{ renderGradeBook }, grades] = await Promise.all([loadBars(), loadResource(ctx, "grades")]);

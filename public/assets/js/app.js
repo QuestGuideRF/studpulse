@@ -48,6 +48,8 @@ const appRoot = document.querySelector("#app"),
   seenNotices = new Set(),
   styles = new Map();
 let previewTimer,
+  lastUnreadAt = -Infinity,
+  homeworkTimer,
   sessionRefresh,
   menuCheck,
   menuKey,
@@ -122,7 +124,6 @@ function showNoticePreview(entry) {
 // Без системной подписки баннер показывает одна видимая вкладка. Между вкладками
 // передаются только ID уведомлений, текст и оценки в localStorage не попадают.
 async function previewNotices(user, entries, pushEnabled) {
-  if (previewOwner !== user) resetNoticePreviews(user);
   if (!entries.length) return;
   const storageKey = "sp-notice-ids:" + user;
   const claim = () => {
@@ -200,6 +201,8 @@ async function refreshUnread(counts) {
     )
       return;
     renderUnreadCounts(o, r);
+    if (previewOwner !== userId) resetNoticePreviews(userId);
+    lastUnreadAt = performance.now();
     await previewNotices(userId, [...(c || []), ...(l || [])], pushEnabled);
   } catch {}
 }
@@ -410,7 +413,10 @@ async function renderPage({ initialSettings, statistics } = {}) {
           owner: appState.cacheOwner,
           load: readCachedData,
           save: saveCachedData,
-          refreshHomework: (e) => setTimeout(() => cacheHomework(e), 350),
+          refreshHomework: (owner) => {
+            clearTimeout(homeworkTimer);
+            homeworkTimer = setTimeout(() => cacheHomework(owner), 350);
+          },
           onFallback: () => {
             ctx.offlineData = true;
           },
@@ -445,28 +451,28 @@ async function renderPage({ initialSettings, statistics } = {}) {
         publicPage && "/offline" !== path
           ? null
           : Promise.all([
-              pageStyles("study-styles", "/assets/css/study.css?v=145"),
+              pageStyles("study-styles", "/assets/css/study.css?v=146"),
               "/mail" === path && pageStyles("mail-styles", "/assets/css/mail.css?v=126"),
             ]),
       t = publicPage
         ? "./pages-account.js?v=143"
         : "/market" === path || "/market/admin" === path
-          ? "./pages-market.js?v=31"
+          ? "./pages-market.js?v=32"
           : "/notifications" === path
             ? "./pages-notifications.js?v=127"
             : "/mail" === path
-              ? "./pages-mail.js?v=138"
+              ? "./pages-mail.js?v=139"
               : "/attendance/scan" === path
                 ? "./pages-qr.js?v=116"
                 : "/map" === path
                   ? "./campus-map.js?v=124"
                   : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(path) ||
                       /^\/(subjects|teachers|rooms)\//.test(path)
-                    ? "./pages-study.js?v=163"
+                    ? "./pages-study.js?v=164"
                     : path.startsWith("/headman")
                       ? "./pages-journal.js?v=124"
                       : path.startsWith("/settings")
-                        ? "./pages-settings.js?v=142"
+                        ? "./pages-settings.js?v=143"
                         : "./pages-workspace.js?v=148";
     let r = pageModules.get(t);
     if (
@@ -484,9 +490,9 @@ async function renderPage({ initialSettings, statistics } = {}) {
     document.documentElement.toggleAttribute("data-offline", !navigator.onLine || !!ctx.offlineData);
     ctx.offlineData && document.querySelector("#offline-status")?.removeAttribute("hidden");
     renderUnreadCounts();
-    ["/schedule", "/mail"].includes(path) &&
+    ["/schedule", "/mail"].includes(path) && !ctx.offlineData && navigator.onLine &&
       appState.user?.barsConnected &&
-      import("./subgroup-picker.js?v=116")
+      import("./subgroup-picker.js?v=117")
         .then(({ offerSubgroups: e }) => e(ctx, () => generation === pageGeneration && !modalElement.open))
         .catch(() => {});
     document.title = `${pageTitles[path.split("/")[1]] || ("/login" === path ? "Вход" : "Моё пространство")} · StudPulse`;
@@ -519,7 +525,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
   }
 }
 async function cacheHomework(e) {
-  if (e && navigator.onLine)
+  if (e && e === appState.cacheOwner && navigator.onLine)
     try {
       const t = await readOfflineHomework(e);
       if (e !== appState.cacheOwner || Date.now() - Date.parse(t?.savedAt) < 6e4) return;
@@ -558,12 +564,14 @@ async function refreshSession(e = true) {
       if (((appState.user = e.user), (appState.cacheOwner = i), setCsrf(e.csrf), i !== a))
         return appState.settings && (await saveAppearance(i, appState.settings)), void (await renderPage());
     }
+    const i = activePage;
+    if (e && "/schedule" === location.pathname) {
+      if (i?.offlineData) return renderPage();
+      if (i?.refreshSchedule) return i.refreshSchedule();
+    }
     const a = appState.cacheOwner;
     if (!a) return;
     e || cacheHomework(a);
-    const i = activePage;
-    if (e && i?.refreshSchedule && "/schedule" === location.pathname && !i.offlineData)
-      return void (await i.refreshSchedule());
     const s = dayKey(),
       o = shiftDay(s, 6);
     await networkFirst(
@@ -653,6 +661,7 @@ addEventListener("storage", () => {
 });
 for (const e of ["online", "offline"])
   addEventListener(e, () => {
+    const page = activePage;
     document.documentElement.toggleAttribute("data-offline", !navigator.onLine);
     const t = document.querySelector("#offline-status");
     t && (t.hidden = navigator.onLine);
@@ -661,7 +670,8 @@ for (const e of ["online", "offline"])
         ? (history.replaceState({}, "", history.state?.offlineTarget || "/schedule" + location.search),
           bootstrap())
         : refreshSession().then(() => {
-            ("/schedule" === location.pathname || activePage?.offlineData) && renderPage();
+            if (page === activePage && (page?.offlineData || (location.pathname === "/schedule" && !page?.refreshSchedule)))
+              renderPage();
           })
       : "/schedule" === location.pathname && renderPage();
   });
@@ -770,7 +780,13 @@ authChannel &&
 "serviceWorker" in navigator &&
   !runtime.staticOnly &&
   navigator.serviceWorker.register("/service-worker.js", { updateViaCache: "none" }).catch(() => {});
-setInterval(refreshUnread, 3e4);
-document.addEventListener("visibilitychange", refreshUnread);
+// События Push и действия пользователя обновляют счётчики сразу. Таймер
+// и быстрый возврат во вкладку не должны дублировать только что полученные данные.
+function pollUnread() {
+  if (appState.user?.journalPending || previewOwner !== appState.user?.id || performance.now() - lastUnreadAt >= 15000)
+    refreshUnread();
+}
+setInterval(pollUnread, 30000);
+document.addEventListener("visibilitychange", pollUnread);
 window.addEventListener("online", refreshUnread);
 bootstrap();

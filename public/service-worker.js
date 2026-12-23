@@ -9,11 +9,11 @@ const drawShell = "/assets/draw/shell.html",
       "js/core/binary.js?v=6",
       "css/app.css?v=128",
       "vendor/js-sha256-0.11.1/sha256.min.js",
-      "js/main.js?v=153",
+      "js/main.js?v=155",
       "js/core/model.js?v=121",
       "js/engine/geometry.js?v=123",
       "js/engine/render.js?v=126",
-      "js/engine/surface.js?v=132",
+      "js/engine/surface.js?v=134",
       "js/engine/pages.js?v=132",
       "js/engine/handwriting.js?v=118",
       "js/engine/writing.js?v=142",
@@ -29,7 +29,7 @@ const drawShell = "/assets/draw/shell.html",
       "js/sync/uploads.js?v=25",
       "js/sync/jobs.js?v=121",
       "js/ui/dom.js?v=118",
-      "js/ui/editor.js?v=147",
+      "js/ui/editor.js?v=149",
       "js/ui/fields.js?v=118",
       "js/ui/library.js?v=142",
       "js/ui/sync-indicator.js?v=127",
@@ -49,18 +49,18 @@ const drawShell = "/assets/draw/shell.html",
     ["/assets/vendor/pdfjs-6.5.438/", "studpulse-pdfjs-6.5.438-2"],
     ["/assets/vendor/maplibre-6.18.0/", "studpulse-maplibre-6.18.0"],
   ]),
-  shellCache = "studpulse-shell-v133-1",
+  shellCache = "studpulse-shell-v134-1",
   icon192 = "/icons/icon-192.png",
   shellAssets = [
     "/offline-shell.html",
     // Сеть может пропасть между получением HTML и запуском модуля приложения.
     "/runtime-config.js",
-    "/assets/js/app.js?v=192",
+    "/assets/js/app.js?v=193",
     "/assets/js/api.js?v=130",
     "/assets/js/pages-account.js?v=143",
     "/assets/js/offline-shell.js?v=125",
     "/assets/css/app.css?v=127",
-    "/assets/css/study.css?v=145",
+    "/assets/css/study.css?v=146",
     "/assets/js/ui.js?v=116",
     "/assets/js/schedule-tools.js?v=118",
     "/assets/js/icons.js?v=115",
@@ -88,6 +88,20 @@ async function installResources(cache, urls) {
   );
   requests.length && (await cache.addAll(requests));
 }
+// Во время открытия Draw браузер и фоновая подготовка могут одновременно
+// запросить один модуль. Ждём только нужный файл, а не весь комплект.
+const preparing = new Map();
+async function prepareAssets(cache, urls) {
+  await Promise.all(urls.map((url) => {
+    if (preparing.has(url)) return preparing.get(url);
+    const task = (async () => {
+      if (await cache.match(url)) return;
+      await installResources(cache, [url]);
+    })().finally(() => preparing.delete(url));
+    preparing.set(url, task);
+    return task;
+  }));
+}
 let warmingDraw;
 function warmDraw(cache) {
   return (warmingDraw ??= (async () => {
@@ -102,8 +116,8 @@ function warmDraw(cache) {
       if (libraries.every((response) => response?.ok)) return;
       await cache.delete(drawReady);
     }
-    await installResources(cache, drawCore);
-    await installResources(pdfCache, pdfScripts);
+    await prepareAssets(cache, drawCore);
+    await prepareAssets(pdfCache, pdfScripts);
     await cache.put(drawReady, new Response("ready"));
   })().finally(() => {
     warmingDraw = null;
@@ -112,6 +126,9 @@ function warmDraw(cache) {
 async function cachedAsset(request, cacheName, refresh = false) {
   const cache = await caches.open(cacheName);
   if (!refresh) {
+    const url = new URL(request.url);
+    const pending = preparing.get(url.pathname + url.search);
+    if (pending) await pending.catch(() => {});
     const e = await cache.match(request);
     if (e) return e;
   }
@@ -120,7 +137,9 @@ async function cachedAsset(request, cacheName, refresh = false) {
       request,
       refresh ? { cache: "no-cache" } : cacheName === "studpulse-pdfjs-6.5.438-2" ? { cache: "reload" } : {},
     );
-    e.ok && (await cache.put(request, e.clone()).catch(() => {}));
+    if (e.ok && !e.redirected && !/\b(?:private|no-store)\b/i.test(e.headers.get("Cache-Control") || "")) {
+      await cache.put(request, e.clone()).catch(() => {});
+    }
     return e;
   } catch {
     return (await cache.match(request)) || Response.error();
@@ -196,7 +215,9 @@ self.addEventListener("fetch", (event) => {
   if (
     pathname.startsWith("/assets/draw/vendor/") ||
     "/runtime-config.js" === pathname ||
-    (pathname.startsWith("/assets/draw/") && corePaths.has(path))
+    (pathname.startsWith("/assets/") && corePaths.has(path)) ||
+    (["script", "style"].includes(request.destination) &&
+      /^\/assets\/(?:js\/[\w-]+\.js|css\/[\w-]+\.css)$/.test(pathname) && /^\?v=\d+$/.test(search))
   )
     event.respondWith(cachedAsset(request, shellCache));
   else if ("navigate" === request.mode) {

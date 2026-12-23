@@ -8,22 +8,33 @@ export function subgroupFields(e, t = {}) {
     })
     .join("");
 }
-const b = new Set();
+const checked = new Map();
 let m = false;
 const h = (e, t) =>
   e.subgroupPromptGroup === t ||
   (e.subgroups?.group === t && Object.entries(e.subgroups).some(([e, t]) => "group" !== e && t));
 export async function offerSubgroups(e, t) {
   const s = e.state.user;
-  if (s?.barsConnected && e.state.settings && navigator.onLine && !m && !b.has(s.id)) {
+  const group = (e.scheduleGroup || s?.group?.code || s?.universityProfile?.group || "").trim().toLowerCase();
+  const key = s?.id + ":" + group;
+  if (s?.barsConnected && e.state.settings && navigator.onLine && !m && (checked.get(key) ?? 0) <= Date.now()) {
     m = true;
     try {
+      // Тот же ключ, что в ScheduleSubgroups::groupKey. Запрашивать шесть
+      // недель РУЗ ради уже сделанного выбора не требуется.
+      if (group && globalThis.crypto?.subtle && (e.state.settings.subgroupPromptGroup || e.state.settings.subgroups?.group)) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(group));
+        const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        if (!e.isCurrent() || s.id !== e.state.user?.id || h(e.state.settings, hash)) return;
+      }
       const { group: o, items: r } = await e.api("/schedule/subgroups");
       if (!o || !t() || e.state.user?.id !== s.id) return;
       const i = r.filter(({ choices: e }) => e.length);
-      if (h(e.state.settings, o)) return void b.add(s.id);
-      if (!i.length) return;
-      b.add(s.id);
+      if (!i.length || h(e.state.settings, o)) {
+        checked.set(key, Date.now() + 300000);
+        return;
+      }
+      checked.set(key, Infinity);
       let n = false;
       e.actions["form:chooseSubgroups"] = async (t, r, a) => {
         if (n) return;
