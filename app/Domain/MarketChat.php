@@ -34,7 +34,7 @@ final class MarketChat
     }
     public static function messages(string $user, string $id, array $q): array
     {
-        $o = MarketOrders::record($user, $id, forChat: true);
+        $o = MarketOrders::chatState($user, $id);
         MarketOrders::requireChat($o);
         $admin = !MarketOrders::participant($o, $user);
         $forward = isset($q['after']);
@@ -58,14 +58,11 @@ final class MarketChat
             unset($row);
         }
         $peer = null;
-        if (!$admin) {
-            $peer = DB::one("SELECT r.seen_seq,r.typing_until>NOW(6) typing,
-                (mine.seen_at IS NULL OR mine.seen_at<NOW()-INTERVAL 45 SECOND) touch_needed
-                FROM market_readers r LEFT JOIN market_members mine ON mine.user_id=? WHERE r.order_id=? AND r.user_id<>?", [$user, $id, $user]);
-            if (!empty($peer['touch_needed'])) {
+        if (!$admin && $o['seen_seq'] !== null) {
+            $peer = ['seen_seq' => $o['seen_seq'], 'typing' => $o['typing']];
+            if ($o['touch_needed']) {
                 DB::run('UPDATE market_members SET seen_at=NOW(6) WHERE user_id=? AND (seen_at IS NULL OR seen_at<NOW()-INTERVAL 45 SECOND)', [$user]);
             }
-            if ($peer) unset($peer['touch_needed']);
         }
         return ['items' => $rows, 'more' => $more, 'peer' => $peer, 'version' => $o['version'], 'status' => $o['status']];
     }

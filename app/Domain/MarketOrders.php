@@ -4,6 +4,7 @@ namespace StudPulse\Domain;
 use StudPulse\Database\DB;
 final class MarketOrders
 {
+    private const CHAT_FIELDS = 'o.id,o.kind,o.status,o.customer_user_id,o.performer_user_id,o.accepted_at,o.support,o.version';
     public static function create(array $l, string $buyer, ? string $seller = null, ? string $key = null): array
     {
         $price = (int) $l['price'];
@@ -70,8 +71,8 @@ final class MarketOrders
     }
     public static function get(string $id, bool $lock = false, bool $forChat = false): array
     {
-        $columns = $forChat ? 'id,kind,status,customer_user_id,performer_user_id,accepted_at,support,version' : '*';
-        return DB::one("SELECT $columns FROM market_orders WHERE id=?" . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? Market::unavailable();
+        $columns = $forChat ? self::CHAT_FIELDS : 'o.*';
+        return DB::one("SELECT $columns FROM market_orders o WHERE o.id=?" . ($lock ? ' FOR UPDATE' : ''), [$id]) ?? Market::unavailable();
     }
     public static function participant(array $o, string $user): bool
     {
@@ -80,12 +81,35 @@ final class MarketOrders
     private static function draft(array $o): bool
     {
         if ($o['kind'] !== 'service' || $o['accepted_at'] !== null) return false;
+        if (isset($o['archived_reader'])) return !$o['archived_reader'];
         return $o['status'] !== 'archived' || !DB::one('SELECT 1 FROM market_readers WHERE order_id=? AND user_id=?',
             [$o['id'], $o['performer_user_id']]);
     }
     public static function record(string $user, string $id, bool $lock = false, bool $forChat = false): array
     {
-        $o = self::get($id, $lock, $forChat);
+        return self::authorize(self::get($id, $lock, $forChat), $user, $lock);
+    }
+    /** Для опроса чата читаем заказ и состояние второго участника за один запрос. */
+    public static function chatState(string $user, string $id): array
+    {
+        $order = DB::one(
+            'SELECT ' . self::CHAT_FIELDS . ",
+                peer.seen_seq,peer.typing_until>NOW(6) AS typing,
+                (mine.seen_at IS NULL OR mine.seen_at<NOW()-INTERVAL 45 SECOND) AS touch_needed,
+                (o.status='archived' AND EXISTS(SELECT 1 FROM market_readers r
+                    WHERE r.order_id=o.id AND r.user_id=o.performer_user_id)) AS archived_reader
+             FROM market_orders o
+             LEFT JOIN market_readers peer ON peer.order_id=o.id
+                AND peer.user_id=IF(o.customer_user_id=?,o.performer_user_id,o.customer_user_id)
+             LEFT JOIN market_members mine ON mine.user_id=?
+             WHERE o.id=?",
+            [$user, $user, $id]
+        ) ?? Market::unavailable();
+        return self::authorize($order, $user, false);
+    }
+    private static function authorize(array $o, string $user, bool $lock): array
+    {
+        $id = $o['id'];
         if (self::participant($o, $user)) return $o;
         if (in_array($user, [$o['customer_user_id'], $o['performer_user_id']], true) || MarketAdmin::level($user) < 2
             || !($o['status'] === 'disputed' || $o['support'] || ($o['status'] !== 'archived' && DB::one(

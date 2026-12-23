@@ -49,14 +49,16 @@ final class Router
         ) {
             return (new BarsAuthController())->handle($r, $match[1]);
         }
-        $auth = new Auth($r);
-        if ($r->path === '/api/v1/session' && $r->method === 'GET') {
+        $sessionRequest = $r->path === '/api/v1/session' && $r->method === 'GET';
+        $withSettings = $sessionRequest && ($_GET['settings'] ?? '') === '1';
+        $auth = new Auth($r, withSettings: $withSettings);
+        if ($sessionRequest) {
             $auth->refreshBarsMembership();
             $session = [
                 'user' => $auth->publicUser(true, deferJournal: ($_GET['journal'] ?? '') === 'defer'),
                 'csrf' => $auth->csrf(),
             ];
-            if (($_GET['settings'] ?? '') === '1' && $auth->session && $auth->user) {
+            if ($withSettings && $auth->session && $auth->user) {
                 $session['settings'] = (new SettingsController())->get($auth);
             }
             return $session;

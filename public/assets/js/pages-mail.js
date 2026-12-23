@@ -277,6 +277,7 @@ export async function renderPage(e) {
       ? "/mail/drafts?" + new URLSearchParams({ page: r.page, ...n })
       : "/mail/inbox?" + new URLSearchParams({ ...r, ...n });
   let g,
+    lastCheck = 0,
     v,
     y,
     $,
@@ -319,6 +320,7 @@ export async function renderPage(e) {
     },
     C = async (a = false) => {
       const t = true === a;
+      if (!t && (document.hidden || !navigator.onLine)) return;
       if (!M && !m)
         return b || c
           ? L()
@@ -333,6 +335,7 @@ export async function renderPage(e) {
                     body: { folder: r.folder, ...n, automatic: !t && !j, checked: w },
                   });
                   if (M) return;
+                  lastCheck = Date.now();
                   "inbox" === r.folder && e.setMailUnread?.(a.unread);
                   j = !!a.more;
                   a.more && (s = 3e3);
@@ -674,7 +677,11 @@ export async function renderPage(e) {
   })(e, a.address, () => b && L());
   const U = e.cleanup,
     k = () => {
-      !document.hidden && navigator.onLine && C();
+      clearTimeout(g);
+      if (M || document.hidden || !navigator.onLine || v) return;
+      const delay = (j ? 3000 : 30000) - (Date.now() - lastCheck);
+      if (delay > 0) g = setTimeout(C, delay);
+      else C();
     };
   e.cleanup = () => {
     M = !0;
@@ -703,7 +710,7 @@ export async function renderPage(e) {
     const { uid: t, validity: n, flag: s, folder: i } = a.dataset,
       o = "true" === a.dataset.value;
     await f(t, n, s, o, i);
-    e.refreshUnread();
+    if (s === "read") e.refreshUnread();
     a.closest("[data-mail-reader]") ? (a.outerHTML = F(s, !o, t, n, !1, i)) : await L();
   };
   let R,
@@ -736,25 +743,26 @@ export async function renderPage(e) {
       R = Da(s, r, n);
       e.mounted = () => {
         "inbox" === r.folder && e.setMailUnread?.(a.unread);
-        const t = i.get("notice");
-        Pa.test(t || "") &&
-          e
-            .api(`/notifications/${encodeURIComponent(t)}/read`, { method: "PATCH", body: {} })
-            .then(() => e.refreshUnread())
-            .catch(() => {});
+        const notice = i.get("notice");
+        const updates = [];
+        if (Pa.test(notice || "")) {
+          updates.push(e.api(`/notifications/${encodeURIComponent(notice)}/read`, { method: "PATCH", body: {} }));
+        }
         const n = document.querySelector("[data-mail-reader] [data-flag=read]");
-        s.unread &&
-          n &&
-          "sent" !== d &&
-          ((n.disabled = true),
-          f(s.uid, i.get("validity"), "read", true)
+        if (s.unread && n && d !== "sent") {
+          n.disabled = true;
+          updates.push(f(s.uid, i.get("validity"), "read", true)
             .then(() => {
               n.isConnected && (n.outerHTML = F("read", !1, s.uid, i.get("validity"), !1, d));
-              e.refreshUnread();
             })
-            .catch(() => {
+            .catch((error) => {
               n.isConnected && (n.disabled = false);
+              throw error;
             }));
+        }
+        if (updates.length) Promise.allSettled(updates).then((results) => {
+          if (results.some((result) => result.status === "fulfilled")) e.refreshUnread();
+        });
       };
     } else {
       const t = await e.api(h);
@@ -768,7 +776,8 @@ export async function renderPage(e) {
         b ||
           (document.addEventListener("visibilitychange", k),
           window.addEventListener("online", k),
-          t.complete && Date.now() - Date.parse(t.lastSyncedAt) < 3e4 ? (g = setTimeout(C, 3e4)) : C());
+          (lastCheck = t.complete ? Math.min(Date.now(), Date.parse(t.lastSyncedAt) || 0) : 0),
+          k());
       };
       const n = Object.entries(ha)
         .map(

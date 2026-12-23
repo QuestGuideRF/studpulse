@@ -37,6 +37,7 @@ final class Auth
     public ?array $session = null;
     public ?array $apiToken = null;
     public ?array $membership = null;
+    private ?array $initialSettings = null;
     private const MEMBERSHIP = "(group_memberships m
         JOIN academic_groups g ON g.id=m.group_id AND g.archived_at IS NULL
         JOIN terms t ON t.id=m.term_id AND t.archived_at IS NULL AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at)";
@@ -49,7 +50,7 @@ final class Auth
      * полномочия группы. Флаг $resolve используется при создании контекста из другого подтверждённого
      * источника.
      */
-    public function __construct(Request $r, bool $resolve = true)
+    public function __construct(Request $r, bool $resolve = true, bool $withSettings = false)
     {
         if (!$resolve) {
             return;
@@ -66,11 +67,11 @@ final class Auth
             DB::run('UPDATE api_tokens SET last_used_at=UTC_TIMESTAMP(6) WHERE id=?', [$this->apiToken['id']]);
         } elseif (isset($_COOKIE['sp_session'])) {
             $this->rawSession = (string) $_COOKIE['sp_session'];
-            $this->session = $this->resolveCredential($this->rawSession, false);
+            $this->session = $this->resolveCredential($this->rawSession, false, $withSettings);
         }
     }
     /** Одна согласованная выборка. Отсутствие действующей группы не мешает входу. */
-    private function resolveCredential(string $secret, bool $token): ?array
+    private function resolveCredential(string $secret, bool $token, bool $withSettings = false): ?array
     {
         $table = $token ? 'api_tokens' : 'user_sessions';
         $fields = $token ? 'c.name,c.scopes' : 'c.authenticated_at,c.last_seen_at,
@@ -82,17 +83,26 @@ final class Auth
         if (!$token) {
             $params[] = (int) Config::get('SESSION_IDLE_DAYS', '7');
         }
+        $settingsJoin = '';
+        if ($withSettings) {
+            $fields .= ',p.preferences,p.revision AS settings_revision';
+            $settingsJoin = 'LEFT JOIN user_preferences p ON p.user_id=u.id';
+        }
         $row = DB::one(
             "SELECT c.id AS credential_id,c.expires_at,$fields,
                 u.id AS owner_id,u.provider,u.display_name,u.external_subject,u.app_role,u.university_verified_at,u.status,u.created_at,u.avatar_version,
                 m.*,g.canonical_code,g.academic_year
              FROM $table c JOIN users u ON u.id=c.user_id AND u.status='active'
+             $settingsJoin
              LEFT JOIN " . self::MEMBERSHIP . ' ON m.user_id=u.id AND ' . self::ACTIVE . "
              WHERE c.revoked_at IS NULL AND $condition" . self::PRIORITY,
             $params
         );
         if (!$row) {
             return null;
+        }
+        if ($withSettings) {
+            $this->initialSettings = ['preferences' => $row['preferences'], 'revision' => $row['settings_revision']];
         }
         $this->user = ['id' => $row['owner_id']] + array_intersect_key($row, array_flip([
             'provider', 'display_name', 'external_subject', 'app_role', 'university_verified_at', 'status', 'created_at', 'avatar_version',
@@ -117,6 +127,14 @@ final class Auth
             ]));
         }
         return $credential;
+    }
+    /** Настройки из запроса запуска доступны только в рамках текущей сессии. */
+    public function settingsRow(): ?array
+    {
+        return $this->initialSettings ?? DB::one(
+            'SELECT preferences,revision FROM user_preferences WHERE user_id=?',
+            [$this->user['id']]
+        );
     }
     private function loadMembership(?string $id = null): void
     {

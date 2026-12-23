@@ -763,21 +763,39 @@ export async function renderPage(t) {
                   ),
                 );
               };
-              {
+              const closed = () => ["completed", "cancelled", "archived"].includes(a.status);
+              if (!closed()) {
                 const e = setInterval(() => {
-                  const e = document.getElementById("mk-time");
-                  e && (e.textContent = countdown(a.review_at || a.due_at));
+                  if (closed()) return clearInterval(e);
+                  if (document.hidden) return;
+                  const clock = document.getElementById("mk-time");
+                  if (clock) clock.textContent = countdown(a.review_at || a.due_at);
                 }, 3e4);
                 n.addEventListener("abort", () => clearInterval(e));
               }
               if (!a.chat && "awaiting_acceptance" === a.status) {
-                const e = setInterval(() => {
-                  document.hidden || o().catch(() => {});
-                }, 12e3);
-                n.addEventListener("abort", () => clearInterval(e));
+                let timer, loading = false;
+                const checkOrder = async () => {
+                  clearTimeout(timer);
+                  if (n.aborted || document.hidden || !navigator.onLine || loading || a.status !== "awaiting_acceptance") return;
+                  loading = true;
+                  try {
+                    await o();
+                  } catch {
+                    // При временной ошибке оставляем на экране последнюю версию.
+                  } finally {
+                    loading = false;
+                    if (!n.aborted && !document.hidden && navigator.onLine && a.status === "awaiting_acceptance")
+                      timer = setTimeout(checkOrder, 12000);
+                  }
+                };
+                timer = setTimeout(checkOrder, 12000);
+                document.addEventListener("visibilitychange", checkOrder, { signal: n });
+                window.addEventListener("online", checkOrder, { signal: n });
+                n.addEventListener("abort", () => clearTimeout(timer), { once: true });
               }
               function d() {
-                const n = !["completed", "cancelled", "archived"].includes(a.status),
+                const n = !closed(),
                   i = a.review_at || a.due_at;
                 return box(
                   `<small>Заказ № ${a.id.slice(0, 8)}</small><h2>${esc(a.title)}</h2>\n            <div class="mk-row">${tag(a.status)}</div>\n            ${line(a.review_at ? "Проверка до" : "Выполнить до", date(i) + " МСК")}\n            ${n ? `<small id="mk-time">${countdown(i)}</small>` : ""}\n            ${a.extension_at ? line("Предложен срок", date(a.extension_at)) : ""}\n            ${a.warranty_until ? line("Обращения в поддержку до", date(a.warranty_until)) : ""}\n            ${line("Заказчик", person(a.buyer))}${a.seller ? line("Исполнитель", person(a.seller)) : ""}\n            <details><summary>Условия · ${money(a.price)}</summary><div class="stack"><small>${esc(a.category)} · ${esc(a.subject)}</small>\n            <p class="mk-body">${esc(a.description)}</p>${attachments(a.files)}${totals(a)}</div></details>\n            ${"choosing" === a.status ? link(url({ listing: a.listing_id, view: "mine" }), "Открыть отклики") : ""}\n            ${"service" !== a.kind || n || s || a.customer_user_id !== c ? "" : link(url({ listing: a.listing_id }), "Заказать снова")}\n            <div class="mk-row">${a.actions.map((e) => btn("mkOrder", actions[e], e, ["result", "complete", "accept"].includes(e) ? "primary" : "dispute" === e ? "mk-danger" : "")).join("")}</div>\n            ${a.review_at ? "<small>Если за 24 часа не запросить доработку и не открыть спор, заказ завершится автоматически.</small>" : ""}\n            ${"completed" === a.status ? "<small>В поддержку можно обратиться в течение 48 часов. Отметки о расчётах ведутся отдельно.</small>" : ""}\n            ${(function (
@@ -972,7 +990,7 @@ export async function renderPage(t) {
                           x = a.version;
                         const _ = (e) => document.getElementById("mk-" + e),
                           j = (e = false) => {
-                            if (s || w || document.hidden || n.aborted || (!e && Math.max(h, v) >= d)) return;
+                            if (s || w || document.hidden || !navigator.onLine || n.aborted || (!e && Math.max(h, v) >= d)) return;
                             const a = d;
                             v = Math.max(v, a);
                             t.api("/market" + r + "/presence", {
@@ -1000,7 +1018,7 @@ export async function renderPage(t) {
                             return `<article class="mk-msg ${i ? "system" : n ? "mine" : ""}" id="mk-msg-${t.id}" data-seq="${t.seq}">\n                <small>${esc(events[t.event] || t.name || "СтудМаркет")}${s && t.recipient ? " · " + (t.recipient === a.customer_user_id ? "заказчику" : "исполнителю") : ""}</small>\n                ${null != t.reply ? `<blockquote>${esc(t.reply || "Вложение")}</blockquote>` : ""}\n                <p class="mk-body">${r}</p>${attachments(t.files)}\n                <footer>${date(t.created_at)}${n && !i ? `<span data-seen="${t.seq}">✓</span>` : ""}\n                ${s || t.recipient || (i && "result" !== t.event) ? "" : btn("mkReply", "Ответить", t.id, "text")}${!t.comment || (i && "result" !== t.event) ? "" : btn("mkCopy", "Копировать", t.id, "text")}</footer>\n            </article>`;
                           };
                         async function C(e = false) {
-                          if ((clearTimeout(l), document.hidden || n.aborted || g || (!e && w))) return;
+                          if ((clearTimeout(l), document.hidden || !navigator.onLine || n.aborted || g || (!e && w))) return;
                           const a = _("thread");
                           if (a) {
                             g = true;
@@ -1041,10 +1059,11 @@ export async function renderPage(t) {
                                   +e.dataset.seen <= o.peer.seen_seq &&
                                     ((e.textContent = "✓✓"), delete e.dataset.seen);
                                 }));
-                              !c || (o.more && !e) || j();
+                              const catchingUp = o.more && s.startsWith("?after=");
+                              if (c && !catchingUp) j();
                               x !== o.version && (await i(), (x = o.version));
                               p =
-                                o.more && !e
+                                catchingUp
                                   ? 120
                                   : o.items.length || o.peer?.typing
                                     ? 1600
@@ -1054,7 +1073,7 @@ export async function renderPage(t) {
                               p = Math.min(15e3, 2 * p);
                             } finally {
                               g = false;
-                              n.aborted || document.hidden || w || (l = setTimeout(() => C(), y ? 50 : p));
+                              n.aborted || document.hidden || !navigator.onLine || w || (l = setTimeout(() => C(), y ? 50 : p));
                               y = false;
                             }
                           } else l = setTimeout(() => C(), 120);

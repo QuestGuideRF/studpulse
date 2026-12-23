@@ -21,11 +21,11 @@ final class SettingsController
                 'google' => (new GoogleDrive())->status($a),
             ];
         }
-        $r = DB::one('SELECT preferences,revision FROM user_preferences WHERE user_id=?', [$a->user['id']]);
-        $preferences = $r
+        $r = $a->settingsRow();
+        $preferences = isset($r['preferences'])
             ? Preferences::sanitizeStored(json_decode($r['preferences'], true, 32, JSON_THROW_ON_ERROR))
             : Preferences::defaults();
-        return ['preferences' => $preferences, 'revision' => $r ? (int) $r['revision'] : 0];
+        return ['preferences' => $preferences, 'revision' => (int) ($r['revision'] ?? 0)];
     }
     public function save(Auth $a, Request $r): array
     {

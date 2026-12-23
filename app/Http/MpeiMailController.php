@@ -79,9 +79,19 @@ final class MpeiMailController
     public function status(Auth $auth): array
     {
         $auth->browserOnly();
-        $login = $this->login($auth);
+        $account = null;
+        if (($auth->user['provider'] ?? '') === 'bars' && !empty($auth->user['university_verified_at'])) {
+            $account = DB::one(
+                'SELECT a.login,c.session_id,c.ciphertext,c.expires_at,c.poll_enabled,c.last_synced_at
+                 FROM bars_accounts a LEFT JOIN mpei_mail_connections c
+                    ON c.session_id=? AND c.expires_at>UTC_TIMESTAMP(6)
+                 WHERE a.user_id=? ORDER BY a.verified_at DESC LIMIT 1',
+                [$auth->session['id'], $auth->user['id']]
+            );
+        }
+        $login = $account ? MpeiMailbox::shortLogin($account['login']) : null;
         $available = $login !== null && MpeiMailbox::available();
-        $connection = $available ? MpeiMailConnections::find($auth->session['id']) : null;
+        $connection = $available && isset($account['session_id']) ? $account : null;
         if ($connection) {
             [$login] = MpeiMailConnections::credentials($connection);
         }
@@ -524,18 +534,6 @@ final class MpeiMailController
             throw new ApiError(422, 'VALIDATION', 'Некорректный идентификатор черновика.');
         }
         return $id;
-    }
-    private function login(Auth $auth): ?string
-    {
-        if (($auth->user['provider'] ?? '') !== 'bars' || empty($auth->user['university_verified_at'])) {
-            return null;
-        }
-        $account = DB::one(
-            'SELECT login FROM bars_accounts WHERE user_id=? ORDER BY verified_at DESC LIMIT 1',
-            [$auth->user['id']]
-        );
-        $login = $account['login'] ?? '';
-        return MpeiMailbox::shortLogin($login);
     }
     private function connection(Auth $auth): array
     {
