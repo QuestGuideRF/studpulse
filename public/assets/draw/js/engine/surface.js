@@ -15,6 +15,8 @@ import {
   transform,
 } from "./geometry.js?v=123";
 import { canvasPage, drawObject } from "./render.js?v=126";
+// Внутренний идентификатор для касания Pencil без соответствующего PointerEvent.
+const touchPenId = -2;
 const drawingTools = new Set([...PEN_TOOLS, "marker", "shape"]),
   indexedTypes = new Set(["stroke", "shape", "flag", "image", "text", "table"]),
   expandBounds = ({ minX: t, minY: e, maxX: i, maxY: s }, n) => ({
@@ -53,7 +55,18 @@ export class Surface {
     this.events = new AbortController();
     const i = this.events.signal;
     this.scroller.addEventListener("pointerdown", (t) => this.startInput(t), { signal: i, passive: false });
+    for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+      t.addEventListener(type, (event) => this.stylusTouch(event), {
+        signal: i,
+        passive: type === "touchmove" || type === "touchcancel",
+      });
+    }
     const s = { signal: i, capture: true, passive: false };
+    window.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "pen" && !event.target?.classList?.contains("canvas-input")) {
+        this.cancelledPen = event.pointerId;
+      }
+    }, s);
     for (const t of ["pointermove", "pointerup", "pointercancel"])
       window.addEventListener(t, (t) => this.routeInput(t), s);
     window.addEventListener(
@@ -118,10 +131,88 @@ export class Surface {
       i = { type: "pointercancel", pointerId: t };
     e ? (e.events.push(i), this.deferredPointers.delete(t)) : this.ownsPointer(t) && this.pointercancel(i);
   }
+  // На iPad у одного контакта бывают оба потока событий. Предпочитаем
+  // PointerEvent с замерами нажима, Touch используем при пропуске начала.
+  stylusTouch(event) {
+    for (const touch of event.changedTouches) {
+      const start = event.type === "touchstart";
+      const move = event.type === "touchmove";
+      const target = touch.target;
+      if (start) {
+        if (!target?.classList?.contains("canvas-input")) continue;
+        const pen = this.active?.pointer === "pen" && this.overlay === target
+          ? this.active.id
+          : this.deferredPen(target);
+        // Не связываем ладонь с уже активным пером при отсутствии touchType.
+        if (touch.touchType !== "stylus" &&
+            (touch.touchType || pen == null || this.penContact || event.touches.length !== 1)) continue;
+        this.penContact = { identifier: touch.identifier, id: pen ?? touchPenId };
+      }
+      const contact = this.penContact;
+      if (!contact || touch.identifier !== contact.identifier) continue;
+
+      // Подавляем распознавание двойного тапа только для одиночного пера.
+      if ((start || event.type === "touchend") && event.cancelable && event.touches.length === (start ? 1 : 0)) {
+        event.preventDefault();
+      }
+      if (!start && !move) this.penContact = null;
+      const id = contact.id;
+      if (id !== touchPenId && (start || move)) continue;
+      if (!start && !this.ownsPointer(id) && !this.deferredPointers?.has(id)) continue;
+
+      const sample = {
+        type: start ? "pointerdown" : move ? "pointermove" : event.type === "touchend" ? "pointerup" : "pointercancel",
+        pointerType: "pen",
+        pointerId: id,
+        isPrimary: true,
+        target,
+        button: move ? -1 : 0,
+        buttons: start || move ? 1 : 0,
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        pressure: start || move ? clamp(touch.force || 0.5, 0, 1) : 0,
+        altitudeAngle: touch.altitudeAngle,
+        azimuthAngle: touch.azimuthAngle,
+        timeStamp: event.timeStamp,
+      };
+      if (start) {
+        this.startInput(sample);
+        // startInput может завершить предыдущее касание пальцем.
+        this.penContact = contact;
+      } else this.routeInput(sample);
+    }
+  }
+  deferredPen(target) {
+    if (!this.deferredPointers?.size) return;
+    for (const [id, input] of this.deferredPointers) {
+      if (input.pointerType === "pen" && input.target === target) return id;
+    }
+  }
+  adoptPen(pointerId, target) {
+    // touchstart опередил pointerdown. Сохраняем первую точку и привязываем
+    // тот же штрих к реальному указателю, в том числе в очереди загрузки.
+    const pending = this.deferredPointers?.get(touchPenId);
+    if (pending?.target === target) {
+      pending.sample.pointerId = pointerId;
+      for (const sample of pending.events) sample.pointerId = pointerId;
+      this.deferredPointers.delete(touchPenId);
+      this.deferredPointers.set(pointerId, pending);
+    } else if (this.active?.id === touchPenId && target === this.overlay) {
+      this.active.id = pointerId;
+    } else return false;
+    this.penContact.id = pointerId;
+    this.capture(pointerId, target);
+    return true;
+  }
   startInput(event) {
     const { target, pointerId, pointerType, isPrimary } = event;
     if (event.button !== 0 || !target.classList.contains("canvas-input")) return;
-    event.preventDefault();
+    if (event.cancelable) event.preventDefault();
+    if (pointerType === "pen") {
+      this.cancelledPen = null;
+      if (pointerId !== touchPenId && this.penContact?.id === touchPenId && this.adoptPen(pointerId, target)) return;
+      if (pointerId !== touchPenId) this.penContact = null;
+    }
     this.lastPointerType = pointerType;
 
     // Один и тот же pointerId часто используется для всей серии штрихов.
@@ -144,12 +235,12 @@ export class Surface {
     }
 
     if (this.callbacks.blocked()) {
-      if (this.callbacks.loadingTarget?.(target)) this.deferInk(event);
+      const ready = this.callbacks.inputReady?.(target);
+      if (ready) this.deferInk(event, ready);
       return;
     }
     if (!this.active && !this.touches.size && !this.rulerPointers?.size) {
-      // Ожидание требуется только при загрузке страницы. Запись в базу
-      // и отрисовка предыдущего штриха никогда не блокируют pointerdown.
+      // Запись в базу и отрисовка предыдущего штриха не блокируют pointerdown.
       if (this.deferredInk || (target !== this.overlay && this.callbacks.activate?.(target) === false)) {
         return this.deferInk(event);
       }
@@ -157,23 +248,53 @@ export class Surface {
     this.pointerdown(event);
   }
   routeInput(t) {
-    const { type: e, pointerId: i } = t,
-      s = this.deferredPointers?.get(i);
-    if (s || this.ownsPointer(i))
+    if (t.pointerType === "pen") {
+      if (t.type === "pointercancel") this.cancelledPen = t.pointerId;
       if (
-        "pointermove" !== e ||
-        "touch" === t.pointerType ||
-        -1 !== t.button ||
-        0 !== t.buttons ||
-        0 !== t.pressure
+        t.type === "pointermove" && t.pointerId !== touchPenId && t.pointerId !== this.cancelledPen &&
+        t.buttons === 1 && t.pressure > 0 && !this.ownsPointer(t.pointerId) &&
+        !this.deferredPointers?.has(t.pointerId) && drawingTools.has(this.tool) &&
+        t.target?.classList?.contains("canvas-input") && this.scroller.contains(t.target)
       ) {
-        if (!s) return this[e](t);
-        t.cancelable && t.preventDefault();
-        s.events.push(this.inputSample(t, s.target));
-        "pointermove" !== e && this.deferredPointers.delete(i);
-      } else "mouse" === t.pointerType && this.interruptInput(i);
+        if (this.penContact?.id === touchPenId) this.adoptPen(t.pointerId, t.target);
+        else if (!this.active && !this.deferredPointers?.size) this.recoverPen(t);
+      }
+    }
+    const pending = this.deferredPointers?.get(t.pointerId);
+    if (!pending && !this.ownsPointer(t.pointerId)) return;
+    if (t.type === "pointermove" && t.pointerType !== "touch" &&
+        t.button === -1 && t.buttons === 0 && t.pressure === 0) {
+      if (t.pointerType === "mouse") this.interruptInput(t.pointerId);
+      return;
+    }
+    if (!pending) return this[t.type](t);
+    if (t.cancelable) t.preventDefault();
+    pending.events.push(this.inputSample(t, pending.target));
+    if (t.type !== "pointermove") this.deferredPointers.delete(t.pointerId);
+  }
+  recoverPen(event) {
+    // Восстанавливаем начало только по реальному замеру с нажимом.
+    const first = event.getCoalescedEvents?.()?.find((point) => point.pressure > 0) ?? event;
+    this.startInput({
+      type: "pointerdown",
+      pointerType: "pen",
+      pointerId: event.pointerId,
+      button: 0,
+      isPrimary: event.isPrimary,
+      target: event.target,
+      clientX: first.clientX,
+      clientY: first.clientY,
+      pressure: first.pressure,
+      tiltX: first.tiltX,
+      tiltY: first.tiltY,
+      altitudeAngle: first.altitudeAngle,
+      azimuthAngle: first.azimuthAngle,
+      timeStamp: first.timeStamp,
+    });
   }
   endInput() {
+    this.penContact = null;
+    if (this.active?.pointer === "pen") this.cancelledPen = this.active.id;
     if (this.flingFrame) {
       cancelAnimationFrame(this.flingFrame);
       this.flingFrame = 0;
@@ -433,6 +554,7 @@ export class Surface {
     this.callbacks.zoom(this.zoom);
   }
   capture(t, e = this.overlay) {
+    if (t === touchPenId) return;
     try {
       e.setPointerCapture(t);
     } catch {}
@@ -443,7 +565,7 @@ export class Surface {
     if ("pointercancel" === i) return l;
     "pointerdown" === i && (l.created = now());
     const c = e.getBoundingClientRect(),
-      p = this.callbacks.pages.entries?.get(e.parentElement?.dataset.page),
+      p = this.callbacks.pages?.entries?.get(e.parentElement?.dataset.page),
       d = p?.page ?? this.page;
     l.pagePoint = this.point(t, c, true, d);
     l.inputScale = p?.scale ?? c.width / d.width;
@@ -451,7 +573,7 @@ export class Surface {
     u?.length && (l.samples = u.map((t) => ({ pagePoint: this.point(t, c, true, d) })));
     return l;
   }
-  deferInk(event) {
+  deferInk(event, ready) {
     const { target, pointerId, pointerType } = event;
     const pointers = (this.deferredPointers ??= new Map());
     const sample = this.inputSample(event, target);
@@ -490,15 +612,19 @@ export class Surface {
       return;
     }
     const { pages, pendingInputs } = this.callbacks;
-    const release = pages.retainInput(target);
+    const release = pages?.retainInput(target);
+    const pageId = pages ? target.parentElement.dataset.page : this.page.id;
     const batch = { target, inputs: [input] };
     const replay = async () => {
       try {
+        if (ready) await ready;
         if (
-          !(await pages.prime(target)) ||
           this.events.signal.aborted ||
+          !target.isConnected ||
+          (pages ? target.parentElement.dataset.page !== pageId : this.page?.id !== pageId) ||
+          (pages && !(await pages.prime(target))) ||
           this.callbacks.blocked() ||
-          !this.callbacks.activate(target)
+          (pages && !this.callbacks.activate(target))
         )
           return;
         const tool = this.tool;
@@ -521,7 +647,7 @@ export class Surface {
         for (const [id, current] of pointers) {
           if (batch.inputs.includes(current)) pointers.delete(id);
         }
-        release();
+        release?.();
         pendingInputs.delete(batch.done);
         if (this.deferredInk === batch) this.deferredInk = null;
       }
@@ -588,6 +714,20 @@ export class Surface {
       this.raf = 0;
       this.drawLive();
     });
+  }
+  previewPen(input) {
+    // У короткой черты иногда есть только начало и конец. Показываем
+    // первые точки на верхнем холсте до следующего кадра, без работы с БД.
+    if (
+      input.pointer === "pen" && input.object?.type === "stroke" &&
+      input.points.length <= 8 && !input.crossed && !this.raf &&
+      !this.inkPaint.length && !this.repaintArea && !this.ruler.visible &&
+      !this.selected.size && (this.previewClean || this.previewBounds)
+    ) {
+      this.drawLive();
+    } else {
+      this.invalidate();
+    }
   }
 
   drawPreview(ctx, input) {
@@ -877,7 +1017,8 @@ export class Surface {
       }
     }
     this.active = input;
-    this.invalidate();
+    if (event.pagePoint) this.invalidate();
+    else this.previewPen(input);
   }
   applyStylus(t, e) {
     e.pressure || (t[2] = 0.5);
@@ -1078,8 +1219,8 @@ export class Surface {
       e.points.length = 2;
       e.object = this.objectFor(e);
     }
-    // finish() уже запрашивает кадр для окончательной отрисовки.
-    if (!released) this.invalidate();
+    if (!t.pagePoint && before === 1) this.previewPen(e);
+    else if (!released) this.invalidate();
   }
   fling({ vx: t = 0, vy: e = 0 }) {
     const i = performance.now();
@@ -1255,42 +1396,31 @@ export class Surface {
     );
     e.restore();
   }
-  scratch(t, e) {
-    if (t.length < 14) return false;
-    const i = e ?? box(t),
-      s = i.maxX - i.minX,
-      n = i.maxY - i.minY;
-    if (s < 30 || n < 11) return false;
-    const a = s >= n ? 0 : 1;
-    let o = 0,
-      r = 0,
-      h = 0,
-      l = t[0];
-    for (let e = 1; e < t.length; e++) {
-      const t = i[e];
-      h += distance(t, l);
-      const i = t[a] - l[a];
-      if (Math.abs(i) > 2) {
-        const t = Math.sign(i);
-        o && o !== t && r++;
-        o = t;
-      }
-      l = t;
+  scratch(points, area) {
+    if (points.length < 14) return false;
+    area ??= box(points);
+    const width = area.maxX - area.minX, height = area.maxY - area.minY;
+    if (width < 30 || height < 11) return false;
+    const axis = width >= height ? 0 : 1;
+    let direction = 0, reversals = 0, length = 0;
+    for (let index = 1; index < points.length; index++) {
+      const current = points[index], previous = points[index - 1];
+      length += distance(current, previous);
+      const delta = current[axis] - previous[axis];
+      if (Math.abs(delta) <= 2) continue;
+      const sign = Math.sign(delta);
+      if (direction && direction !== sign) reversals++;
+      direction = sign;
     }
-    if (r < 5 || h < 3.1 * Math.max(s, n)) return false;
-    const c = new Set(
-      this.query(i)
-        .filter((e) => "stroke" === e.type && 0 === eraseStroke(e, t, 5, false).length)
-        .map((t) => t.id),
-    );
-    return (
-      !!c.size &&
-      (this.callbacks.change(
-        this.objects.filter((t) => !c.has(t.id)),
-        "Зачёркивание",
-      ),
-      true)
-    );
+    if (reversals < 5 || length < 3.1 * Math.max(width, height)) return false;
+    const erased = new Set();
+    for (const stroke of this.query(area)) {
+      if (stroke.type !== "stroke" || eraseStroke(stroke, points, 5, false).length) continue;
+      erased.add(stroke.id);
+    }
+    if (!erased.size) return false;
+    this.callbacks.change(this.objects.filter((object) => !erased.has(object.id)), "Зачёркивание");
+    return true;
   }
   select(t) {
     if (t.drag) {

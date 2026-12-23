@@ -359,11 +359,18 @@ class DrawApp {
         n();
       }
     }
-    if (n.book.revision !== t || n.busyForSync()) return false;
+    // Не подменяем открытый документ в короткой паузе между штрихами.
+    // Запись положения страницы тоже может занять время. Ввод остаётся
+    // доступен до самой замены, после ожидания повторно проверяем ревизию.
+    const canReplace = () =>
+      this.editor === n && n.book.revision === t && !n.syncingRemote &&
+      !n.busyForSync() && performance.now() - (n.lastInk ?? -Infinity) >= 1000;
+    if (!canReplace()) return false;
+    await n.rememberPosition(true);
+    if (!canReplace()) return false;
     n.syncingRemote = true;
     n.root.inert = true;
     try {
-      if ((await n.rememberPosition(true), this.editor !== n || n.busyForSync())) return false;
       if ((await this.store.replaceRemote(e, t, s), n.destroy(), (this.editor = null), e.book.deleted))
         return (
           this.editorRelease?.(),
@@ -420,7 +427,7 @@ class DrawApp {
       const [n, r, { Editor: o }] = await Promise.all([
         this.store.get("notebooks", e),
         this.store.by("attachments", "bookId", e),
-        import("./ui/editor.js?v=147"),
+        import("./ui/editor.js?v=149"),
       ]);
       if (!n || n.deleted)
         throw new Error("Тетрадь недоступна на устройстве. Проверьте подключение и серверную копию.");

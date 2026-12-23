@@ -15,7 +15,7 @@ import {
 } from "../core/model.js?v=121";
 import { bounds, box, distance } from "../engine/geometry.js?v=123";
 import { GLYPH_ASSET_TYPE } from "../engine/handwriting.js?v=118";
-import { Surface } from "../engine/surface.js?v=132";
+import { Surface } from "../engine/surface.js?v=134";
 import { PageStack } from "../engine/pages.js?v=132";
 import { renderIdlePage } from "../engine/render.js?v=126";
 import { Media, fileName, fromPDF, saveFile, toArchive } from "../export/files.js?v=143";
@@ -97,14 +97,15 @@ export class Editor {
         this.closing ||
         this.replaying ||
         this.syncingRemote,
-      loadingTarget: (target) =>
-        this.loading &&
-        !this.readyForInk &&
-        !this.openingHistory &&
-        !this.closing &&
-        !this.replaying &&
-        !this.syncingRemote &&
-        this.stack?.switching?.stage === target.parentElement,
+      inputReady: (target) => {
+        if (this.openingHistory || this.closing || this.syncingRemote) return;
+        if (this.replaying) return this.replaying;
+        if (this.stack) {
+          const switching = this.stack.switching;
+          if (switching?.stage === target.parentElement) return switching.loading?.content ?? this.pageReady;
+          if (this.stack.entries.has(target.parentElement?.dataset.page)) return this.pageReady;
+        } else if (this.page?.id === this.loadingId) return this.pageReady;
+      },
       add: (t, e, s) => this.add(t, e, s),
       change: (t, e, s) => this.change(t, e, void 0, s),
       turn: (t, e) => this.turn(t, e).catch((t) => toast(t.message, true)),
@@ -219,8 +220,16 @@ export class Editor {
   }
   async show(t, e, s = false) {
     if (!this.loading && !this.closing && t) {
-      this.engine.endInput();
-      this.pendingInputs.size && (await Promise.allSettled(this.pendingInputs));
+      // При отмене новые штрихи ждут окончания replay. Не ждём их здесь повторно.
+      if (!this.replaying) {
+        this.engine.endInput();
+        if (this.pendingInputs.size) await Promise.allSettled(this.pendingInputs);
+      }
+      let releasePage;
+      this.loadingId = t;
+      this.pageReady = new Promise((resolve) => {
+        releasePage = resolve;
+      });
       this.readyForInk = false;
       this.loading = true;
       !this.failed && this.hint("");
@@ -241,6 +250,7 @@ export class Editor {
         this.page = i;
         this.engine.set(i, a, { images: new Map(), flags: this.settings.flags });
         this.readyForInk = true;
+        releasePage();
         this.updateZoom();
         this.updatePageStatus();
         e && (this.engine.highlight(e.x, e.y), this.engine.selected.add(e.id));
@@ -252,6 +262,9 @@ export class Editor {
         this.rememberPosition();
       } finally {
         this.loading = false;
+        this.loadingId = null;
+        this.pageReady = null;
+        releasePage();
       }
     }
   }
@@ -843,16 +856,15 @@ export class Editor {
     s.push(i);
     const a = t ? "redo" : "undo",
       o = t ? i.changes : inverse(i.changes);
-    return this.replayLocal(i, o, a)
-      ? void 0
-      : ((this.replaying = true),
-        this.undoButtons(),
-        this.replay(i, o, a)
-          .catch((t) => this.report(t))
-          .finally(() => {
-            this.replaying = false;
-            this.undoButtons();
-          }));
+    if (this.replayLocal(i, o, a)) return;
+    this.replaying = this.replay(i, o, a)
+      .catch((error) => this.report(error))
+      .finally(() => {
+        this.replaying = null;
+        this.undoButtons();
+      });
+    this.undoButtons();
+    return this.replaying;
   }
   async asset(t, e) {
     const s = await attachmentHash(t),
