@@ -122,7 +122,7 @@ const labels = {
       ? link(
           url({ profile: t.id }),
           `${t.avatar ? `<img alt="" src="${endpoint("/market/avatars/" + t.id)}">` : `<i>${esc(t.name?.[0])}</i>`}<span>${esc(t.name)}${t.group ? `<small>${esc(t.group)}</small>` : ""}</span>`,
-          "mk-person"
+          "mk-person",
         )
       : "",
   attachments = (t) =>
@@ -138,7 +138,7 @@ const labels = {
       icon("heart"),
       e.id,
       "mk-heart " + (e.favorite ? "saved" : ""),
-      `data-kind="${t}" aria-pressed="${!!e.favorite}" aria-label="${e.favorite ? "Убрать из избранного" : "В избранное"}"`
+      `data-kind="${t}" aria-pressed="${!!e.favorite}" aria-label="${e.favorite ? "Убрать из избранного" : "В избранное"}"`,
     ),
   totals = (e) => `<div class="mk-total">${line("Стоимость заказа", money(e.price))}</div>`,
   loader = () => {
@@ -159,7 +159,11 @@ function transport(e, t) {
       try {
         return await e();
       } catch (e) {
-        if (t.aborted || a >= 3 || !(0 === e.status || e.status >= 500 || "IDEMPOTENCY_IN_PROGRESS" === e.code))
+        if (
+          t.aborted ||
+          a >= 3 ||
+          !(0 === e.status || e.status >= 500 || "IDEMPOTENCY_IN_PROGRESS" === e.code)
+        )
           throw e;
         await new Promise((e) => setTimeout(e, 600 * 2 ** a));
         t.throwIfAborted();
@@ -174,7 +178,7 @@ function transport(e, t) {
     r && a.set(r, c);
     const m = r?.querySelector(".mk-progress");
     if (l.length) {
-      const { hashArchive: t, filePart: a } = await import("./upload-parts.js?v=12");
+      const { hashArchive: t, filePart: a } = await import("./upload-parts.js?v=13");
       if (l.length > 12) throw Error("До 12 вложений за раз.");
       for (const [s, i] of l.entries()) {
         if (i.size > 52428800) throw Error("Размер одного файла не должен превышать 50 МиБ.");
@@ -185,7 +189,7 @@ function transport(e, t) {
             e.api("/market/uploads", {
               method: "POST",
               body: { batch: c.key, id: r.id, name: i.name, size: i.size, sha256: r.sha256 },
-            })
+            }),
           ),
           d = o.receivedBytes,
           p = o.chunkBytes;
@@ -195,7 +199,7 @@ function transport(e, t) {
           const t = Math.min(i.size, d + p),
             o = await a(i, d, t),
             u = await n(() =>
-              e.api(`/market/uploads/${c.key}/${r.id}`, { ...o, method: "PUT", timeout: 18e4 })
+              e.api(`/market/uploads/${c.key}/${r.id}`, { ...o, method: "PUT", timeout: 18e4 }),
             );
           if (!Number.isSafeInteger(u.receivedBytes) || u.receivedBytes < t || u.receivedBytes > i.size)
             throw Error("Не удалось подтвердить часть файла.");
@@ -237,7 +241,13 @@ export async function renderPage(t) {
     m = d ? "admin" : l ? "messages" : i ? "orders" : Object.hasOwn(sections, s.view) ? s.view : "catalog",
     p = (e) => t.api("/market" + e, { signal: n }),
     u = transport(t, n),
-    g = !(r || o || i || l || ("catalog" !== m && (("mine" !== m && "favorites" !== m) || "other" === s.tab))),
+    g = !(
+      r ||
+      o ||
+      i ||
+      l ||
+      ("catalog" !== m && (("mine" !== m && "favorites" !== m) || "other" === s.tab))
+    ),
     k = { ...s, mine: "mine" === m ? "1" : "", favorites: "favorites" === m ? "1" : "" },
     [, h] = await Promise.all([loader(), marketHome(p, c, d, g ? k : null)]),
     v = h.catalog,
@@ -264,17 +274,17 @@ export async function renderPage(t) {
     },
     _ = (e, t) => option("", t, e) + h.categories.map((t) => option(t.id, t.name, e)).join(""),
     j = `<header class="mk-head"><div><h1>СтудМаркет</h1></div>\n        <div class="mk-row">${"student" !== h.role ? link(d ? "/market" : "/market/admin", icon("shield") + (d ? "Мой маркет" : "Управление")) : ""}\n        ${d || h.blocked ? "" : btn("mkCreate", icon("plus") + "Объявление", "", "primary")}</div></header>\n        <nav class="mk-nav" aria-label="СтудМаркет">${Object.entries(
-      sections
+      sections,
     )
       .map(([e, [t, a]]) =>
         link(
           "catalog" === e ? "/market" : url({ view: e }),
           icon(t) + a + ("messages" === e && h.unread ? `<b>${h.unread}</b>` : ""),
-          m === e ? "active" : ""
-        )
+          m === e ? "active" : "",
+        ),
       )
       .join(
-        ""
+        "",
       )}</nav>\n        ${h.blocked ? box("Новые сделки приостановлены. Вы можете завершать текущие заказы и обращаться за возвратом.") : ""}`;
   function S(e, t = {}) {
     const a = "task" === e;
@@ -289,10 +299,10 @@ export async function renderPage(t) {
           "/market/listings" + (t.id ? "/" + t.id : ""),
           { ...a, kind: e, revision: t.revision },
           t.id ? "PATCH" : "POST",
-          n
+          n,
         );
         return y("Объявление на модерации", url({ listing: s.id, view: "mine" }));
-      }
+      },
     );
     const n = document.querySelector('.mk-modal select[name="category"]');
     n.onchange = () => {
@@ -325,7 +335,7 @@ export async function renderPage(t) {
     h.profileReady
       ? t.modal(
           "Что хотите разместить?",
-          `<div class="stack">${btn("mkType", icon("search") + "Задание · ищу исполнителя", "task")}${btn("mkType", icon("book") + "Услугу · предлагаю помощь", "service")}</div>`
+          `<div class="stack">${btn("mkType", icon("search") + "Задание · ищу исполнителя", "task")}${btn("mkType", icon("book") + "Услугу · предлагаю помощь", "service")}</div>`,
         )
       : q(true);
   $.mkType = (e) => S(e.dataset.id);
@@ -345,7 +355,7 @@ export async function renderPage(t) {
         e.querySelectorAll(".mk-secret").forEach((e) => e.replaceChildren());
         delete $.mkCopyContact;
       },
-      { once: true }
+      { once: true },
     );
   }
   async function q(e = false) {
@@ -359,7 +369,7 @@ export async function renderPage(t) {
         (e.useContactPhone = "on" === e.useContactPhone),
         await u("/market/settings", e, "PUT", t),
         y("Профиль сохранён")
-      )
+      ),
     );
     E();
     document.querySelectorAll("#modal input[type=tel]").forEach((e) => {
@@ -418,7 +428,7 @@ export async function renderPage(t) {
         esc(t),
         n,
         "",
-        `data-command="${a}" data-value="${esc(s)}" data-revision="${i.revision || 0}" data-version="${i.version || 0}"`
+        `data-command="${a}" data-value="${esc(s)}" data-revision="${i.revision || 0}" data-version="${i.version || 0}"`,
       );
   return (
     ($.mkAdmin = (e) => {
@@ -454,12 +464,17 @@ export async function renderPage(t) {
         r || "<p>Подтвердите изменение.</p>",
         "Подтвердить",
         async (e, r) => (
-          await u("/market/admin", { id: t, action: a, value: n, revision: +s, version: +i, ...e }, "POST", r),
+          await u(
+            "/market/admin",
+            { id: t, action: a, value: n, revision: +s, version: +i, ...e },
+            "POST",
+            r,
+          ),
           y(
             "Изменения сохранены",
-            ["resolve", "resolvePayment", "supportClose"].includes(a) ? "/market/admin?tab=disputes" : null
+            ["resolve", "resolvePayment", "supportClose"].includes(a) ? "/market/admin?tab=disputes" : null,
           )
-        )
+        ),
       );
     }),
     (t.onChange = ({ target: e }) => {
@@ -498,7 +513,7 @@ export async function renderPage(t) {
             r = (e) => url(e, "/market/admin"),
             o = await p(url({ ...s, tab: i }, "/admin")),
             l = `<div class="mk-line"><h2>Управление</h2>${tag(h.role)}</div><div class="mk-row">${Object.entries(
-              n
+              n,
             )
               .map(([e, t]) => link(r({ tab: e }), t, "btn " + (i === e ? "primary" : "")))
               .join("")}</div>`;
@@ -525,22 +540,22 @@ export async function renderPage(t) {
                   ["all", "Всё время"],
                 ]
                   .map(([e, t]) =>
-                    link(r({ tab: i, period: e }), t, "btn " + (e === (s.period || "all") ? "primary" : ""))
+                    link(r({ tab: i, period: e }), t, "btn " + (e === (s.period || "all") ? "primary" : "")),
                   )
                   .join(
-                    ""
-                  )}</div>\n                <form class="mk-row" data-form="mkPeriod">${text("from", "С", s.from, 'type="date" required')}${text("to", "По", s.to, 'type="date" required')}${submit("Показать")}</form>`
+                    "",
+                  )}</div>\n                <form class="mk-row" data-form="mkPeriod">${text("from", "С", s.from, 'type="date" required')}${text("to", "По", s.to, 'type="date" required')}${submit("Показать")}</form>`,
               ) +
               `<div class="mk-grid">${Object.entries(t)
                 .map(([t, a]) =>
                   box(
-                    `<small>${a}</small><h2>${["declared", "marked"].includes(t) ? money(o[t]) : esc(o[t])}</h2>`
-                  )
+                    `<small>${a}</small><h2>${["declared", "marked"].includes(t) ? money(o[t]) : esc(o[t])}</h2>`,
+                  ),
                 )
                 .join("")}</div>` +
               box(
                 "<h3>Популярные категории</h3>" +
-                  o.categories.map((t) => line(esc(t.category), esc(t.orders_count))).join("")
+                  o.categories.map((t) => line(esc(t.category), esc(t.orders_count))).join(""),
               )
             );
           }
@@ -577,7 +592,7 @@ export async function renderPage(t) {
                   return (
                     line(
                       n.reports_count >= 3 ? "Повторные жалобы · " + n.reports_count : "Жалоба",
-                      date(n.created_at)
+                      date(n.created_at),
                     ) +
                     esc(n.reason) +
                     `<p>${"review" === n.kind ? esc(n.comment) : "listing" === n.kind ? link(url({ listing: n.target }), esc(n.title), "text-link") : "person" === n.kind ? link(url({ profile: n.target }), "Профиль", "text-link") : "Заказ № " + esc(n.target)}</p>` +
@@ -638,10 +653,10 @@ export async function renderPage(t) {
                   await u(
                     "/market/listings/" + t.id + (n ? "" : "/publication"),
                     { action: a },
-                    n ? "DELETE" : "POST"
+                    n ? "DELETE" : "POST",
                   ),
                   y("Объявление обновлено", url({ view: "mine" }))
-                )
+                ),
               );
             };
             $.mkChoose = (e) =>
@@ -650,13 +665,13 @@ export async function renderPage(t) {
                 person(
                   t.offers.items
                     .map((e) => ({ id: e.applicant_user_id, name: e.name, key: e.id }))
-                    .find((t) => t.key === e.dataset.id)
+                    .find((t) => t.key === e.dataset.id),
                 ) + totals(s),
                 "Выбрать",
                 async (t, a) => {
                   const n = await u("/market/responses/" + e.dataset.id + "/accept", {}, "POST", a);
                   return y("Исполнитель выбран", url({ order: n.id }));
-                }
+                },
               );
             const o = n ? ("first" === t.assignment ? "Принять задание" : "Откликнуться") : "Заказать";
             $.mkBuy = () =>
@@ -673,13 +688,13 @@ export async function renderPage(t) {
                     "/market/listings/" + t.id + (n ? "/responses" : "/order"),
                     { ...e, ...i },
                     "POST",
-                    a
+                    a,
                   );
                   return y(
                     s.id ? "Заказ оформляется" : "Отклик отправлен",
-                    url(s.id ? { order: s.id } : { view: "mine", tab: "other" })
+                    url(s.id ? { order: s.id } : { view: "mine", tab: "other" }),
                   );
-                }
+                },
               );
             const l = a
               ? ["assigned", "deleted"].includes(t.state)
@@ -688,7 +703,7 @@ export async function renderPage(t) {
                   btn(
                     "mkPublish",
                     "open" === t.state ? "Скрыть" : "На модерацию",
-                    "open" === t.state ? "close" : "publish"
+                    "open" === t.state ? "close" : "publish",
                   ) +
                   btn("mkPublish", "Удалить", "delete", "mk-danger")
               : "open" === t.state
@@ -725,7 +740,7 @@ export async function renderPage(t) {
                     "dueAt",
                     "Предложить срок по Москве",
                     editDate(a.due_at),
-                    'type="datetime-local" required'
+                    'type="datetime-local" required',
                   ),
                   agree: "<p>" + date(a.extension_at) + " МСК</p>",
                   reject: "<p>Сохранится прежний срок.</p>",
@@ -745,7 +760,7 @@ export async function renderPage(t) {
                     e.dueAt && (e.dueAt += ":00+03:00"),
                     await u(r + "/action", { ...e, action: t, version: a.version }, "POST", n),
                     y("Заказ обновлён", url({ order: a.id }))
-                  )
+                  ),
                 );
               };
               {
@@ -769,7 +784,7 @@ export async function renderPage(t) {
                     a,
                     n,
                     s,
-                    i
+                    i,
                   ) {
                     const r = a.settlement,
                       o = r?.terms,
@@ -797,16 +812,19 @@ export async function renderPage(t) {
                           bank: "Банк",
                           card: "Номер карты",
                         },
-                        i = Object.entries(n.contacts).map(([e, t]) => [s[e], "telegram" === e ? "@" + t : t]);
+                        i = Object.entries(n.contacts).map(([e, t]) => [
+                          s[e],
+                          "telegram" === e ? "@" + t : t,
+                        ]);
                       t.modal(
                         "Реквизиты и контакты",
-                        `<div class="mk-secret stack"><p>Проверьте имя получателя и сумму в приложении банка.</p>\n                ${i.length ? i.map(([t, a], n) => `<dl class="mk-contact"><dt>${esc(t)}</dt><dd>${esc(a)}</dd></dl>${btn("mkCopyContact", "Скопировать", n, "text")}`).join("") + btn("mkCopyContact", "Скопировать реквизиты", "all") : "<p>Доступ отозван или ещё не предоставлен.</p>"}</div>`
+                        `<div class="mk-secret stack"><p>Проверьте имя получателя и сумму в приложении банка.</p>\n                ${i.length ? i.map(([t, a], n) => `<dl class="mk-contact"><dt>${esc(t)}</dt><dd>${esc(a)}</dd></dl>${btn("mkCopyContact", "Скопировать", n, "text")}`).join("") + btn("mkCopyContact", "Скопировать реквизиты", "all") : "<p>Доступ отозван или ещё не предоставлен.</p>"}</div>`,
                       );
                       $.mkCopyContact = async (e) => {
                         await navigator.clipboard.writeText(
                           "all" === e.dataset.id
                             ? i.map((e) => e.join(" · ")).join("\n")
-                            : i[+e.dataset.id]?.[1] || ""
+                            : i[+e.dataset.id]?.[1] || "",
                         );
                         t.toast("Скопировано");
                       };
@@ -822,7 +840,7 @@ export async function renderPage(t) {
                           await u(s + "/contacts", e, "PUT", a);
                           t.closeModal();
                           return i();
-                        }
+                        },
                       );
                       E();
                     };
@@ -833,7 +851,7 @@ export async function renderPage(t) {
                         "Отозвать",
                         async (e, a) => (
                           await u(s + "/contacts", { revoke: true }, "PUT", a), t.closeModal(), i()
-                        )
+                        ),
                       );
                     $.mkSettlement = (e) => {
                       const n = e.dataset.id;
@@ -842,20 +860,20 @@ export async function renderPage(t) {
                         (d = `<label>Порядок оплаты<select name="pattern">${Object.entries(O)
                           .map(([e, t]) => option(e, t, l?.pattern || o?.pattern || "after"))
                           .join(
-                            ""
+                            "",
                           )}</select></label>\n                <label>Способ расчёта<select name="method">${Object.entries(
-                          R
+                          R,
                         )
                           .map(([e, t]) => option(e, t, l?.method || o?.method || "sbp"))
                           .join(
-                            ""
+                            "",
                           )}</select></label>\n                ${text("advance", "Предоплата в рублях для частичной оплаты", l?.advance || o?.advance ? decimal(l?.advance || o.advance) : "", "inputmode=decimal")}\n                ${comment("Дополнительные условия", !1, l?.note || o?.note || "", "note")}<small>Реквизиты передавайте отдельно через «Поделиться данными».</small>`);
                       "proposeRefund" === n &&
                         (d = text(
                           "amount",
                           "Сумма возврата в рублях",
                           decimal(r.received),
-                          "inputmode=decimal required"
+                          "inputmode=decimal required",
                         ));
                       "paymentProblem" === n && (d = comment("Что произошло") + filesInput);
                       "withdrawMark" === n &&
@@ -873,7 +891,7 @@ export async function renderPage(t) {
                           await u(s + "/settlement", { ...e, action: n, version: a.version }, "POST", r),
                           t.closeModal(),
                           i()
-                        )
+                        ),
                       );
                     };
                     const d = r.transfers || [];
@@ -881,15 +899,15 @@ export async function renderPage(t) {
                       n
                         ? ""
                         : `<small>StudPulse не хранит деньги. Проверьте получателя и сумму в банке. Берегите банковские пароли и коды, избегайте подозрительных ссылок.</small>\n            <div class="mk-row">${btn("mkCopyAmount", "Скопировать сумму", "", "text")}${r.canReveal ? btn("mkReveal", "Показать реквизиты") : ""}\n            ${"cancelled" !== a.status ? btn("mkShare", "Поделиться данными") : ""}${r.canRevoke ? btn("mkRevoke", "Отозвать доступ", "", "text") : ""}</div>\n            <div class="mk-row">${Object.keys(
-                            r.actions
+                            r.actions,
                           )
                             .map((e) =>
                               btn(
                                 "mkSettlement",
                                 L[e],
                                 e,
-                                ["sent", "received", "acceptTerms", "startWork"].includes(e) ? "primary" : ""
-                              )
+                                ["sent", "received", "acceptTerms", "startWork"].includes(e) ? "primary" : "",
+                              ),
                             )
                             .join("")}</div>`
                     }\n        </section>`;
@@ -920,7 +938,7 @@ export async function renderPage(t) {
                           return `<h3>Рассмотрение обращения</h3>${s ? `<div class="mk-row">${s}</div>` : ""}<div class="mk-row">${a}\n            ${D("Предложить решение", "settlementNote", t.id)}\n            ${D("Написать заказчику", "message", t.id, t.customer_user_id)}${D("Написать исполнителю", "message", t.id, t.performer_user_id)}</div>\n            <details><summary>История действий</summary>${t.events.map((t) => `<p>${date(t.created_at)} · ${esc(labels[t.status] || t.status)} · ${esc(t.comment)}</p>`).join("")}</details>`;
                         })(a)
                       : btn("mkReport", "Пожаловаться на заказ", a.id, "text", 'data-kind="order"')
-                  }`
+                  }`,
                 );
               }
               if (l && matchMedia("(max-width:980px)").matches) {
@@ -933,7 +951,7 @@ export async function renderPage(t) {
                 link(
                   s ? "/market/admin?tab=disputes" : url({ view: m }),
                   icon("left") + (s ? "Споры" : sections[m][1]),
-                  "text-link"
+                  "text-link",
                 ) +
                 `<div class="mk-order"><div id="mk-order-detail">${d()}</div>${
                   a.chat
@@ -976,7 +994,7 @@ export async function renderPage(t) {
                                 .map((t) =>
                                   /^https?:\/\//i.test(t)
                                     ? `<a href="${esc(t)}" rel="noopener noreferrer nofollow" target="_blank">${esc(t)}</a>`
-                                    : esc(t)
+                                    : esc(t),
                                 )
                                 .join("");
                             return `<article class="mk-msg ${i ? "system" : n ? "mine" : ""}" id="mk-msg-${t.id}" data-seq="${t.seq}">\n                <small>${esc(events[t.event] || t.name || "СтудМаркет")}${s && t.recipient ? " · " + (t.recipient === a.customer_user_id ? "заказчику" : "исполнителю") : ""}</small>\n                ${null != t.reply ? `<blockquote>${esc(t.reply || "Вложение")}</blockquote>` : ""}\n                <p class="mk-body">${r}</p>${attachments(t.files)}\n                <footer>${date(t.created_at)}${n && !i ? `<span data-seen="${t.seq}">✓</span>` : ""}\n                ${s || t.recipient || (i && "result" !== t.event) ? "" : btn("mkReply", "Ответить", t.id, "text")}${!t.comment || (i && "result" !== t.event) ? "" : btn("mkCopy", "Копировать", t.id, "text")}</footer>\n            </article>`;
@@ -1047,7 +1065,7 @@ export async function renderPage(t) {
                             clearTimeout(l);
                             document.hidden || C();
                           },
-                          { signal: n }
+                          { signal: n },
                         );
                         window.addEventListener("online", () => C(), { signal: n });
                         n.addEventListener("abort", () => clearTimeout(l), { once: true });
@@ -1058,7 +1076,7 @@ export async function renderPage(t) {
                             const t = e.target;
                             "mk-thread" === t.id && t.scrollHeight - t.scrollTop - t.clientHeight < 40 && j();
                           },
-                          { capture: true, signal: n }
+                          { capture: true, signal: n },
                         );
                         $.mkEarlier = () => C(true);
                         $.mkLatest = () => {
@@ -1074,7 +1092,7 @@ export async function renderPage(t) {
                         };
                         $.mkCopy = async (e) => {
                           await navigator.clipboard.writeText(
-                            _("msg-" + e.dataset.id).querySelector("p").textContent
+                            _("msg-" + e.dataset.id).querySelector("p").textContent,
                           );
                           t.toast("Скопировано");
                         };
@@ -1105,7 +1123,7 @@ export async function renderPage(t) {
                         });
                         return box(
                           `<div class="mk-line"><strong>${s ? "Переписка" : esc(o?.name)}</strong><small id="mk-presence"></small></div>\n            <div class="mk-row"><div id="mk-earlier" hidden>${btn("mkEarlier", "Показать предыдущие")}</div>\n            <div id="mk-latest" hidden>${btn("mkLatest", "К новым сообщениям")}</div></div>\n            <div class="mk-thread" id="mk-thread" role="log" aria-label="Переписка"></div>\n            ${s ? "" : `<form class="stack" data-form="mkMessage">\n            <div id="mk-reply" hidden><span id="mk-quote"></span>${btn("mkReply", "Отмена", "", "text")}</div>\n            <textarea rows="2" name="comment" id="mk-message" maxlength="6000" aria-label="Сообщение" placeholder="Напишите сообщение…"></textarea>\n            <div class="mk-row">${filesInput}${submit(icon("send") + "Отправить")}</div></form>`}`,
-                          "mk-chat"
+                          "mk-chat",
                         );
                       })(a, s, o)
                     : ""
@@ -1122,9 +1140,9 @@ export async function renderPage(t) {
                       o === c
                         ? link(url({ view: "settings" }), "Настройки")
                         : heart(t, "person") +
-                            btn("mkReport", "Пожаловаться", t.id, "text", 'data-kind="person"')
+                            btn("mkReport", "Пожаловаться", t.id, "text", 'data-kind="person"'),
                     ) +
-                      `<div class="mk-row">${tag("★ " + (t.rating || "Нет оценок"))}${tag("Завершено работ · " + t.completed)}${tag("Отзывы · " + t.review_count)}</div><small>${t.registered_at ? "В СтудМаркете с " + date(t.registered_at) : ""}</small>`
+                      `<div class="mk-row">${tag("★ " + (t.rating || "Нет оценок"))}${tag("Завершено работ · " + t.completed)}${tag("Отзывы · " + t.review_count)}</div><small>${t.registered_at ? "В СтудМаркете с " + date(t.registered_at) : ""}</small>`,
                   ) +
                   "<h2>Активные объявления</h2>" +
                   (t.services.items.length ? P(t.services, "services") : empty("Пока нет объявлений")) +
@@ -1133,8 +1151,8 @@ export async function renderPage(t) {
                     .map((t) =>
                       box(
                         line("★".repeat(t.rating) + " · " + esc(t.name), date(t.created_at)) +
-                          `<p class="mk-body">${esc(t.comment)}</p>${btn("mkReport", "Пожаловаться", t.id, "text", 'data-kind="review"')}`
-                      )
+                          `<p class="mk-body">${esc(t.comment)}</p>${btn("mkReport", "Пожаловаться", t.id, "text", 'data-kind="review"')}`,
+                      ),
                     )
                     .join("") || empty("Пока нет отзывов")) +
                   x(t.reviews)
@@ -1175,19 +1193,19 @@ export async function renderPage(t) {
                           0,
                           0,
                           448,
-                          448
+                          448,
                         );
                         const i = new FormData();
                         return (
                           i.set(
                             "file",
                             await new Promise((e) => n.toBlob(e, "image/jpeg", 0.86)),
-                            "avatar.jpg"
+                            "avatar.jpg",
                           ),
                           await t.api("/profile/avatar", { method: "POST", body: i }),
                           y("Фото обновлено")
                         );
-                      }
+                      },
                     );
                   $.mkEditContacts = () => q(!h.profileReady);
                   $.mkClearContacts = () =>
@@ -1195,7 +1213,7 @@ export async function renderPage(t) {
                       "Удалить данные",
                       "<p>Контакты удалятся, доступ к ним во всех заказах будет отозван. История заказов останется.</p>",
                       "Удалить",
-                      async (e, t) => (await u("/market/settings", {}, "DELETE", t), y("Данные удалены"))
+                      async (e, t) => (await u("/market/settings", {}, "DELETE", t), y("Данные удалены")),
                     );
                   return `<div class="mk-split">${box(`<h2>Профиль</h2>${person(e.person)}${btn("mkAvatar", "Изменить фото")}\n            ${link("/settings", "Настроить уведомления", "text-link")}`)}\n            ${box(`<h2>Контакты и приватность</h2><p>Телефон, Telegram и данные СБП доступны в конкретном заказе только с вашего согласия.</p>\n            <div class="mk-row">${btn("mkEditContacts", e.configured ? "Изменить контакты" : "Заполнить профиль", "", "primary")}\n            ${e.configured ? btn("mkClearContacts", "Удалить контактные данные", "", "text") : ""}</div>\n            <small>StudPulse не проверяет номер по SMS. Номер карты можно передать отдельно в заказе.</small>\n            ${link("/legal/terms", "Правила использования", "text-link")}${link("/legal/privacy", "Конфиденциальность", "text-link")}`)}</div>`;
                 })()
@@ -1203,7 +1221,7 @@ export async function renderPage(t) {
                 ? (async function () {
                     const t = "messages" === m,
                       a = await p(
-                        url({ chats: t ? "1" : "", role: s.role, page: s.page, status: s.status }, "/orders")
+                        url({ chats: t ? "1" : "", role: s.role, page: s.page, status: s.status }, "/orders"),
                       );
                     return (
                       `<div class="mk-row">${[
@@ -1212,7 +1230,11 @@ export async function renderPage(t) {
                         ["performer", "Я исполнитель"],
                       ]
                         .map(([e, t]) =>
-                          link(url({ view: m, role: e }), t, "btn " + ((s.role || "") === e ? "primary" : ""))
+                          link(
+                            url({ view: m, role: e }),
+                            t,
+                            "btn " + ((s.role || "") === e ? "primary" : ""),
+                          ),
                         )
                         .join("")}</div>` +
                       (a.items
@@ -1225,13 +1247,13 @@ export async function renderPage(t) {
                           return link(
                             s,
                             `<div class="stack"><strong>${esc(t ? n : a.title)}</strong>\n                <small>${esc(t ? a.title : n || "Нет исполнителя")} · № ${esc(a.id.slice(0, 8))}</small>\n                ${t ? `<span>${esc(a.last_message || "Вложение")}</span>` : tag(a.status)}</div>\n                <div class="stack">${t ? `<small>${date(a.last_at)}</small>${a.unread ? tag(String(a.unread)) : ""}` : `<strong>${money(a.price)}</strong><small>${date(a.due_at)}</small>`}</div>`,
-                            "card card-pad mk-order-row"
+                            "card card-pad mk-order-row",
                           );
                         })
                         .join("") ||
                         empty(
                           t ? "Пока нет сообщений" : "Пока нет заказов",
-                          t ? "Здесь появятся чаты заказов." : "Найдите задание или услугу в каталоге."
+                          t ? "Здесь появятся чаты заказов." : "Найдите задание или услугу в каталоге.",
                         )) +
                       x(a)
                     );
@@ -1239,7 +1261,9 @@ export async function renderPage(t) {
                 : (async function () {
                     const t = "mine" === m,
                       a = "favorites" === m,
-                      i = t ? ["listings", "Объявления", "Отклики"] : ["listings", "Объявления", "Исполнители"],
+                      i = t
+                        ? ["listings", "Объявления", "Отклики"]
+                        : ["listings", "Объявления", "Исполнители"],
                       r = "other" === s.tab,
                       o =
                         t || a
@@ -1259,8 +1283,8 @@ export async function renderPage(t) {
                                 ? line(esc(a.title), tag(a.state)) +
                                     esc(a.comment) +
                                     ("active" === a.state ? btn("mkWithdraw", "Отозвать", a.id) : "")
-                                : line(person(a), heart({ ...a, favorite: true }, "person"))
-                            )
+                                : line(person(a), heart({ ...a, favorite: true }, "person")),
+                            ),
                           )
                           .join("") || empty("Пока пусто")) +
                         x(a)
@@ -1274,7 +1298,7 @@ export async function renderPage(t) {
                         const e = document.querySelector(".mk-catalog-filters");
                         e && l.matches && (e.open = true);
                       },
-                      { signal: n }
+                      { signal: n },
                     );
                     const d = k,
                       c = v ?? (await p(url(d, "/listings"))),
@@ -1286,7 +1310,7 @@ export async function renderPage(t) {
                       ]
                         .map(([e, t]) => option(e, t, d.sort))
                         .join(
-                          ""
+                          "",
                         )}</select>\n            <input name="min" inputmode="decimal" aria-label="Минимальная цена" placeholder="От, ₽" value="${esc(d.min)}">\n            <input name="max" inputmode="decimal" aria-label="Максимальная цена" placeholder="До, ₽" value="${esc(d.max)}"></div></details>\n            ${Object.keys(s).some((e) => "view" !== e) ? link(url({ view: m }), "Сбросить фильтры", "text-link") : ""}</form>`;
                     return o + (t || a ? "" : g) + P(c);
                   })())}</div>`

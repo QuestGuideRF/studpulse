@@ -1,38 +1,40 @@
 const drawShell = "/assets/draw/shell.html",
   drawCore = [
     drawShell,
-    "/assets/js/upload-parts.js?v=12",
+    "/assets/draw/vendor/pdf-lib.js",
+    "/assets/draw/vendor/jszip.js",
+    "/assets/js/upload-parts.js?v=13",
     "/assets/js/pdf-engine.js?v=5",
     ...[
       "js/core/binary.js?v=6",
       "css/app.css?v=128",
       "vendor/js-sha256-0.11.1/sha256.min.js",
-      "js/main.js?v=152",
+      "js/main.js?v=153",
       "js/core/model.js?v=121",
       "js/engine/geometry.js?v=123",
-      "js/engine/render.js?v=125",
-      "js/engine/surface.js?v=131",
-      "js/engine/pages.js?v=131",
+      "js/engine/render.js?v=126",
+      "js/engine/surface.js?v=132",
+      "js/engine/pages.js?v=132",
       "js/engine/handwriting.js?v=118",
-      "js/engine/writing.js?v=141",
-      "js/ui/handwriting.js?v=135",
-      "js/export/files.js?v=142",
+      "js/engine/writing.js?v=142",
+      "js/ui/handwriting.js?v=136",
+      "js/export/files.js?v=143",
       "js/export/zip.js?v=121",
       "js/export/raster-pdf.js?v=119",
-      "js/storage/db.js?v=135",
+      "js/storage/db.js?v=136",
       "js/storage/ink.js?v=119",
-      "js/sync/drive.js?v=148",
-      "js/sync/merge.js?v=136",
-      "js/sync/server.js?v=144",
-      "js/sync/uploads.js?v=24",
+      "js/sync/drive.js?v=149",
+      "js/sync/merge.js?v=137",
+      "js/sync/server.js?v=145",
+      "js/sync/uploads.js?v=25",
       "js/sync/jobs.js?v=121",
       "js/ui/dom.js?v=118",
-      "js/ui/editor.js?v=146",
+      "js/ui/editor.js?v=147",
       "js/ui/fields.js?v=118",
-      "js/ui/library.js?v=141",
+      "js/ui/library.js?v=142",
       "js/ui/sync-indicator.js?v=127",
-      "js/ui/objects.js?v=142",
-      "js/workers/archive-worker.js?v=142",
+      "js/ui/objects.js?v=143",
+      "js/workers/archive-worker.js?v=143",
       "fonts/caveat-cyrillic.woff2?v=2",
       "fonts/caveat-latin.woff2?v=2",
       "fonts/manrope-cyrillic-400.woff2?v=2",
@@ -47,13 +49,13 @@ const drawShell = "/assets/draw/shell.html",
     ["/assets/vendor/pdfjs-6.5.438/", "studpulse-pdfjs-6.5.438-2"],
     ["/assets/vendor/maplibre-6.18.0/", "studpulse-maplibre-6.18.0"],
   ]),
-  shellCache = "studpulse-shell-v132-3",
+  shellCache = "studpulse-shell-v133-1",
   icon192 = "/icons/icon-192.png",
   shellAssets = [
     "/offline-shell.html",
     // Сеть может пропасть между получением HTML и запуском модуля приложения.
     "/runtime-config.js",
-    "/assets/js/app.js?v=191",
+    "/assets/js/app.js?v=192",
     "/assets/js/api.js?v=130",
     "/assets/js/pages-account.js?v=143",
     "/assets/js/offline-shell.js?v=125",
@@ -82,18 +84,29 @@ async function installResources(cache, urls) {
       existing?.ok && "opaque" !== existing.type
         ? await cache.put(url, existing)
         : requests.push(new Request(url, { cache: "reload" }));
-    })
+    }),
   );
   requests.length && (await cache.addAll(requests));
 }
 let warmingDraw;
 function warmDraw(cache) {
   return (warmingDraw ??= (async () => {
-    (await cache.match(drawReady)) ||
-      (await installResources(cache, drawCore), await cache.put(drawReady, new Response("ready")));
-  })().catch((error) => {
+    const pdfCache = await caches.open(optionalLibraries.get("/assets/vendor/pdfjs-6.5.438/"));
+    const pdfScripts = ["/assets/vendor/pdfjs-6.5.438/pdf.js", "/assets/vendor/pdfjs-6.5.438/pdf.worker.js"];
+    if (await cache.match(drawReady)) {
+      const libraries = await Promise.all([
+        cache.match("/assets/draw/vendor/pdf-lib.js"),
+        cache.match("/assets/draw/vendor/jszip.js"),
+        ...pdfScripts.map((file) => pdfCache.match(file)),
+      ]);
+      if (libraries.every((response) => response?.ok)) return;
+      await cache.delete(drawReady);
+    }
+    await installResources(cache, drawCore);
+    await installResources(pdfCache, pdfScripts);
+    await cache.put(drawReady, new Response("ready"));
+  })().finally(() => {
     warmingDraw = null;
-    throw error;
   }));
 }
 async function cachedAsset(request, cacheName, refresh = false) {
@@ -105,7 +118,7 @@ async function cachedAsset(request, cacheName, refresh = false) {
   try {
     const e = await fetch(
       request,
-      refresh ? { cache: "no-cache" } : cacheName === "studpulse-pdfjs-6.5.438-2" ? { cache: "reload" } : {}
+      refresh ? { cache: "no-cache" } : cacheName === "studpulse-pdfjs-6.5.438-2" ? { cache: "reload" } : {},
     );
     e.ok && (await cache.put(request, e.clone()).catch(() => {}));
     return e;
@@ -140,7 +153,7 @@ self.addEventListener("message", (event) => {
       caches
         .open(shellCache)
         .then(warmDraw)
-        .catch(() => {})
+        .catch(() => {}),
     );
 });
 self.addEventListener("install", (event) =>
@@ -150,8 +163,8 @@ self.addEventListener("install", (event) =>
         cache = await caches.open(shellCache);
       await installResources(cache, shellAssets);
       previousDraw && (await warmDraw(cache));
-    })()
-  )
+    })(),
+  ),
 );
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -164,12 +177,12 @@ self.addEventListener("activate", (event) => {
               key.startsWith("studpulse-shell-")
                 ? key !== shellCache
                 : (key.startsWith("studpulse-pdfjs-") || key.startsWith("studpulse-maplibre-")) &&
-                  ![...optionalLibraries.values()].includes(key)
+                  ![...optionalLibraries.values()].includes(key),
             )
-            .map((key) => caches.delete(key))
-        )
+            .map((key) => caches.delete(key)),
+        ),
       )
-      .then(() => self.clients.claim())
+      .then(() => self.clients.claim()),
   );
 });
 self.addEventListener("fetch", (event) => {
@@ -194,7 +207,7 @@ self.addEventListener("fetch", (event) => {
         caches
           .open(shellCache)
           .then(warmDraw)
-          .catch(() => {})
+          .catch(() => {}),
       );
     event.respondWith(navigate(request, t));
   } else
@@ -228,7 +241,7 @@ self.addEventListener("notificationclick", (event) => {
       if (!client) return self.clients.openWindow(url);
       await client.navigate(url);
       return client.focus();
-    })()
+    })(),
   );
 });
 self.addEventListener("sync", (event) => {
@@ -239,13 +252,11 @@ self.addEventListener("sync", (event) => {
         .then((windows) =>
           windows
             .filter((client) => "/notes" === new URL(client.url).pathname)
-            .forEach((client) => client.postMessage({ type: "draw-sync" }))
-        )
+            .forEach((client) => client.postMessage({ type: "draw-sync" })),
+        ),
     );
 });
-
 let deliveryQueue = Promise.resolve();
-
 async function showNotice(notice) {
   const id = /^[0-9a-f-]{36}$/i.test(notice.id || "") ? notice.id : "";
   const type = notice.type || "";

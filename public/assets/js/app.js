@@ -225,7 +225,7 @@ function applyPreferences(settings) {
     try {
       localStorage.setItem(
         "sp-appearance",
-        JSON.stringify({ theme: settings.theme, accent: settings.accent, neon: settings.neon })
+        JSON.stringify({ theme: settings.theme, accent: settings.accent, neon: settings.neon }),
       );
     } catch {}
   }
@@ -273,7 +273,7 @@ function menuItems() {
         (!(appState.settings?.hiddenMenu || []).includes(e) ||
           ["schedule", "settings", "notifications", "mail"].includes(e)) &&
         ("bars" !== e || appState.user?.barsConnected) &&
-        ("market" !== e || appState.user?.universityIdentityVerified)
+        ("market" !== e || appState.user?.universityIdentityVerified),
   );
 }
 function managesJournal(user) {
@@ -284,7 +284,7 @@ function menuLink(section, compact = false) {
     active = section === currentSection || ("library" === section && "materials" === currentSection),
     i = esc(
       (compact && { homework: "Задания", attendance: "Пропуски", bars: "БАРС" }[section]) ||
-        pageTitles[section]
+        pageTitles[section],
     ),
     s = ["mail", "notifications"].includes(section)
       ? `<span class="nav-unread-count" data-unread="${section}" hidden></span>`
@@ -325,12 +325,12 @@ function renderMenu(force = false) {
     .filter((e) => i.includes(e))
     .map((e) => menuLink(e))
     .join(
-      ""
+      "",
     )}</nav></aside><div class="workspace"><div id="offline-status" ${navigator.onLine ? "hidden" : ""} class="offline-banner">Офлайн · публикация изменений недоступна</div><main id="main" class="main" tabindex="-1"><div id="page">${loading}</div></main></div><nav class="mobile-nav" aria-label="Основное меню">${menu
     .filter((e) => s.includes(e))
     .map((e) => menuLink(e, true))
     .join(
-      ""
+      "",
     )}<button data-action="mobileMenu" aria-label="Все разделы">${icon("menu")}<span>Ещё</span><span class="notification-count mobile-more-count" data-unread="notifications" hidden></span></button></nav>`;
   if (force) {
     const e = document.createElement("template");
@@ -361,7 +361,7 @@ function bindCommonActions(ctx) {
     t >= 0 && e.includes("settings") && (e.splice(t, 1), e.splice(e.indexOf("settings"), 0, "market"));
     showModal(
       "Моё пространство",
-      `<nav class="nav-list">${e.map((e) => menuLink(e)).join("")}</nav><div class="rule"></div><button class="btn wide danger" data-action="logout">${icon("logout")}Выйти</button>`
+      `<nav class="nav-list">${e.map((e) => menuLink(e)).join("")}</nav><div class="rule"></div><button class="btn wide danger" data-action="logout">${icon("logout")}Выйти</button>`,
     );
     renderUnreadCounts();
   };
@@ -414,7 +414,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
           onFallback: () => {
             ctx.offlineData = true;
           },
-        }
+        },
       ),
     state: appState,
     sectionNames: pageTitles,
@@ -451,7 +451,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
       t = publicPage
         ? "./pages-account.js?v=143"
         : "/market" === path || "/market/admin" === path
-          ? "./pages-market.js?v=30"
+          ? "./pages-market.js?v=31"
           : "/notifications" === path
             ? "./pages-notifications.js?v=127"
             : "/mail" === path
@@ -462,7 +462,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
                   ? "./campus-map.js?v=124"
                   : ["/schedule", "/grades", "/bars", "/rating", "/attendance"].includes(path) ||
                       /^\/(subjects|teachers|rooms)\//.test(path)
-                    ? "./pages-study.js?v=162"
+                    ? "./pages-study.js?v=163"
                     : path.startsWith("/headman")
                       ? "./pages-journal.js?v=124"
                       : path.startsWith("/settings")
@@ -569,7 +569,7 @@ async function refreshSession(e = true) {
     await networkFirst(
       `/schedule?from=${s}&to=${o}`,
       { revalidate: e },
-      { owner: a, load: readCachedData, save: saveCachedData }
+      { owner: a, load: readCachedData, save: saveCachedData },
     );
   })()
     .catch(() => {})
@@ -666,11 +666,12 @@ for (const e of ["online", "offline"])
       : "/schedule" === location.pathname && renderPage();
   });
 function openSavedPage() {
-  const target = location.pathname === "/offline"
-    ? history.state?.offlineTarget
-    : ["/", "/login"].includes(location.pathname) || location.pathname.startsWith("//")
-      ? null
-      : location.pathname + location.search + location.hash;
+  const target =
+    location.pathname === "/offline"
+      ? history.state?.offlineTarget
+      : ["/", "/login"].includes(location.pathname) || location.pathname.startsWith("//")
+        ? null
+        : location.pathname + location.search + location.hash;
   appState.user = null;
   history.replaceState({ offlineTarget: target }, "", "/offline" + location.search);
   return renderPage();
@@ -747,7 +748,7 @@ async function bootstrap() {
     ? history.replaceState(
         {},
         "",
-        appState.user ? history.state?.offlineTarget || "/schedule" + location.search : "/login"
+        appState.user ? history.state?.offlineTarget || "/schedule" + location.search : "/login",
       )
     : "/" === location.pathname && history.replaceState({}, "", appState.user ? "/schedule" : "/login");
   await renderPage({ initialSettings: e });

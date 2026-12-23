@@ -52,9 +52,12 @@ export async function renderPage(ctx, path) {
       const params = new URLSearchParams(location.search),
         requestedDate = params.get("date"),
         requestedDay = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate ?? "")
-          ? new Date(requestedDate + "T12:00:00+03:00") : null,
-        date = requestedDay && Number.isFinite(requestedDay.getTime()) && dayKey(requestedDay) === requestedDate
-          ? requestedDate : dayKey(),
+          ? new Date(requestedDate + "T12:00:00+03:00")
+          : null,
+        date =
+          requestedDay && Number.isFinite(requestedDay.getTime()) && dayKey(requestedDay) === requestedDate
+            ? requestedDate
+            : dayKey(),
         today = dayKey(),
         days = weekDays(date),
         goToDay = (t) => ctx.navigate(`/schedule?date=${t}`),
@@ -160,7 +163,7 @@ export async function renderPage(ctx, path) {
       <div class="row">${a.official_room_code ? (m ? esc(a.official_room_code) : ruzRoomLink(a.official_room_code)) : ""}${m ? esc(a.teacher_name) : lessonTeacherButton(a)}</div>
       ${m ? "" : lessonMaterialsButton(a)}
       ${m ? "" : drawLessonLink(a)}
-    </div>`
+    </div>`,
           );
       };
       ctx.onChange = (t) => {
@@ -175,7 +178,10 @@ export async function renderPage(ctx, path) {
           a && ctx.actions.lessonDetails({ dataset: { value: a.dataset.lessonCard } });
         };
         let o = [...container.querySelectorAll("[data-lesson-card]")];
+        let tick;
         const r = () => {
+          clearTimeout(tick);
+          if (document.hidden || !ctx.isCurrent()) return;
           const e = Date.now();
           for (const t of o) {
             const a = byId.get(t.dataset.lessonCard),
@@ -193,6 +199,11 @@ export async function renderPage(ctx, path) {
           t &&
             byId.has(t.dataset.lessonTiming) &&
             (t.textContent = lessonCountdown(byId.get(t.dataset.lessonTiming), e));
+          if (date === dayKey() && o.length) tick = setTimeout(r, 1000);
+          else if (date > dayKey() && o.length) {
+            const midnight = new Date(date + "T00:00:00+03:00").getTime();
+            tick = setTimeout(r, Math.min(86400000, Math.max(1000, midnight - e)));
+          }
         };
         let pendingWeek;
         r();
@@ -262,12 +273,13 @@ export async function renderPage(ctx, path) {
           if (cached) applyWeek(cached.data, false, request);
         });
         const resume = () => {
+          r();
           if (!navigator.onLine || document.hidden || !ctx.isCurrent()) return;
           if (m) return ctx.refresh();
           ctx.refreshSchedule().catch(() => {});
         };
         document.addEventListener("visibilitychange", resume);
-        const v = setInterval(r, 1e3);
+
         container.addEventListener("click", n);
         let touchStart = null;
         const f = (e) => {
@@ -292,7 +304,7 @@ export async function renderPage(ctx, path) {
         ctx.cleanup = () => {
           stopWatching();
           document.removeEventListener("visibilitychange", resume);
-          clearInterval(v);
+          clearTimeout(tick);
           document.removeEventListener("close", flushWeek, true);
           container.removeEventListener("click", n);
           document.removeEventListener("keydown", b);
@@ -316,7 +328,7 @@ export async function renderPage(ctx, path) {
                     "Расписание недоступно",
                     p,
                     "schedule",
-                    '<a class="btn" href="https://ts.mpei.ru/ruz/main" target="_blank" rel="noreferrer">Открыть РУЗ МЭИ</a>'
+                    '<a class="btn" href="https://ts.mpei.ru/ruz/main" target="_blank" rel="noreferrer">Открыть РУЗ МЭИ</a>',
                   )
                 : blocked("Расписание")
             : empty(v ? "Дата вне сохранённого расписания" : "Нет сохранённых данных", "", "wifi"),
@@ -335,7 +347,7 @@ export async function renderPage(ctx, path) {
       <span class="schedule-shortcut schedule-week-number" role="img" aria-label="${weekNumber}-я учебная неделя" title="${weekNumber}-я учебная неделя"><strong>${weekNumber}</strong></span>
       ${m ? "" : `<a class="schedule-shortcut" href="/map">${icon("map")}<span>Карта</span></a>`}
 
-    `
+    `,
     )}
     ${m ? `<div class="notice neutral mb">${icon("wifi")}<span>Офлайн · сохранённые данные${h ? ` · Последняя синхронизация ${esc(formatDate(h, { hour: "2-digit", minute: "2-digit" }))}` : ""}</span></div>` : ""}
     <div class="schedule-days">
@@ -410,11 +422,11 @@ export async function renderPage(ctx, path) {
                 homework: "Задания",
                 materials: "Материалы",
                 notes: "Блокноты",
-              }
+              },
             )
               .map(
                 ([e, a]) =>
-                  `<a class="tab ${e === s ? "active" : ""}" href="${"notes" === e ? "/notes?subject=" + t : "/subjects/" + t + "?tab=" + e}" ${e === s ? 'aria-current="page"' : ""}>${a}</a>`
+                  `<a class="tab ${e === s ? "active" : ""}" href="${"notes" === e ? "/notes?subject=" + t : "/subjects/" + t + "?tab=" + e}" ${e === s ? 'aria-current="page"' : ""}>${a}</a>`,
               )
               .join("")}</nav></div>${n}`;
           })(ctx, path.split("/")[2])
