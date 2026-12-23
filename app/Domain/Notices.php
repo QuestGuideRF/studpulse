@@ -404,30 +404,52 @@ final class Notices
             $byRecipient[$notice[0]][$notice[4]] = $notice;
         }
         $inserted = 0;
-        foreach (array_chunk($recipients, 250) as $batch) {
+        // Небольшие пакеты ограничивают время блокировки и размер дерева диапазонов MySQL.
+        foreach (array_chunk($recipients, 64) as $batch) {
             $parameters = implode(',', array_fill(0, count($batch), '?'));
-            $inserted += DB::transaction(static function () use ($batch, $parameters, $byRecipient): int {
-                $keys = [];
-                foreach ($batch as $user) {
-                    $keys += $byRecipient[$user] ?? [];
+            $lookups = [];
+            foreach ($batch as $user) {
+                foreach ($byRecipient[$user] ?? [] as $key => $_) {
+                    $prefix = strtr($key, ['!' => '!!', '%' => '!%', '_' => '!_']);
+                    $lookups[] = [$user, $key, $prefix . ':%'];
                 }
-                $keys = array_keys($keys);
-                $activeKeys = $keys ? " OR SUBSTRING_INDEX(dedupe_key,':',4) IN (" . implode(',', array_fill(0, count($keys), '?')) . ')' : '';
-                $current = DB::all(
-                    "SELECT id,recipient_user_id,dedupe_key,title,body,related_id,expires_at,deleted_at FROM notifications
-                    WHERE type='control_reminder' AND recipient_user_id IN ($parameters)
-                    AND (created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)$activeKeys)
-                    ORDER BY deleted_at IS NULL,CHAR_LENGTH(dedupe_key),id FOR UPDATE",
-                    [...$batch, ...$keys]
-                );
+            }
+            $inserted += DB::transaction(static function () use ($batch, $parameters, $byRecipient, $lookups): int {
+                $select = "SELECT id,recipient_user_id,dedupe_key,title,body,related_id,expires_at,deleted_at
+                    FROM notifications WHERE type='control_reminder'";
+                $recent = 'DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)';
+                $current = DB::all("$select AND recipient_user_id IN ($parameters)
+                    AND created_at >= $recent FOR UPDATE", $batch);
+                // Каждому получателю соответствуют только его ключи. Два независимых IN дают
+                // декартово произведение диапазонов. В старом формате после ключа шло время.
+                foreach (array_chunk($lookups, 64) as $part) {
+                    $range = "(recipient_user_id=? AND (dedupe_key=? OR dedupe_key LIKE ? ESCAPE '!'))";
+                    $ranges = implode(' OR ', array_fill(0, count($part), $range));
+                    $older = DB::all("$select AND created_at < $recent AND ($ranges) FOR UPDATE", array_merge(...$part));
+                    array_push($current, ...$older);
+                }
+                // Пока запрашивали историю, запись могла пересечь границу суток.
+                $current = array_column($current, null, 'id');
+                // Удалённая запись приоритетнее активной, точный ключ приоритетнее старого.
+                // Выбираем одну запись за линейный проход без сортировки под блокировкой.
+                $winner = [];
+                foreach ($current as $index => $row) {
+                    $user = $row['recipient_user_id'];
+                    $key = implode(':', array_slice(explode(':', $row['dedupe_key'], 5), 0, 4));
+                    $current[$index]['base'] = $key;
+                    $rank = [$row['deleted_at'] === null, strlen($row['dedupe_key']), $row['id']];
+                    if (!isset($winner[$user][$key]) || $rank < $winner[$user][$key]) {
+                        $winner[$user][$key] = $rank;
+                    }
+                }
                 $pending = $expired = [];
                 $now = gmdate('Y-m-d H:i:s');
                 foreach ($current as $row) {
                     // Сохраняем ID и историю доставки прежнего напоминания с временем пары в ключе.
-                    $key = implode(':', array_slice(explode(':', $row['dedupe_key'], 5), 0, 4));
+                    $key = $row['base'];
                     $user = $row['recipient_user_id'];
                     $candidate = $byRecipient[$user][$key] ?? null;
-                    if ($candidate !== null) {
+                    if ($candidate !== null && $winner[$user][$key][2] === $row['id']) {
                         unset($byRecipient[$user][$key]);
                         if ($row['deleted_at'] !== null) {
                             continue;
