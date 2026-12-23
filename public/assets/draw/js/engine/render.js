@@ -25,6 +25,31 @@ function traceSpline(e, t) {
   spline(t, (t, o) => e.quadraticCurveTo(t[0], t[1], o[0], o[1]));
   e.lineTo(t.at(-1)[0], t.at(-1)[1]);
 }
+// Кривая до последнего подтверждённого отрезка неизменна. Один stroke на
+// весь путь сохраняет прозрачность в местах самопересечения маркера.
+function liveSpline(points, input) {
+  if (!input || input.projected || input.finished || typeof Path2D !== "function" || points.length < 32)
+    return null;
+  if (!input.curve || input.curveNext >= points.length) {
+    input.curve = new Path2D();
+    input.curve.moveTo(points[0][0], points[0][1]);
+    input.curveNext = 1;
+  }
+  const last = points.length - 1;
+  for (; input.curveNext < last - (input.previewTail ? 1 : 0); input.curveNext++) {
+    const a = points[input.curveNext],
+      b = points[input.curveNext + 1];
+    input.curve.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  }
+  const path = new Path2D(input.curve);
+  if (input.curveNext < last) {
+    const a = points[last - 1],
+      b = points[last];
+    path.quadraticCurveTo(a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  }
+  path.lineTo(points[last][0], points[last][1]);
+  return path;
+}
 function penWidth(e, t) {
   const o = e[2] ?? 0.5,
     i = Math.hypot(e[3] ?? 0, e[4] ?? 0),
@@ -49,21 +74,29 @@ function drawStroke(e, t, o, i = "pen", n) {
     1 === t.length)
   ) {
     e.beginPath();
-    e.arc(t[0][0], t[0][1], Math.max(0.2, ("marker" === i ? o.width : penWidth(t[0], o)) / 2), 0, 2 * Math.PI);
+    e.arc(
+      t[0][0],
+      t[0][1],
+      Math.max(0.2, ("marker" === i ? o.width : penWidth(t[0], o)) / 2),
+      0,
+      2 * Math.PI,
+    );
     return void e.fill();
   }
   if ("marker" === i || ["dashed", "dashdot", "straight"].includes(o.kind)) {
     "dashed" === o.kind && e.setLineDash([2.2 * o.width, 2 * o.width]);
     "dashdot" === o.kind && e.setLineDash([3 * o.width, 1.6 * o.width, 0.25 * o.width, 1.6 * o.width]);
-    "realistic" === o.kind &&
-      ((e.globalAlpha = 0.7 * o.opacity),
-      (e.lineWidth = o.width),
-      traceSpline(e, t),
-      e.stroke(),
-      (e.globalAlpha = 0.49 * o.opacity));
-    e.lineWidth = o.width * ("realistic" === o.kind ? 0.66 : 1);
-    traceSpline(e, t);
-    return void e.stroke();
+    const path = liveSpline(t, n);
+    if (!path) traceSpline(e, t);
+    if (o.kind === "realistic") {
+      e.globalAlpha = 0.7 * o.opacity;
+      e.lineWidth = o.width;
+      path ? e.stroke(path) : e.stroke();
+      e.globalAlpha = 0.49 * o.opacity;
+    }
+    e.lineWidth = o.width * (o.kind === "realistic" ? 0.66 : 1);
+    path ? e.stroke(path) : e.stroke();
+    return;
   }
   const l = 4 * t.length;
   let a = 0,
@@ -73,7 +106,7 @@ function drawStroke(e, t, o, i = "pen", n) {
       !n.projected &&
       n.count <= t.length &&
       r &&
-      (a = n.count === t.length ? n.count : Math.max(0, n.count - 1)),
+      (a = n.count === t.length && !n.hadTail ? n.count : Math.max(0, n.count - 1)),
     !r || l > r.length)
   ) {
     const e = new Float64Array(Math.max(128, 2 * l));
@@ -81,7 +114,10 @@ function drawStroke(e, t, o, i = "pen", n) {
     r = e;
     n ? (n.contour = r) : r.length <= 65536 && (scratch = r);
   }
-  n && (n.count = t.length);
+  if (n) {
+    n.hadTail = !!n.previewTail;
+    n.count = t.length - Number(n.hadTail);
+  }
   for (let e = a; e < t.length; e++) {
     const i = t[e],
       n = t[e - 1] ?? i,
@@ -105,7 +141,7 @@ function drawStroke(e, t, o, i = "pen", n) {
   if (s) {
     for (
       (!n.prefix || n.prefixEnd > a - 1) && ((n.prefix = new Path2D()), (n.prefixEnd = 0));
-      n.prefixEnd + 256 < t.length - 1;
+      n.prefixEnd + 256 < t.length - (n.previewTail ? 2 : 1);
 
     ) {
       contourSection(n.prefix, r, n.prefixEnd, n.prefixEnd + 256);
@@ -151,7 +187,7 @@ function drawShape(e, t) {
       Math.max(0.1, (c - s) / 2),
       0,
       0,
-      2 * Math.PI
+      2 * Math.PI,
     );
   else if ("curve" === i && void 0 === t.bend) traceSpline(e, n);
   else if ("curve" === i) {
@@ -243,7 +279,7 @@ function drawTable(e, t, o) {
           h
             ? paintWritingLine(e, o, i + n * f + h.cellPad, c + h.baseline + l * r, h, l, d)
             : paintLine(e, o, i + n * f + 4, c + (l + 1) * r, t, l);
-        })
+        }),
       );
       c += o.height;
     }
@@ -272,7 +308,7 @@ function drawTable(e, t, o) {
   r.forEach((t, o) =>
     t.forEach((t, l) => {
       t && e.fillText(t, i + l * s + 5, n + o * f + f / 2, Math.max(1, s - 10));
-    })
+    }),
   );
 }
 export function drawObject(e, t, o = {}, i) {
@@ -317,6 +353,21 @@ export function drawObject(e, t, o = {}, i) {
   }
   e.restore();
 }
+// Для фоновых растров с изображениями и шрифтами нужен Canvas документа.
+// Уступаем ввод между порциями, не меняя порядок слоёв.
+export async function renderIdlePage(context, page, objects, options, checkIdle) {
+  canvasPage(context, page, [], options);
+  let start = performance.now();
+  for (let index = 0; index < objects.length; index++) {
+    drawObject(context, objects[index], options);
+    if ((index & 15) === 15 && performance.now() - start >= 4) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await checkIdle();
+      start = performance.now();
+    }
+  }
+}
+
 export function canvasPage(e, t, o, i = {}) {
   drawPaper(e, t);
   const n = i.pdfImage;

@@ -1,6 +1,6 @@
 import { attachmentIssue, throwIfAborted } from "../core/binary.js?v=6";
-import { archiveTask } from "../../../js/upload-parts.js?v=12";
-import { verifyAttachment } from "../storage/db.js?v=135";
+import { archiveTask } from "../../../js/upload-parts.js?v=13";
+import { attachmentIds, verifyAttachment } from "../storage/db.js?v=136";
 import { api } from "../../../js/api.js?v=130";
 import { stableId } from "../core/model.js?v=121";
 import {
@@ -9,22 +9,20 @@ import {
   fromArchive,
   toArchive,
   readDrawResponse,
-} from "../export/files.js?v=142";
+} from "../export/files.js?v=143";
 import { toast } from "../ui/dom.js?v=118";
 import { notebookJobs } from "./jobs.js?v=121";
-import { mergeBundles } from "./merge.js?v=136";
-import { rememberArchive, submitServerArchive } from "./uploads.js?v=24";
+import { mergeBundles } from "./merge.js?v=137";
+import { rememberArchive, submitServerArchive } from "./uploads.js?v=25";
 export const bundleStamp = (t) => t.journal.at(-1)?.id ?? t.book.id;
 export function containsVersion(t, e) {
   return bundleStamp(t) === e || t.journal.some((t) => t.id === e || t.mergedFrom?.includes(e));
 }
 function M(t) {
-  const e = new Set([t.book.cover]),
+  const e = attachmentIds(t.book, t.pages, t.objects),
     a = (t) => {
       if (t) for (const a of [t.pdf?.attachment, t.attachment, t.fontAttachment]) a && e.add(a);
     };
-  for (const e of t.pages) a(e);
-  for (const e of t.objects) a(e);
   for (const s of t.journal)
     for (const t of s.changes) {
       a(t.before);
@@ -57,7 +55,7 @@ export class ServerSync {
       isOpen: a = () => false,
       replace: s = (e, a, s) => t.replaceRemote(e, a, s).then(() => true),
       flags: i = () => null,
-    } = {}
+    } = {},
   ) {
     this.lockBook = e;
     this.store = t;
@@ -146,7 +144,7 @@ export class ServerSync {
       let r = t.data;
       if ("handwriting" === t.kind) {
         const e = Object.entries(r.glyphs).filter(
-          ([e, a]) => JSON.stringify(a) !== JSON.stringify(t.baseData?.glyphs?.[e])
+          ([e, a]) => JSON.stringify(a) !== JSON.stringify(t.baseData?.glyphs?.[e]),
         );
         r = {
           title: r.title === t.baseData?.title ? s.data.title : r.title,
@@ -155,7 +153,7 @@ export class ServerSync {
       }
       await this.store.writeCatalog(
         { ...t, data: r, stamp: crypto.randomUUID(), base: s.stamp, baseData: s.data },
-        t.stamp
+        t.stamp,
       );
       e = true;
     }
@@ -235,8 +233,8 @@ export class ServerSync {
     }
     const p = await this.store.restoreAttachments(s.book, l);
     if (p.length || !l.length) return p;
-    const u = await this.store.bundle(t);
-    if (u.book.stamp === s.book.stamp) return p;
+    const u = await this.store.bundle(t, { unchangedSince: s.book.stamp });
+    if (!u) return p;
     const h = new Map(u.attachments.map((t) => [t.id, t])),
       m = M(u),
       w = [];
@@ -299,7 +297,7 @@ export class ServerSync {
           signal: i,
           timeout: 18e4,
         }),
-      i
+      i,
     );
     this.invalidate();
     await this.store.confirmServer(r, e, t.revision);
@@ -311,8 +309,8 @@ export class ServerSync {
     if (s?.stamp === t.stamp && s.expected === a && "full:v2" === s.variant)
       return (
         await this.transmit(t, t.stamp, a, async () => {
-          const a = await this.store.bundle(t.id);
-          if (bundleStamp(a) !== t.stamp)
+          const a = await this.store.bundle(t.id, { expected: t.stamp });
+          if (!a || bundleStamp(a) !== t.stamp)
             throw Object.assign(new Error("Тетрадь обновилась во время повтора."), { status: 409 });
           const s = await this.verifiedBundle(a, e);
           return toArchive({ ...s, book: { ...s.book, exportFlags: this.flags() } });
@@ -321,9 +319,9 @@ export class ServerSync {
       );
     const i = await archiveTask(
       "snapshot",
-      { owner: this.store.owner, id: t.id, expected: a, flags: this.flags() },
+      { owner: this.store.owner, id: t.id, stamp: t.stamp, expected: a, flags: this.flags() },
       void 0,
-      () => null
+      () => null,
     );
     return !!i && (await this.transmit(i.book, i.book.stamp, a, () => i), true);
   }
@@ -439,8 +437,8 @@ export class ServerSync {
               const t = await this.lockBook(e);
               if (!t) return false;
               try {
-                const t = await r.bundle(e);
-                if (t.book.stamp !== a.stamp) return false;
+                const t = await r.bundle(e, { expected: a.stamp });
+                if (!t) return false;
                 const s = await r.get("settings", "server-book:" + e);
                 o && s?.stamp !== a.stamp && (await this.conflictCopy(t, a.stamp, "StudPulse"));
                 const i = a.deleted
@@ -530,7 +528,7 @@ export class ServerSync {
           } else await this.repair(s, c);
         },
         2,
-        i
+        i,
       );
     return { ...b, errors: [...o, ...b.errors], deferred: b.waiting > 0 };
   }

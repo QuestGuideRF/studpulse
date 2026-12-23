@@ -1,9 +1,9 @@
 import { timeoutSignal } from "./core/binary.js?v=6";
 import { defaults, makeNotebook, makePage, localDay, stableId, uuid } from "./core/model.js?v=121";
-import { Store } from "./storage/db.js?v=135";
-import { DriveSync } from "./sync/drive.js?v=148";
-import { ServerSync } from "./sync/server.js?v=144";
-import { Library } from "./ui/library.js?v=141";
+import { Store } from "./storage/db.js?v=136";
+import { DriveSync } from "./sync/drive.js?v=149";
+import { ServerSync } from "./sync/server.js?v=145";
+import { Library } from "./ui/library.js?v=142";
 import { esc, toast } from "./ui/dom.js?v=118";
 import { api, setCsrf, bindDrawRequests } from "../../js/api.js?v=130";
 import { applyAppearance, bindDrawOfflineOwner, drawOfflineOwner } from "../../js/offline.js?v=124";
@@ -13,7 +13,7 @@ import { SyncIndicator } from "./ui/sync-indicator.js?v=127";
       e instanceof Element &&
       (e.isContentEditable ||
         !!e.closest(
-          "textarea,input:is(:not([type]),[type=text],[type=search],[type=url],[type=email],[type=tel],[type=password],[type=number])"
+          "textarea,input:is(:not([type]),[type=text],[type=search],[type=url],[type=email],[type=tel],[type=password],[type=number])",
         )),
     t = (t) => {
       const s = ("copy" === t.type || "cut" === t.type) && e(document.activeElement);
@@ -37,7 +37,7 @@ class DrawApp {
         const e = drawOfflineOwner();
         if (e) return { owner: e, online: false };
         throw new Error(
-          "Срок офлайн-доступа истёк или устройство ещё не подключалось. Войдите в StudPulse с интернетом."
+          "Срок офлайн-доступа истёк или устройство ещё не подключалось. Войдите в StudPulse с интернетом.",
         );
       };
     if (!navigator.onLine) return t();
@@ -177,7 +177,12 @@ class DrawApp {
         n = await this.store.get("subjects", t.id);
       if (n?.deleted || n?.seeded) continue;
       const r = await this.store.get("notebooks", s),
-        o = { id: t.id, title: n?.title ?? t.title.slice(0, 120), color: n?.color ?? "#dfb875", seeded: true };
+        o = {
+          id: t.id,
+          title: n?.title ?? t.title.slice(0, 120),
+          color: n?.color ?? "#dfb875",
+          seeded: true,
+        };
       if ((await this.store.get("settings", i)) || r || (await this.store.get("sync", s))?.purged) {
         await this.store.saveSubject(o);
         continue;
@@ -189,7 +194,7 @@ class DrawApp {
       try {
         await this.store.insert(
           { book: { ...a, pageIds: [c.id] }, subject: o, pages: [c] },
-          { initialStamp: a.id, queue: false }
+          { initialStamp: a.id, queue: false },
         );
       } catch (e) {
         if ("ConstraintError" !== e.name) throw e;
@@ -290,7 +295,7 @@ class DrawApp {
         { store: "book", id: "pageIds", before: s.pageIds, after: [...s.pageIds, n.id] },
         { store: "objects", id: h.id, before: null, after: h },
       ],
-      { pageId: n.id }
+      { pageId: n.id },
     );
     this.sync.schedule();
     await this.open(s.id, n.id);
@@ -415,7 +420,7 @@ class DrawApp {
       const [n, r, { Editor: o }] = await Promise.all([
         this.store.get("notebooks", e),
         this.store.by("attachments", "bookId", e),
-        import("./ui/editor.js?v=146"),
+        import("./ui/editor.js?v=147"),
       ]);
       if (!n || n.deleted)
         throw new Error("Тетрадь недоступна на устройстве. Проверьте подключение и серверную копию.");

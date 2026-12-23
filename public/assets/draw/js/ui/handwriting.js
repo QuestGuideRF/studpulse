@@ -1,7 +1,7 @@
 import { clamp } from "../core/model.js?v=121";
 import { distance } from "../engine/geometry.js?v=123";
 import { paintLine, requiredGlyphs } from "../engine/handwriting.js?v=118";
-import { handwritingId } from "../storage/db.js?v=135";
+import { handwritingId } from "../storage/db.js?v=136";
 import { dialog, esc, toast } from "./dom.js?v=118";
 import { input } from "./fields.js?v=118";
 export function handwriting(I, C, O) {
@@ -9,7 +9,7 @@ export function handwriting(I, C, O) {
   const s = [...new Set([...requiredGlyphs, ...Object.keys(n.glyphs)])];
   let f = Math.max(
     0,
-    s.findIndex((t) => !Object.hasOwn(n.glyphs, t))
+    s.findIndex((t) => !Object.hasOwn(n.glyphs, t)),
   );
   const l = dialog(
       "Мой почерк",
@@ -18,7 +18,7 @@ export function handwriting(I, C, O) {
         input("Дополнительный символ", "extra", "", 'maxlength="2"') +
         '<button type="button" class="secondary" data-extra>Добавить символ</button><canvas width="320" height="74" class="glyph-preview" aria-label="Предпросмотр почерка"></canvas>',
       async () => (await m(), queueMicrotask(() => O()?.catch((t) => toast(t.message, true))), false),
-      "Сохранить и вернуться"
+      "Сохранить и вернуться",
     ),
     i = l.querySelector(".glyph-pad"),
     B = l.querySelector(".glyph-preview"),
@@ -83,7 +83,7 @@ export function handwriting(I, C, O) {
           160 - 42 * e.advance,
           103,
           { size: 84, glyphs: n.glyphs, color: "#2c3644" },
-          0
+          0,
         );
       for (const o of r) {
         a.beginPath();
@@ -112,14 +112,14 @@ export function handwriting(I, C, O) {
           10,
           48,
           { size: 23, glyphs: n.glyphs, color: "#2c3644", variation: true },
-          0
+          0,
         );
     },
     A = () => {
       T.innerHTML = s
         .map(
           (t, e) =>
-            `<button type="button" data-glyph="${e}" aria-pressed="${e === f}" aria-label="${esc(t)} — ${Object.hasOwn(n.glyphs, t) ? "готов" : "ожидает образец"}" class="${Object.hasOwn(n.glyphs, t) ? "ready" : ""}">${esc(t)}</button>`
+            `<button type="button" data-glyph="${e}" aria-pressed="${e === f}" aria-label="${esc(t)} — ${Object.hasOwn(n.glyphs, t) ? "готов" : "ожидает образец"}" class="${Object.hasOwn(n.glyphs, t) ? "ready" : ""}">${esc(t)}</button>`,
         )
         .join("");
     },
@@ -223,7 +223,7 @@ export function handwriting(I, C, O) {
       (t.onclick = () =>
         m()
           .then(O)
-          .catch((e) => toast(e.message, true)))
+          .catch((e) => toast(e.message, true))),
   );
   l.oncancel = (t) => {
     t.preventDefault();
@@ -236,7 +236,7 @@ export function handwriting(I, C, O) {
     () => {
       l.oncancel = null;
     },
-    { once: true }
+    { once: true },
   );
   b();
   A();

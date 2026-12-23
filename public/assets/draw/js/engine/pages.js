@@ -1,5 +1,5 @@
 import { throwIfAborted } from "../core/binary.js?v=6";
-import { canvasPage, drawObject } from "./render.js?v=125";
+import { canvasPage, drawObject } from "./render.js?v=126";
 import { distance } from "./geometry.js?v=123";
 export class PageStack {
   constructor(t) {
@@ -20,7 +20,7 @@ export class PageStack {
       (t) => {
         !t.ctrlKey && t.deltaY > 0 && !t.defaultPrevented && this.atEnd() && this.extend();
       },
-      { signal: this.listeners.signal, passive: true }
+      { signal: this.listeners.signal, passive: true },
     );
   }
   async prepare() {
@@ -40,6 +40,7 @@ export class PageStack {
     const i = Math.max(100, this.scroll.clientWidth - 38);
     let s = 18,
       n = i;
+    this.layoutVersion = (this.layoutVersion ?? 0) + 1;
     this.pages = this.editor.book.pageIds.map((t) => this.entries.get(t)).filter(Boolean);
     for (const e of this.pages) {
       const a = this.editor.paperDrafts.get(e.page.id) ?? e.page;
@@ -81,6 +82,11 @@ export class PageStack {
       for (const t of this.previewed) o.add(t);
     for (const t of this.pendingInput.keys()) o.add(t);
     for (const t of this.visible) o.has(t) || this.unmount(t);
+    // Делим бюджет между смонтированными парами холстов, сохраняя разрешение активного листа.
+    const count = o.size;
+    this.sideBudget = this.constrained
+      ? Math.min(1.5e6, 2.25e6 / Math.max(1, count - 1))
+      : Math.min(3e6, 8e6 / Math.max(1, count - 1));
     for (const e of o) {
       this.mount(e);
       t && this.paint(e);
@@ -164,7 +170,8 @@ export class PageStack {
       const l = t.page,
         c = t.options,
         d = await a.pageMedia(l, t.objects, this.constrained ? 1400 : 2100, n);
-      if (n.aborted || t.page !== l || t.options !== c || !t.stage) return d.release(), void throwIfAborted(n);
+      if (n.aborted || t.page !== l || t.options !== c || !t.stage)
+        return d.release(), void throwIfAborted(n);
       t.options.release?.();
       t.ready = true;
       t.options = { ...d, flags: a.settings.flags };
@@ -180,7 +187,10 @@ export class PageStack {
     const ratio = Math.min(
       scale * (devicePixelRatio || 1),
       2600 / Math.max(page.width, page.height),
-      Math.sqrt((this.constrained ? 1.5e6 : 3e6) / (page.width * page.height))
+      Math.sqrt(
+        (entry === this.active ? (this.constrained ? 1.5e6 : 3e6) : (this.sideBudget ?? 1.5e6)) /
+          (page.width * page.height),
+      ),
     );
     const width = Math.max(1, Math.ceil(page.width * ratio));
     const height = Math.max(1, Math.ceil(page.height * ratio));
@@ -239,12 +249,24 @@ export class PageStack {
       (this.active = e),
       (i.page = e.page),
       i.engine.set(e.page, e.objects, e.options, e.stage),
+      this.scheduleResolution(),
       i.updatePageStatus(),
       i.paintOptions(true),
       i.panel.querySelector(".thumb.active")?.classList.remove("active"),
       i.panel.querySelector('[data-jump="' + e.page.id + '"]')?.classList.add("active"),
       true
     );
+  }
+  scheduleResolution() {
+    // Не перерисовываем весь лист прямо в pointerdown при смене страницы.
+    clearTimeout(this.resolutionTimer);
+    this.resolutionTimer = setTimeout(() => {
+      if (this.closed) return;
+      const engine = this.editor.engine;
+      if (engine.active || engine.touches.size) return this.scheduleResolution();
+      for (const entry of this.visible) this.paint(entry);
+      engine.invalidate();
+    }, 180);
   }
   async resetPages() {
     for (const t of this.visible) this.unmount(t);
@@ -317,16 +339,37 @@ export class PageStack {
   canCross(t) {
     return "stroke" === t.object?.type && !t.projected;
   }
-  split(t) {
+  split(t, input = {}) {
     const e = this.active;
     if (!e) return null;
+    // Только подтверждённые точки дописываются в конец. При изменении разметки
+    // предыдущие пересечения непригодны даже при том же количестве точек.
+    let cache = input.splitCache;
+    if (
+      !cache ||
+      cache.page !== e ||
+      cache.layout !== this.layoutVersion ||
+      cache.points !== t.points ||
+      cache.next > t.points.length
+    ) {
+      cache = input.splitCache = {
+        page: e,
+        layout: this.layoutVersion,
+        points: t.points,
+        next: 1,
+        parts: [],
+      };
+    }
     const i = (t) => e.top + t[1] * e.scale,
       s = (t, s) => [
-        Math.max(0, Math.min(t.page.width, ((s[0] - e.page.width / 2) * e.scale) / t.scale + t.page.width / 2)),
+        Math.max(
+          0,
+          Math.min(t.page.width, ((s[0] - e.page.width / 2) * e.scale) / t.scale + t.page.width / 2),
+        ),
         Math.max(0, Math.min(t.page.height, (i(s) - t.top) / t.scale)),
         ...s.slice(2),
       ],
-      n = [],
+      n = cache.parts,
       a = (t, e, i) => {
         const a = n.at(-1),
           o = s(t, e),
@@ -335,7 +378,7 @@ export class PageStack {
           ? a.points.push(r)
           : n.push({ entry: t, points: [o, r] });
       };
-    for (let e = 1; e < t.points.length; e++) {
+    for (let e = cache.next; e < t.points.length; e++) {
       const s = t.points[e - 1],
         n = t.points[e],
         o = i(s),
@@ -356,12 +399,13 @@ export class PageStack {
           a(
             e,
             o <= r ? (h === o ? s : t(h)) : l === o ? s : t(l),
-            o <= r ? (l === r ? n : t(l)) : h === r ? n : t(h)
+            o <= r ? (l === r ? n : t(l)) : h === r ? n : t(h),
           );
         }
         if (t === l) break;
       }
     }
+    cache.next = t.points.length;
     return n;
   }
   clearPreview() {
@@ -371,22 +415,26 @@ export class PageStack {
   }
   preview(t) {
     this.clearPreview();
-    const e = t.crossed && this.split(t.object);
+    const e = t.crossed && this.split(t.object, t);
     if (!e) return false;
-    for (const { entry: i, points: s } of e) {
+    for (const part of e) {
+      const { entry: i, points: s } = part;
       const e = i.stage?.lastElementChild.getContext("2d");
-      e && (drawObject(e, { ...t.object, points: s }, i.options), i !== this.active && this.previewed.add(i));
+      e &&
+        (drawObject(e, { ...t.object, points: s }, i.options, (part.render ??= {})),
+        i !== this.active && this.previewed.add(i));
     }
     return true;
   }
   commit(t) {
-    const e = t.crossed && this.split(t.object);
+    const e = t.crossed && this.split(t.object, t);
     return !!e?.length && (this.editor.addSpanning(t.object, e), true);
   }
   destroy() {
     this.closed = true;
     this.listeners.abort();
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.resolutionTimer);
     this.clearPreview();
     for (const t of this.visible) this.unmount(t);
     this.pendingInput.clear();

@@ -18,31 +18,101 @@ function f() {
         })),
       i);
 }
-export async function archiveTask(e, t, r, o) {
-  if ((throwIfAborted(r), typeof Worker != "function")) return o();
+// Ограничение на число точек важнее числа записей у длинных штрихов.
+function partEnd(records, start, history = false) {
+  const end = Math.min(records.length, start + (history ? 64 : 512));
+  let points = 0;
+  for (let index = start; index < end; index++) {
+    const record = records[index];
+    if (history) {
+      for (const change of record.changes ?? []) {
+        points += (change.before?.points?.length ?? 0) + (change.after?.points?.length ?? 0);
+        if (points >= 16384) break;
+      }
+    } else points += record.points?.length ?? 0;
+    if (points >= 16384) return index + 1;
+  }
+  return end;
+}
+
+export async function archiveTask(kind, value, signal, fallback, { idle, pageObjects, onRaster } = {}) {
+  throwIfAborted(signal);
+  if (typeof Worker !== "function") return fallback();
   try {
-    return await new Promise((n, c) => {
-      const s = new Worker(new URL("../draw/js/workers/archive-worker.js?v=142", import.meta.url)),
-        u = (a, d) => {
-          r?.removeEventListener("abort", w);
-          s.terminate();
-          a ? c(a) : n(d);
-        },
-        h = () => u(Object.assign(new Error("Обработчик архива недоступен."), { workerUnavailable: true })),
-        w = () => u(r.reason ?? new DOMException("Операция отменена.", "AbortError"));
-      r?.addEventListener("abort", w, { once: true });
-      s.onmessage = ({ data: a }) => (a.unavailable ? h() : u(a.error ? new Error(a.error) : null, a.value));
-      s.onerror = s.onmessageerror = h;
+    return await new Promise((resolve, reject) => {
+      const worker = new Worker(new URL("../draw/js/workers/archive-worker.js?v=143", import.meta.url));
+      let finished = false;
+      function finish(error, result) {
+        if (finished) return;
+        finished = true;
+        signal?.removeEventListener("abort", abort);
+        worker.terminate();
+        error ? reject(error) : resolve(result);
+      }
+      const unavailable = () =>
+        finish(Object.assign(new Error("Обработчик архива недоступен."), { workerUnavailable: true }));
+      const abort = () => finish(signal.reason ?? new DOMException("Операция отменена.", "AbortError"));
+      signal?.addEventListener("abort", abort, { once: true });
+      // Один пакет в полёте. Исходные данные остаются у редактора для истории и повторной попытки.
+      let index = 0,
+        store = "objects";
+      function sendNext() {
+        if (store === "objects" && index >= value.objects.length) {
+          store = "journal";
+          index = 0;
+        }
+        const items = value[store];
+        if (index >= (items?.length ?? 0)) return worker.postMessage({ kind: "archive-end" });
+        const end = partEnd(items, index, store === "journal");
+        const records = items.slice(index, end);
+        index = end;
+        worker.postMessage({ kind: "archive-part", value: { store, records } });
+      }
+      worker.onmessage = async ({ data }) => {
+        try {
+          if (data.next) return sendNext();
+          if (data.page !== undefined) {
+            if (idle) {
+              try {
+                await idle();
+              } catch (error) {
+                return finish(error);
+              }
+            }
+            if (finished) return;
+            const objects = pageObjects(data.page);
+            const end = partEnd(objects, data.offset);
+            worker.postMessage({ kind: "ink-part", value: objects.slice(data.offset, end) });
+            return;
+          }
+          if (data.raster) return onRaster?.(data.key, data.raster);
+          if (data.unavailable) return unavailable();
+          finish(data.error ? new Error(data.error) : null, data.value);
+        } catch {
+          unavailable();
+        }
+      };
+      worker.onerror = worker.onmessageerror = unavailable;
       try {
-        s.postMessage({ kind: e, value: t });
+        if (
+          kind === "encode" &&
+          (value.objects.length + (value.journal?.length ?? 0) > 512 ||
+            partEnd(value.objects, 0) < value.objects.length ||
+            (value.journal && partEnd(value.journal, 0, true) < value.journal.length))
+        ) {
+          worker.postMessage({
+            kind: "archive-start",
+            value: { task: kind, value: { ...value, objects: [], journal: [] } },
+          });
+        } else worker.postMessage({ kind, value });
       } catch {
-        h();
+        unavailable();
       }
     });
-  } catch (n) {
-    if ((throwIfAborted(r), !n.workerUnavailable && !["SecurityError", "NotSupportedError"].includes(n.name)))
-      throw n;
-    return o();
+  } catch (error) {
+    throwIfAborted(signal);
+    if (!error.workerUnavailable && !["SecurityError", "NotSupportedError"].includes(error.name)) throw error;
+    return fallback();
   }
 }
 export function hashArchive(e, t) {

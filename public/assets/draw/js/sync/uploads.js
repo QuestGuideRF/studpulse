@@ -1,7 +1,7 @@
 import { readRange, throwIfAborted } from "../core/binary.js?v=6";
 import { openZip } from "../export/zip.js?v=121";
 import { api } from "../../../js/api.js?v=130";
-import { filePart, hashArchive, sha256 } from "../../../js/upload-parts.js?v=12";
+import { filePart, hashArchive, sha256 } from "../../../js/upload-parts.js?v=13";
 const k = 524288,
   z = new Set(["DRAW_UPLOAD_MISSING", "DRAW_UPLOAD_EXPIRED", "DRAW_UPLOAD_INCOMPLETE", "DRAW_UPLOAD_HASH"]),
   L = new Set([
@@ -13,7 +13,7 @@ const k = 524288,
   ]),
   W = Uint32Array.from(
     { length: 256 },
-    (e, t) => ((t = Math.imul(t + 1, 2654435761)), Math.imul(t ^ (t >>> 16), 73244475))
+    (e, t) => ((t = Math.imul(t + 1, 2654435761)), Math.imul(t ^ (t >>> 16), 73244475)),
   ),
   R = (e) => "server-blocks:" + e;
 export async function archiveBlocks(e, t) {
@@ -121,7 +121,7 @@ export async function uploadDrawArchive(
   o,
   n = [],
   i = [],
-  c
+  c,
 ) {
   if (!(s instanceof Blob) || !Number.isSafeInteger(s.size) || s.size < 1)
     throw new Error("Архив Draw пуст или браузер не может обработать его размер.");

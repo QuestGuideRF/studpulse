@@ -6,20 +6,69 @@ export const handwritingId = "00000000-0000-4000-8000-000000000001";
 const bookFields = new Set(["pageIds", "title", "subjectId", "cover", "deleted", "color", "paper"]);
 const changeStores = new Set(["pages", "objects", "attachments"]);
 const writeBackupKey = (bookId) => "pending-ink:" + bookId;
+// Составные ключи изолированы от строковых настроек. Удаляем все порции
+// вместе с указателем в той же транзакции.
+const writeParts = (key) => IDBKeyRange.bound([key, 0], [key, []]);
+function removeBackup(settings, key) {
+  settings.delete(key);
+  settings.delete(writeParts(key));
+}
+export function attachmentIds(book, pages, objects) {
+  const ids = new Set([book.cover]);
+  for (const page of pages) ids.add(page.pdf?.attachment);
+  for (const object of objects) {
+    ids.add(object.attachment);
+    ids.add(object.fontAttachment);
+  }
+  ids.delete(null);
+  ids.delete(undefined);
+  return ids;
+}
+
+// При одновременных запросах одной ревизии выдаём независимые данные.
+// Копирование целого массива рукописных точек за один вызов блокирует ввод.
+async function copySnapshot({ objects, journal, ...metadata }) {
+  const copy = { ...structuredClone(metadata), objects: [], journal: [] };
+  let start = performance.now();
+  for (const [source, target, step] of [
+    [objects, copy.objects, 128],
+    [journal, copy.journal, 32],
+  ]) {
+    for (let offset = 0; offset < source.length; offset += step) {
+      target.push(...structuredClone(source.slice(offset, offset + step)));
+      if (performance.now() - start > 4) {
+        if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+        else await new Promise((resolve) => setTimeout(resolve, 0));
+        start = performance.now();
+      }
+    }
+  }
+  return copy;
+}
+
 const validId = (id) => typeof id === "string" && id.length > 0;
 
 function validBackupChange(change, bookId) {
   if (!validId(change?.id) || (change.before === null && change.after === null)) return false;
   const { store, id, before, after } = change;
   if (store === "book") {
-    return !!bookFields.has(id) && [before, after].every(
-      id === "pageIds"
-        ? (ids) => Array.isArray(ids) && ids.length > 0 && ids.every(validId) && new Set(ids).size === ids.length
-        : (value) => value === null || typeof value === "string"
+    return (
+      !!bookFields.has(id) &&
+      [before, after].every(
+        id === "pageIds"
+          ? (ids) =>
+              Array.isArray(ids) && ids.length > 0 && ids.every(validId) && new Set(ids).size === ids.length
+          : (value) => value === null || typeof value === "string",
+      )
     );
   }
-  return changeStores.has(store) && [before, after].every(
-    (item) => item === null || (item?.id === id && item.bookId === bookId && (store !== "objects" || validId(item.pageId)))
+  return (
+    changeStores.has(store) &&
+    [before, after].every(
+      (item) =>
+        item === null ||
+        (item?.id === id && item.bookId === bookId && (store !== "objects" || validId(item.pageId))),
+    )
   );
 }
 
@@ -37,7 +86,8 @@ function validWriteBackup(backup, bookId) {
       (write.meta.pageId !== null && !validId(write.meta.pageId)) ||
       !Array.isArray(write.changes) ||
       !write.changes.length
-    ) return false;
+    )
+      return false;
     if (backup.owner || write.stamp !== undefined) {
       if (!validId(write.stamp) || stamps.has(write.stamp)) return false;
       stamps.add(write.stamp);
@@ -193,7 +243,7 @@ export class Store {
     const n = new Promise((t, e) => {
         a = setTimeout(
           () => e(new DOMException("Проверка Blob заняла слишком много времени.", "TimeoutError")),
-          3500
+          3500,
         );
       }),
       r = requestResult(e).then(async (t) => {
@@ -212,7 +262,9 @@ export class Store {
       return await Promise.race([r, n]);
     } catch (t) {
       if ("QuotaExceededError" === t.name) throw t;
-      return console.warn("Draw IndexedDB Blob fallback", { stage: "storage-probe", errorType: t.name }), false;
+      return (
+        console.warn("Draw IndexedDB Blob fallback", { stage: "storage-probe", errorType: t.name }), false
+      );
     } finally {
       o = true;
       clearTimeout(a);
@@ -250,6 +302,7 @@ export class Store {
     return s;
   }
   async transaction(t, e, s, a = "readwrite" === e && t.includes("assets")) {
+    if (e === "readwrite") this.reading?.clear();
     let o;
     try {
       o = this.db.transaction(t, e, "readwrite" === e ? { durability: "strict" } : void 0);
@@ -304,7 +357,7 @@ export class Store {
           : a && "attachments" === t
             ? (await readAttachments(s, [a]))[0]
             : a;
-      }
+      },
     );
   }
   all(t) {
@@ -324,7 +377,7 @@ export class Store {
           : "attachments" === t
             ? readAttachments(s, a)
             : a;
-      }
+      },
     );
   }
   async put(t, e) {
@@ -362,7 +415,7 @@ export class Store {
     return record;
   }
 
-  async readObjects(records, styles) {
+  async readStyles(records, styles) {
     const byId = new Map();
     for (const object of records) {
       if (object.styleId) byId.set(object.styleId, null);
@@ -370,14 +423,22 @@ export class Store {
     await Promise.all(
       Array.from(byId.keys(), async (id) => {
         byId.set(id, (await requestResult(styles.get(id)))?.style);
-      })
+      }),
     );
+    return byId;
+  }
+
+  unpackObjects(records, styles) {
     return records.map((record) => {
       if (!record.styleId) return unpackInk(record);
       const { styleId, ...object } = record;
-      object.style = byId.get(styleId);
+      object.style = styles.get(styleId);
       return unpackInk(object);
     });
+  }
+
+  async readObjects(records, styles) {
+    return this.unpackObjects(records, await this.readStyles(records, styles));
   }
 
   async catalogRecords() {
@@ -421,33 +482,99 @@ export class Store {
   saveSubject({ id: t, title: e, color: s, deleted: a, seeded: o }) {
     return this.writeCatalog({ kind: "subject", id: t, data: { title: e, color: s, deleted: a, seeded: o } });
   }
-  async bundle(t) {
-    return this.transaction(
-      ["notebooks", "subjects", "pages", "objects", "attachments", "assets", "journal", "styles"],
-      "readonly",
-      async (e) => {
-        const s = await requestResult(e("notebooks").get(t));
-        if (!s) throw new Error("Тетрадь не найдена");
-        const a = (s) => requestResult(e(s).index("bookId").getAll(t)),
-          [o, n, r, c, d] = await Promise.all([
-            s.subjectId ? requestResult(e("subjects").get(s.subjectId)) : null,
-            a("pages"),
-            a("objects"),
-            a("attachments"),
-            a("journal"),
-          ]),
-          l = await this.readObjects(r, e("styles"));
-        return {
-          book: s,
-          subject: o,
-          pages: n,
-          objects: l,
-          attachments: await readAttachments(e, c),
-          journal: unpackHistory(d, l),
-        };
-      }
-    );
+  // Совпадающие чтения в одном такте используют одну транзакцию. Перед
+  // выдачей результатов каждому потребителю даём собственные изменяемые данные.
+  bundle(id, options = {}) {
+    if (Object.keys(options).length || typeof structuredClone !== "function")
+      return this.readBundle(id, options);
+    const existing = this.reading?.get(id);
+    if (existing) {
+      existing.copies.push(null);
+      return existing.result.then(() => existing.copies.pop());
+    }
+    const batch = { copies: [] };
+    batch.result = this.readBundle(id, options).then(async (snapshot) => {
+      // Копируем до вызова первого потребителя. Объекты редактора изменяемы.
+      for (let index = 0; index < batch.copies.length; index++)
+        batch.copies[index] = await copySnapshot(snapshot);
+      return snapshot;
+    });
+    (this.reading ??= new Map()).set(id, batch);
+    queueMicrotask(() => {
+      if (this.reading.get(id) === batch) this.reading.delete(id);
+    });
+    return batch.result;
   }
+
+  async readBundle(id, { expected, unchangedSince, historyOnly = false, includeJournal = true, pageIds }) {
+    const stores = ["notebooks", "objects", "styles"];
+    if (includeJournal) stores.push("journal");
+    if (!historyOnly) stores.push("subjects", "pages", "attachments", "assets");
+    // Одна ревизия для всех таблиц. Распаковка точек не задерживает следующую запись.
+    const snapshot = await this.transaction(stores, "readonly", async (store) => {
+      const book = await requestResult(store("notebooks").get(id));
+      if (!book) throw new Error("Тетрадь не найдена");
+      if ((expected && expected !== book.stamp) || (unchangedSince && unchangedSince === book.stamp))
+        return null;
+      const records = (name) => requestResult(store(name).index("bookId").getAll(id));
+      // Для небольшого выбранного диапазона читаем штрихи по индексу страницы.
+      const selected = !includeJournal && pageIds && book.pageIds.filter((pageId) => pageIds.has(pageId));
+      const objectRecords =
+        selected && selected.length * 2 < book.pageIds.length
+          ? Promise.all(
+              selected.map((pageId) => requestResult(store("objects").index("pageId").getAll(pageId))),
+            ).then((groups) => groups.flat().filter((object) => object.bookId === id))
+          : records("objects").then((items) =>
+              selected ? items.filter((item) => pageIds.has(item.pageId)) : items,
+            );
+      const [journal, objects, subject, pages, attachments] = await Promise.all([
+        includeJournal ? records("journal") : [],
+        objectRecords.then(async (items) => ({
+          items,
+          styles: await this.readStyles(items, store("styles")),
+        })),
+        !historyOnly && book.subjectId ? requestResult(store("subjects").get(book.subjectId)) : null,
+        historyOnly ? [] : records("pages"),
+        historyOnly
+          ? []
+          : records("attachments").then((items) => (selected ? items : readAttachments(store, items))),
+      ]);
+      if (selected) {
+        const scope = pages.filter((page) => pageIds.has(page.id));
+        const needed = attachmentIds(book, scope, objects.items);
+        const files = await readAttachments(
+          store,
+          attachments.filter((item) => needed.has(item.id)),
+        );
+        return { book, subject, pages: scope, attachments: files, objects, journal };
+      }
+      return { book, subject, pages, attachments, objects, journal };
+    });
+    if (!snapshot) return null;
+    const { items, styles } = snapshot.objects;
+    snapshot.objects = this.unpackObjects(items, styles);
+    if (includeJournal) snapshot.journal = unpackHistory(snapshot.journal, snapshot.objects);
+    return snapshot;
+  }
+
+  // Списку версий нужны только заголовки операций. Не загружаем страницы и вложения.
+  async versions(id) {
+    return this.transaction(["notebooks", "journal"], "readonly", async (store) => {
+      const [book, journal] = await Promise.all([
+        requestResult(store("notebooks").get(id)),
+        requestResult(store("journal").index("bookId").getAll(id)),
+      ]);
+      if (!book) throw new Error("Тетрадь не найдена");
+      return {
+        book,
+        journal: journal
+          .filter((entry) => !entry.checkpoint)
+          .map(({ revision, operation, at }) => ({ revision, operation, at }))
+          .sort((a, b) => b.revision - a.revision),
+      };
+    });
+  }
+
   async restoreAttachments(t, e) {
     const s = [];
     for (const { previous: t, source: a } of e) s.push({ previous: t, source: await this.prepareAsset(a) });
@@ -466,7 +593,7 @@ export class Store {
   }
   async insert(
     t,
-    { queue: e = true, preserveRevision: s = false, initialStamp: a = null, serverRestore: o = false } = {}
+    { queue: e = true, preserveRevision: s = false, initialStamp: a = null, serverRestore: o = false } = {},
   ) {
     const { book: n, subject: r, pages: c, objects: d = [], attachments: l = [], journal: u = [] } = t,
       b = [];
@@ -484,7 +611,11 @@ export class Store {
       for (const [e, s] of Object.entries({ pages: c, objects: d, journal: u }))
         for (const a of s)
           t(e).add(
-            "objects" === e ? await this.writeObject(t("styles"), a, w) : "journal" === e ? packRevision(a) : a
+            "objects" === e
+              ? await this.writeObject(t("styles"), a, w)
+              : "journal" === e
+                ? packRevision(a)
+                : a,
           );
       const h = new Set();
       for (const e of b) await writeAttachment(t, e, true, h);
@@ -510,8 +641,26 @@ export class Store {
   }
   // Запасная запись нужна только при долгой или прерванной транзакции.
   // settings не входит в обычную транзакцию штрихов и доступна отдельно.
-  saveWriteBackup(bookId, backup) {
-    return this.put("settings", { ...backup, id: writeBackupKey(bookId) });
+  saveWriteBackup(bookId, { owner, token, stamp, writes, previous }) {
+    const key = writeBackupKey(bookId);
+    return this.transaction(["settings"], "readwrite", async (store) => {
+      const settings = store("settings");
+      const old = await requestResult(settings.get(key));
+      const first = writes[0].revision;
+      if (old && old.owner !== owner) throw new Error("У другой вкладки есть несохранённые изменения.");
+      if (previous && (old?.token !== previous || old.end !== first))
+        throw new DOMException("Изменилась резервная очередь.", "InvalidStateError");
+      if (!previous) settings.delete(writeParts(key));
+      settings.put({ id: [key, first], writes });
+      settings.put({
+        id: key,
+        owner,
+        token,
+        stamp: previous ? old.stamp : stamp,
+        first: previous ? old.first : first,
+        end: first + writes.length,
+      });
+    });
   }
 
   async clearWriteBackup(bookId, { owner, token }) {
@@ -519,7 +668,8 @@ export class Store {
     return this.transaction(["settings"], "readwrite", async (store) => {
       const settings = store("settings");
       const backup = await requestResult(settings.get(key));
-      if ((owner && backup?.owner === owner) || (token && backup?.token === token)) settings.delete(key);
+      if ((owner && backup?.owner === owner) || (token && backup?.token === token))
+        removeBackup(settings, key);
     });
   }
 
@@ -527,15 +677,32 @@ export class Store {
     const [book, backup] = await this.transaction(["notebooks", "settings"], "readonly", (store) =>
       Promise.all([
         requestResult(store("notebooks").get(bookId)),
-        requestResult(store("settings").get(writeBackupKey(bookId))),
-      ])
+        (async () => {
+          const key = writeBackupKey(bookId),
+            settings = store("settings");
+          const head = await requestResult(settings.get(key));
+          if (!head || head.writes) return head; // очередь v132
+          const parts = await requestResult(settings.getAll(writeParts(key)));
+          const writes = parts.flatMap((part) => part.writes);
+          if (!writes.length || writes[0].revision !== head.first || head.end !== head.first + writes.length)
+            throw new Error("Резервная очередь неполна.");
+          return { ...head, writes };
+        })(),
+      ]),
     );
     if (!backup) return book;
     if (!validWriteBackup(backup, bookId)) throw new Error("Не удалось проверить резервную очередь тетради.");
     const { stamp, token, writes } = backup;
     const committed = (book?.revision ?? -1) - writes[0].revision;
     const expected = committed === 0 ? stamp : writes[committed - 1]?.stamp;
-    if (!book || book.deleted || committed < 0 || committed >= writes.length || !expected || book.stamp !== expected) {
+    if (
+      !book ||
+      book.deleted ||
+      committed < 0 ||
+      committed >= writes.length ||
+      !expected ||
+      book.stamp !== expected
+    ) {
       await this.clearWriteBackup(bookId, { token });
       return book;
     }
@@ -549,11 +716,11 @@ export class Store {
     for (const { changes: t } of s)
       for (const e of t)
         if ("book" !== e.store) {
-          if (!changeStores.has(e.store))
-            throw new Error("Недопустимая операция хранилища.");
+          if (!changeStores.has(e.store)) throw new Error("Недопустимая операция хранилища.");
           o.add(e.store);
           "objects" === e.store && (o.add("pages"), o.add("styles"));
-          "attachments" === e.store && (o.add("assets"), e.after && a.set(e, await this.prepareAsset(e.after)));
+          "attachments" === e.store &&
+            (o.add("assets"), e.after && a.set(e, await this.prepareAsset(e.after)));
         }
     return this.transaction(
       [...o],
@@ -561,14 +728,20 @@ export class Store {
       async (o) => {
         let n = await requestResult(o("notebooks").get(t));
         if (!n || n.revision !== e)
-          throw new Error("Тетрадь изменилась в другом окне. Сохраните рабочую копию или откройте её заново.");
+          throw new Error(
+            "Тетрадь изменилась в другом окне. Сохраните рабочую копию или откройте её заново.",
+          );
         if (backup) {
           const key = writeBackupKey(t);
           const settings = o("settings");
-          if (n.deleted || n.stamp !== backup.stamp || (await requestResult(settings.get(key)))?.token !== backup.token)
+          if (
+            n.deleted ||
+            n.stamp !== backup.stamp ||
+            (await requestResult(settings.get(key)))?.token !== backup.token
+          )
             throw new Error("Версия тетради изменилась. Откройте её заново.");
           // Восстановление и удаление резервной записи фиксируются вместе.
-          settings.delete(key);
+          removeBackup(settings, key);
         }
         const r = new Map(),
           c = new Set(),
@@ -578,8 +751,7 @@ export class Store {
           for (const e of l) {
             const { store: s, id: d, before: l, after: u } = e;
             if ("book" === s) {
-              if (!bookFields.has(d))
-                throw new Error("Недопустимое поле тетради.");
+              if (!bookFields.has(d)) throw new Error("Недопустимое поле тетради.");
               n[d] = u;
               continue;
             }
@@ -611,7 +783,7 @@ export class Store {
           }
           n.updated = b ?? now();
           n.revision++;
-          n.stamp = (write.stamp ??= uuid());
+          n.stamp = write.stamp ??= uuid();
           n.subjectId &&
             !d.has(n.subjectId) &&
             d.set(n.subjectId, (await requestResult(o("subjects").get(n.subjectId)))?.title);
@@ -627,18 +799,18 @@ export class Store {
               subject: d.get(n.subjectId) ?? "Без предмета",
               operation: e,
               changes: l,
-            })
+            }),
           );
         }
         o("notebooks").put(n);
         o("queue").put({ id: t, revision: n.revision });
         return n;
       },
-      a.size > 0
+      a.size > 0,
     );
   }
   async restore(t, e) {
-    const { book: s, journal: a } = await this.bundle(t);
+    const { book: s, journal: a } = await this.readBundle(t, { historyOnly: true });
     if (e === s.revision) return s;
     if (!a.some((t) => t.revision === e && !t.checkpoint))
       throw new Error("Эта версия больше не доступна в истории.");
@@ -659,7 +831,7 @@ export class Store {
             requestResult(s.get(t)),
             requestResult(a.index("bookId").getAll(t)),
             ...["server-book:", "drive-checkpoint:", "server-upload:"].map((s) =>
-              requestResult(e("settings").get(s + t))
+              requestResult(e("settings").get(s + t)),
             ),
           ]);
         if (!o) return [];
@@ -679,14 +851,15 @@ export class Store {
         }
         s.put({ ...o, opened: now() });
         const l = new Set();
-        for (const t of d) for (const e of t.changes) "objects" === e.store && true === e.after && l.add(e.id);
+        for (const t of d)
+          for (const e of t.changes) "objects" === e.store && true === e.after && l.add(e.id);
         const u = await Promise.all([...l].map((t) => requestResult(e("objects").get(t)))),
           b = await this.readObjects(
             u.filter((e) => e?.bookId === t),
-            e("styles")
+            e("styles"),
           );
         return unpackHistory(d, b);
-      }
+      },
     );
   }
   async localInventory() {
@@ -721,9 +894,9 @@ export class Store {
             attachmentBytes: [...(d.get(t.id)?.values() ?? [])].reduce((t, e) => t + e, 0),
             queueState: r.get(t.id) ?? null,
             serverState: c.get("server-book:" + t.id) ?? null,
-          }))
+          })),
         );
-      }
+      },
     );
   }
   async removeDeviceCopy(t, e) {
@@ -756,13 +929,13 @@ export class Store {
         }
         await releaseAssets(
           s,
-          o.map((t) => t.assetKey)
+          o.map((t) => t.assetKey),
         );
         s("covers").delete(t);
         s("notebooks").delete(t);
         s("queue").delete(t);
         s("settings").delete("server-blocks:" + t);
-        s("settings").delete(writeBackupKey(t));
+        removeBackup(s("settings"), writeBackupKey(t));
         const n = await requestResult(s("sync").get(t));
         return (
           s("sync").put({
@@ -775,7 +948,7 @@ export class Store {
           }),
           true
         );
-      }
+      },
     );
   }
   async purge(t, e, { afterServer: s = false, confirmedStamp: a = null } = {}) {
@@ -812,10 +985,10 @@ export class Store {
         }
         await releaseAssets(o, c);
         o("settings").delete("server-blocks:" + t);
-        o("settings").delete(writeBackupKey(t));
+        removeBackup(o("settings"), writeBackupKey(t));
         for (const e of ["notebooks", "queue"]) o(e).delete(t);
         return o("sync").put({ ...r, id: t, pendingPurge: null, purged: true, purgedAt: now() }), true;
-      }
+      },
     );
   }
   async clearQueue(t, e) {
@@ -886,7 +1059,7 @@ export class Store {
         for (const t of n) await writeAttachment(r, t, true, y);
         await releaseAssets(
           r,
-          h.map((t) => t.assetKey)
+          h.map((t) => t.assetKey),
         );
         for (const [t, e] of Object.entries({ pages: u, objects: b, journal: p })) {
           const s = r(t);
@@ -897,13 +1070,13 @@ export class Store {
                 ? await this.writeObject(r("styles"), a, w)
                 : "journal" === t
                   ? packRevision(a)
-                  : a
+                  : a,
             );
         }
         l && !(await requestResult(r("subjects").get(l.id))) && r("subjects").put(l);
         r("notebooks").put({ ...d, stamp: p.at(-1)?.id ?? d.id, opened: c?.opened ?? d.opened });
         a ? r("queue").put({ id: o, revision: d.revision }) : s && r("queue").delete(o);
-      }
+      },
     );
   }
 }

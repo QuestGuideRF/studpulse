@@ -1,16 +1,26 @@
-import { CATEGORIES, DEFAULTS, PAPER, TOOLS, makeNotebook, makePage, now, uuid } from "../core/model.js?v=121";
+import {
+  CATEGORIES,
+  DEFAULTS,
+  PAPER,
+  TOOLS,
+  makeNotebook,
+  makePage,
+  now,
+  uuid,
+} from "../core/model.js?v=121";
 import {
   checkFile,
   decodeImage,
   releaseImage,
   notebookCover,
   exportFiles,
+  exportStoredDraw,
   fileName,
   forkBundle,
   fromArchive,
   fromPDF,
   saveFile,
-} from "../export/files.js?v=142";
+} from "../export/files.js?v=143";
 import { actions, check, color, field, input, num, readColor, row, select } from "./fields.js?v=118";
 import { confirmAction, date, dialog, esc, icon, icons, time, toast } from "./dom.js?v=118";
 export class Library {
@@ -33,7 +43,9 @@ export class Library {
     icons();
     this.root.addEventListener("click", (e) => this.click(e).catch((e) => toast(e.message, true)));
     this.root.addEventListener("keydown", (e) => {
-      "Escape" === e.key && this.sidebar.classList.contains("open") && (this.setMenu(false), this.menu.focus());
+      "Escape" === e.key &&
+        this.sidebar.classList.contains("open") &&
+        (this.setMenu(false), this.menu.focus());
     });
     const t = document.querySelector("#file-import");
     t.onchange = async () => {
@@ -118,7 +130,7 @@ export class Library {
     this.root.querySelector("#subject-list").innerHTML = this.subjects
       .map(
         (e) =>
-          `<button class="subject ${e.id === this.filter ? "active" : ""}" data-subject="${esc(e.id)}"${e.id === this.filter ? ' aria-current="page"' : ""}><span class="subject-dot" style="--subject:${esc(e.color)}"></span><span>${esc(e.title)}</span></button>`
+          `<button class="subject ${e.id === this.filter ? "active" : ""}" data-subject="${esc(e.id)}"${e.id === this.filter ? ' aria-current="page"' : ""}><span class="subject-dot" style="--subject:${esc(e.color)}"></span><span>${esc(e.title)}</span></button>`,
       )
       .join("");
     "home" === this.route && this.home();
@@ -136,7 +148,7 @@ export class Library {
         "beforeend",
         '<button type="button" class="icon-button" data-subject-settings aria-label="Настройки предмета">' +
           icon("settings") +
-          "</button>"
+          "</button>",
       );
     this.view.innerHTML = e.length ? this.cards(e) : '<p class="empty-library">Нет тетрадей</p>';
   }
@@ -166,7 +178,7 @@ export class Library {
           t.isIntersecting &&
             (this.coverObserver.unobserve(t.target), this.showCover(t.target).catch(() => {}));
       },
-      { rootMargin: "100px" }
+      { rootMargin: "100px" },
     );
     for (const t of e) this.coverObserver.observe(t);
   }
@@ -178,7 +190,7 @@ export class Library {
       this.coverLoads.has(i) ||
         this.coverLoads.set(
           i,
-          notebookCover(this.store, s, t).finally(() => this.coverLoads.delete(i))
+          notebookCover(this.store, s, t).finally(() => this.coverLoads.delete(i)),
         );
       const r = await this.coverLoads.get(i);
       if (!e.isConnected || !r) return;
@@ -210,14 +222,14 @@ export class Library {
         .map(([t, s]) =>
           row(
             color(s.label, "flag_" + t, e.flags[t]),
-            input("HEX или RGB", "hex_" + t, e.flags[t], 'maxlength="32"')
-          )
+            input("HEX или RGB", "hex_" + t, e.flags[t], 'maxlength="32"'),
+          ),
         )
         .join(""),
       o = e.toolOrder
         .map(
           (t, s) =>
-            `<div class="tool-order">${icon(t)}<span>${esc(TOOLS[t])}</span><button type="button" class="icon-button" data-order="${t}" data-delta="-1" ${0 === s ? "disabled" : ""} aria-label="Выше">↑</button><button type="button" class="icon-button" data-order="${t}" data-delta="1" ${s === e.toolOrder.length - 1 ? "disabled" : ""} aria-label="Ниже">↓</button></div>`
+            `<div class="tool-order">${icon(t)}<span>${esc(TOOLS[t])}</span><button type="button" class="icon-button" data-order="${t}" data-delta="-1" ${0 === s ? "disabled" : ""} aria-label="Выше">↑</button><button type="button" class="icon-button" data-order="${t}" data-delta="1" ${s === e.toolOrder.length - 1 ? "disabled" : ""} aria-label="Ниже">↓</button></div>`,
         )
         .join("");
     this.view.innerHTML = `<div class="setting-grid">\n      ${t("Стилус и жесты", "pen", check("Рисование пальцем", "finger", e.finger) + check("Учитывать нажим стилуса", "pressure", e.pressure) + check("Учитывать наклон стилуса", "tilt", e.tilt) + check("Привязка к клеткам", "snap", e.snap) + check("Зачеркнуть, чтобы стереть", "scratch", e.scratch) + check("Возврат к инструменту после ластика", "autoPen", e.autoPen))}\n      ${t("Документ", "paper", select("Положение панели", "toolbar", { top: "Сверху", bottom: "Снизу", left: "Слева", right: "Справа" }, e.toolbar) + select("Режим просмотра", "view", { continuous: "Непрерывная прокрутка", paged: "Перелистывание страниц" }, e.view) + ("paged" === e.view ? select("Перелистывание", "direction", { vertical: "Вертикальное", horizontal: "Горизонтальное" }, e.direction) : "") + select("Полноэкранный режим", "fullscreen", { workspace: "Рабочая область", browser: "Полноэкранный режим браузера" }, e.fullscreen))}\n      ${t("Цвета флажков", "flag", s + '<button class="secondary" data-reset-flags>Сбросить цвета</button>')}\n      ${t("Google Диск", "cloud", '<p id="drive-settings-status">Проверяем доступность Google Диска…</p>' + check("Синхронизировать автоматически", "autoSync", e.autoSync) + '<div class="form-row" id="drive-settings-actions"></div>')}\n      ${t("Хранилище", "lock", '<p id="storage-estimate">Данные сохраняются в браузере.</p><button class="secondary" data-persist>Запросить постоянное хранение</button><button class="secondary" data-import>Импортировать .draw или PDF</button>')}\n      ${t("Порядок инструментов", "move", o)}\n      </div>`;
@@ -237,7 +249,7 @@ export class Library {
           } catch (e) {
             toast(e.message, true);
           }
-        })
+        }),
     );
     navigator.storage
       ?.estimate?.()
@@ -280,7 +292,10 @@ export class Library {
                 Object.hasOwn(s, "persist"))
               ) {
                 const e = await navigator.storage?.persist?.();
-                toast(e ? "Постоянное хранение включено." : "Браузер оставил стандартный режим хранения.", !e);
+                toast(
+                  e ? "Постоянное хранение включено." : "Браузер оставил стандартный режим хранения.",
+                  !e,
+                );
               }
               if (s.order) {
                 const e = [...this.app.settings.toolOrder],
@@ -306,7 +321,7 @@ export class Library {
         if (!s) throw new Error("Введите название предмета.");
         if (
           this.subjects.some(
-            (t) => t.id !== e?.id && t.title.toLocaleLowerCase("ru") === s.toLocaleLowerCase("ru")
+            (t) => t.id !== e?.id && t.title.toLocaleLowerCase("ru") === s.toLocaleLowerCase("ru"),
           )
         )
           throw new Error("Предмет с таким названием уже есть.");
@@ -317,7 +332,7 @@ export class Library {
         this.go("home", o.id);
       },
       e ? "Сохранить" : "Добавить",
-      e ? '<button type="button" class="danger" data-delete-subject>Удалить предмет</button>' : ""
+      e ? '<button type="button" class="danger" data-delete-subject>Удалить предмет</button>' : "",
     );
     e &&
       (t.querySelector("[data-delete-subject]").onclick = () => {
@@ -341,16 +356,16 @@ export class Library {
           "Название",
           "title",
           e?.title ?? "",
-          'required maxlength="120" autofocus placeholder="Например, конспект лекций"'
+          'required maxlength="120" autofocus placeholder="Например, конспект лекций"',
         ) +
           row(
             select("Предмет", "subject", s, e?.subjectId ?? this.filter),
-            color("Цвет обложки", "color", e?.color ?? "#8fb2a5")
+            color("Цвет обложки", "color", e?.color ?? "#8fb2a5"),
           ) +
           `<div id="new-subject-field" hidden>${input("Название нового предмета", "newSubject", "", 'maxlength="120"')}</div>` +
           field(
             "Изображение обложки",
-            '<input name="cover" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif">'
+            '<input name="cover" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif">',
           ) +
           (e?.cover ? check("Убрать изображение с обложки", "removeCover", false) : "") +
           select("Тип бумаги", "paper", PAPER, e?.paper ?? "grid"),
@@ -389,7 +404,9 @@ export class Library {
                 t.pdf ||
                   t.paper === a.paper ||
                   n.push({ store: "pages", id: t.id, before: t, after: { ...t, paper: a.paper } });
-            t ? await t(n, c) : n.length && (await this.store.apply(e.id, e.revision, "Настройки тетради", n));
+            t
+              ? await t(n, c)
+              : n.length && (await this.store.apply(e.id, e.revision, "Настройки тетради", n));
           } else {
             const e = makePage(a.id, { paper: s.get("paper") });
             a.paper = e.paper;
@@ -405,7 +422,7 @@ export class Library {
           await this.refresh();
           this.app.sync?.schedule();
         },
-        e ? "Сохранить" : "Создать"
+        e ? "Сохранить" : "Создать",
       );
     o.querySelector("[name=subject]").onchange = (e) => {
       o.querySelector("#new-subject-field").hidden = "new" !== e.target.value;
@@ -449,7 +466,7 @@ export class Library {
                 if ("export" !== s)
                   return "duplicate" === s
                     ? (await this.store.insert(
-                        forkBundle(await this.store.bundle(e.id), e.title.slice(0, 109) + " · копия")
+                        forkBundle(await this.store.bundle(e.id), e.title.slice(0, 109) + " · копия"),
                       ),
                       await this.refresh(),
                       this.app.sync?.schedule(),
@@ -466,7 +483,7 @@ export class Library {
                                 before: e.deleted,
                                 after: "restore" === s ? null : now(),
                               },
-                            ]
+                            ],
                           ),
                           await this.refresh(),
                           this.app.sync?.schedule())
@@ -478,23 +495,21 @@ export class Library {
                                 throw new Error("Состояние тетради изменилось. Откройте корзину снова.");
                               await this.refresh();
                               this.app.sync?.schedule();
-                            }
+                            },
                           ));
                 this.exportDialog(e);
               } else await this.versions(e.id);
             else this.notebookForm(e);
           })().catch((e) => toast(e.message, true));
-        })
+        }),
     );
   }
   async versions(e, t) {
-    const { book: s, journal: o } = await this.store.bundle(e),
+    const { book: s, journal: o } = await this.store.versions(e),
       i = o
-        .filter((e) => !e.checkpoint)
-        .reverse()
         .map(
           (e) =>
-            `<button type="button" class="result-item" data-version="${e.revision}" ${e.revision === s.revision ? "disabled" : ""}><span>${esc(e.operation)}<br><small>${esc(time(e.at))} · версия ${e.revision}${e.revision === s.revision ? " · текущая" : ""}</small></span></button>`
+            `<button type="button" class="result-item" data-version="${e.revision}" ${e.revision === s.revision ? "disabled" : ""}><span>${esc(e.operation)}<br><small>${esc(time(e.at))} · версия ${e.revision}${e.revision === s.revision ? " · текущая" : ""}</small></span></button>`,
         )
         .join("");
     dialog("История · " + s.title, i || "<p>Пока нет сохранённых изменений.</p>")
@@ -510,12 +525,12 @@ export class Library {
                 this.app.sync?.schedule();
                 t ? await t() : await this.refresh();
               },
-              "Восстановить"
+              "Восстановить",
             );
-          })
+          }),
       );
   }
-  exportDialog(e, t, s = [], o, i = new Set(), r = "all") {
+  exportDialog(e, t, s = [], editor, i = new Set(), r = "all") {
     const a = {
         all: "Вся тетрадь",
         ...(t ? { page: "Текущая страница" } : {}),
@@ -529,43 +544,62 @@ export class Library {
           "Формат",
           "format",
           { draw: "Draw · редактируемая тетрадь", pdf: "PDF", png: "PNG · ZIP при нескольких страницах" },
-          "draw"
+          "draw",
         ) +
           select("Диапазон", "scope", a, r) +
           "<div data-page-range hidden>" +
           row(
             num("С", "from", 1, 1, e.pageIds.length),
-            num("По", "through", e.pageIds.length, 1, e.pageIds.length)
+            num("По", "through", e.pageIds.length, 1, e.pageIds.length),
           ) +
           "</div>",
         async (s) => {
-          const r = s.get("scope"),
-            a = s.get("format"),
-            n = o ? await o() : await this.store.bundle(e.id),
-            c = Number(s.get("from")),
-            l = Number(s.get("through"));
+          const scope = s.get("scope");
+          const format = s.get("format");
+          const from = Number(s.get("from"));
+          const through = Number(s.get("through"));
           if (
-            "range" === r &&
-            (!Number.isInteger(c) || !Number.isInteger(l) || c < 1 || c > l || l > e.pageIds.length)
+            scope === "range" &&
+            (!Number.isInteger(from) ||
+              !Number.isInteger(through) ||
+              from < 1 ||
+              through < from ||
+              through > e.pageIds.length)
           )
             throw new Error("Проверьте диапазон страниц.");
-          const d = "range" === r ? new Set(e.pageIds.slice(c - 1, l)) : i,
-            h = ["all", "page"].includes(r) ? r : ["range", "selected"].includes(r) ? "selected" : "section",
-            u = await exportFiles(
-              n,
-              a,
-              h,
-              "selected" === h ? d : "page" === r ? t : r,
-              this.app.settings.flags,
-              {
-                documents: this.pdfDocuments,
-                cache: this.pdfRasters,
-              }
-            );
-          saveFile(u.blob, fileName(e.title) + "." + u.ext);
+          const mode = ["all", "page"].includes(scope)
+            ? scope
+            : ["range", "selected"].includes(scope)
+              ? "selected"
+              : "section";
+          const selection =
+            scope === "range"
+              ? new Set(e.pageIds.slice(from - 1, through))
+              : mode === "selected"
+                ? i
+                : mode === "page"
+                  ? t
+                  : scope;
+          let result;
+          if (format === "draw") {
+            const book = editor ? await editor.storedBook() : e;
+            result = await exportStoredDraw(this.store.owner, book, mode, selection);
+          }
+          if (!result) {
+            const options = {
+              includeJournal: format === "draw" && mode === "all",
+              pageIds: mode === "selected" ? selection : mode === "page" ? new Set([selection]) : undefined,
+            };
+            const bundle = editor ? await editor.bundle(options) : await this.store.bundle(e.id, options);
+            result = await exportFiles(bundle, format, mode, selection, this.app.settings.flags, {
+              documents: this.pdfDocuments,
+              cache: this.pdfRasters,
+            });
+          }
+          saveFile(result.blob, fileName(e.title) + "." + result.ext);
           toast("Экспорт готов.");
         },
-        "Экспортировать"
+        "Экспортировать",
       );
     n.querySelector("[name=scope]").onchange = (e) => {
       n.querySelector("[data-page-range]").hidden = "range" !== e.target.value;

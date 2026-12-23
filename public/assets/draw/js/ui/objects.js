@@ -2,11 +2,11 @@ import { api } from "../../../js/api.js?v=130";
 import { CATEGORIES, localDay, moscowDay } from "../core/model.js?v=121";
 import { about, multiply } from "../engine/geometry.js?v=123";
 import { HANDWRITING_FONTS } from "../engine/handwriting.js?v=118";
-import { checkWritingGlyphs, placeWriting } from "../engine/writing.js?v=141";
-import { readWritingDocument } from "../export/files.js?v=142";
+import { checkWritingGlyphs, placeWriting } from "../engine/writing.js?v=142";
+import { readWritingDocument } from "../export/files.js?v=143";
 import { dialog, esc, pickFile, toast } from "./dom.js?v=118";
 import { check, color, field, input, num, row, select, textarea } from "./fields.js?v=118";
-import { handwriting } from "./handwriting.js?v=135";
+import { handwriting } from "./handwriting.js?v=136";
 function N(t, e, a = []) {
   if (!t || !a.length) return [{ text: e }];
   const o = [];
@@ -43,7 +43,9 @@ export class ObjectTools {
     this.e = t;
   }
   place(t, e, a) {
-    a ? this.e.replace({ ...a, ...t }, e) : this.e.placeNext((a) => this.e.add({ ...t, x: a[0], y: a[1] }, e));
+    a
+      ? this.e.replace({ ...a, ...t }, e)
+      : this.e.placeNext((a) => this.e.add({ ...t, x: a[0], y: a[1] }, e));
   }
   flag(t) {
     const e = this.e,
@@ -53,13 +55,13 @@ export class ObjectTools {
           "Категория",
           "category",
           Object.fromEntries(Object.entries(CATEGORIES).map(([t, e]) => [t, e.label])),
-          t?.category ?? "lecture"
+          t?.category ?? "lecture",
         ) +
           input(
             "Название раздела",
             "title",
             t?.title ?? "",
-            'maxlength="120" placeholder="Название категории по умолчанию"'
+            'maxlength="120" placeholder="Название категории по умолчанию"',
           ) +
           input("Дата", "date", t?.date.slice(0, 10) ?? localDay(), 'type="date" required'),
         (a) => {
@@ -74,14 +76,14 @@ export class ObjectTools {
           t ? e.replace({ ...t, ...o }, "Изменение флажка") : this.place(o, "Новый раздел");
         },
         t ? "Сохранить" : "Выбрать место",
-        t ? '<button type="button" class="danger" id="delete-flag">Удалить</button>' : ""
+        t ? '<button type="button" class="danger" id="delete-flag">Удалить</button>' : "",
       ),
       o = a.querySelector("#delete-flag");
     o &&
       (o.onclick = () => {
         e.change(
           e.engine.objects.filter((e) => e.id !== t.id),
-          "Удаление флажка"
+          "Удаление флажка",
         );
         a.close();
       });
@@ -94,13 +96,13 @@ export class ObjectTools {
       row(
         num("Ширина", "w", Math.round(t.w), 20, 4e3),
         num("Высота", "h", Math.round(t.h), 20, 4e3),
-        num("Поворот, °", "angle", 0, -360, 360)
+        num("Поворот, °", "angle", 0, -360, 360),
       ) +
         row(
           num("Слева, %", "left", Math.round(100 * e), 0, 90),
           num("Сверху, %", "top", Math.round(100 * a), 0, 90),
           num("Ширина фрагмента, %", "wide", Math.round(100 * o), 5, 100),
-          num("Высота фрагмента, %", "tall", Math.round(100 * n), 5, 100)
+          num("Высота фрагмента, %", "tall", Math.round(100 * n), 5, 100),
         ),
       (e) => {
         const a = ["left", "top", "wide", "tall"].map((t) => +e.get(t) / 100);
@@ -110,7 +112,7 @@ export class ObjectTools {
           n = +e.get("h"),
           s = multiply(t.matrix ?? [1, 0, 0, 1, 0, 0], about(t.x + o / 2, t.y + n / 2, 1, +e.get("angle")));
         this.e.replace({ ...t, w: o, h: n, crop: a, matrix: s }, "Настройки изображения");
-      }
+      },
     );
   }
   async insertImages(t, e) {
@@ -119,7 +121,7 @@ export class ObjectTools {
       (await this.placeDocument(
         a.map((t) => ({ type: "image", file: t })),
         { color: this.e.settings.pen.color },
-        { point: e }
+        { point: e },
       ));
   }
   async placeDocument(t, e, a) {
@@ -134,11 +136,24 @@ export class ObjectTools {
       const c = r.map((t) => ({ store: "pages", id: t.id, before: null, after: t }));
       r.length && c.push({ store: "book", id: "pageIds", before: o.book.pageIds, after: i });
       a.existing && c.push({ store: "objects", id: a.existing.id, before: a.existing, after: null });
+      // Сначала дочитываем невидимые страницы. После этого до transaction
+      // не уступаем управление, чтобы взять последние штрихи на всех страницах.
+      const loaded = new Map();
+      const currentObjects = (id) =>
+        id === o.page.id ? o.engine.objects : (o.drafts.get(id) ?? o.stack?.entries.get(id)?.objects);
+      for (const { page, added } of s.values()) {
+        if ((added.length || page.id === a.existing?.pageId) && !r.includes(page) && !currentObjects(page.id))
+          loaded.set(page.id, await o.store.by("objects", "pageId", page.id));
+      }
       for (const { page: t, objects: e, added: n } of s.values())
         if (n.length || t.id === a.existing?.pageId) {
+          const live = currentObjects(t.id) ?? loaded.get(t.id) ?? e;
+          const objects = new Map(live.map((object) => [object.id, object]));
+          if (a.existing) objects.delete(a.existing.id);
+          for (const object of n) objects.set(object.id, object);
           o.drafts.set(
             t.id,
-            [...e, ...n].sort((t, e) => t.order - e.order)
+            [...objects.values()].sort((left, right) => left.order - right.order),
           );
           for (const t of n) c.push({ store: "objects", id: t.id, before: null, after: t });
         }
@@ -174,7 +189,7 @@ export class ObjectTools {
       try {
         n = Number(
           (await api("/schedule/lecture-number?" + new URLSearchParams({ lesson: s }), { timeout: 3500 }))
-            .number
+            .number,
         );
       } catch {}
     const r = async (e) => {
@@ -183,7 +198,7 @@ export class ObjectTools {
       await this.placeDocument(
         [{ type: "paragraph", runs: [{ text: a }] }],
         { color: t.settings.pen.color },
-        {}
+        {},
       );
     };
     Number.isSafeInteger(n) && n > 0
@@ -192,7 +207,7 @@ export class ObjectTools {
           "Дата и номер лекции",
           input("Номер лекции", "lecture", "", 'type="number" min="1" step="1" required autofocus'),
           (t) => r(Number(t.get("lecture"))),
-          "Вставить"
+          "Вставить",
         );
   }
   async writingStyle(t) {
@@ -215,18 +230,18 @@ export class ObjectTools {
         textarea("Текст", "text", e.text ?? t?.text ?? "", 'rows="6"') +
           field(
             "Документ Word или TXT",
-            '<input name="document" type="file" accept=".docx,.txt"><small data-document-status></small>'
+            '<input name="document" type="file" accept=".docx,.txt"><small data-document-status></small>',
           ) +
           row(
             select("Почерк", "font", r, e.font ?? (n.glyphs ? "saved" : n.font)),
-            color("Цвет", "color", e.color ?? t?.color ?? a.settings.pen.color)
+            color("Цвет", "color", e.color ?? t?.color ?? a.settings.pen.color),
           ) +
           check("Варианты букв своего почерка", "variation", e.variation ?? t?.variation ?? false) +
           select(
             "Размещение",
             "placement",
             { fit: "Автоматически", point: "Выбрать место" },
-            e.placement ?? "fit"
+            e.placement ?? "fit",
           ),
         async (e) => {
           const r = String(e.get("text")).replace(/\r\n?/g, "\n"),
@@ -247,7 +262,7 @@ export class ObjectTools {
         t ? "Сохранить" : "Вставить",
         '<button type="button" class="secondary" data-handwriting>' +
           (o ? "Настроить свой почерк" : "Создать свой почерк") +
-          "</button>"
+          "</button>",
       ),
       l = i.querySelector("[data-document-status]"),
       c = i.querySelector("[name=document]"),
@@ -288,7 +303,7 @@ export class ObjectTools {
     };
     const g = () => {
       i.querySelector("[name=variation]").disabled = !["glyphs", "saved"].includes(
-        i.querySelector("[name=font]").value
+        i.querySelector("[name=font]").value,
       );
     };
     i.querySelector("[name=font]").onchange = g;
@@ -301,7 +316,7 @@ export class ObjectTools {
         ["", "", ""],
         ["", "", ""],
         ["", "", ""],
-      ]
+      ],
     );
     const o = dialog(
         t ? "Таблица" : "Новая таблица",
@@ -320,7 +335,7 @@ export class ObjectTools {
           if (t) return this.placeDocument(n, r, { point: [t.x, t.y], existing: t });
           this.e.placeNext((t) => this.placeDocument(n, r, { point: t }));
         },
-        t ? "Применить" : "Выбрать место"
+        t ? "Применить" : "Выбрать место",
       ),
       n = o.querySelector("#table-editor"),
       s = () =>
@@ -334,8 +349,8 @@ export class ObjectTools {
           .flatMap((t, e) =>
             t.map(
               (t, a) =>
-                `<textarea rows="2" aria-label="Ячейка ${e + 1}, ${a + 1}" data-cell="${e},${a}">${esc(t)}</textarea>`
-            )
+                `<textarea rows="2" aria-label="Ячейка ${e + 1}, ${a + 1}" data-cell="${e},${a}">${esc(t)}</textarea>`,
+            ),
           )
           .join("");
       };
@@ -348,7 +363,7 @@ export class ObjectTools {
           "col" === t.dataset.grow && a.forEach((t) => t.push(""));
           "col" === t.dataset.shrink && a[0].length > 1 && a.forEach((t) => t.pop());
           r();
-        })
+        }),
     );
     r();
   }

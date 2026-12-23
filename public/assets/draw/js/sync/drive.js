@@ -1,11 +1,11 @@
 import { api } from "../../../js/api.js?v=130";
 import { DEFAULTS } from "../core/model.js?v=121";
-import { exportBackupPdf, readDrawResponse } from "../export/files.js?v=142";
+import { exportBackupPdf, readDrawResponse } from "../export/files.js?v=143";
 import { toast } from "../ui/dom.js?v=118";
 import { notebookJobs } from "./jobs.js?v=121";
-import { mergeBundles } from "./merge.js?v=136";
-import { bundleStamp, containsVersion } from "./server.js?v=144";
-import { uploadDrawArchive } from "./uploads.js?v=24";
+import { mergeBundles } from "./merge.js?v=137";
+import { bundleStamp, containsVersion } from "./server.js?v=145";
+import { uploadDrawArchive } from "./uploads.js?v=25";
 const F = new Set([0, 409, 429, 500, 502, 503, 504]);
 export class DriveSync {
   constructor(t) {
@@ -23,13 +23,15 @@ export class DriveSync {
       this.registerOfflineSync();
     });
     document.addEventListener("visibilitychange", () => {
-      document.hidden ? this.flushOnHide() : this.schedule(250, { pull: true, drive: true });
+      document.hidden ? this.flushOnHide() : this.schedule(250, { pull: true, drive: true, reconnect: true });
     });
     addEventListener("pagehide", () => this.flushOnHide());
     navigator.serviceWorker?.addEventListener("message", (t) => {
       "draw-sync" === t.data?.type && this.schedule(0, { pull: true, drive: true, reconnect: true });
     });
-    this.schedule(0, { pull: true, drive: true });
+    if (this.app.online) this.schedule(0, { pull: true, drive: true });
+    else if (navigator.onLine) this.schedule(10000, { pull: true, drive: true, reconnect: true });
+    else this.registerOfflineSync();
   }
   flushOnHide() {
     const t = this.app.editor;
@@ -102,7 +104,10 @@ export class DriveSync {
     const t = this.app.editor;
     if (!t) return;
     const { id: e, stamp: s, revision: r } = t.book,
-      [i, a] = await Promise.all([this.store.get("queue", e), this.store.get("settings", "server-book:" + e)]);
+      [i, a] = await Promise.all([
+        this.store.get("queue", e),
+        this.store.get("settings", "server-book:" + e),
+      ]);
     t !== this.app.editor ||
       t.book.revision !== r ||
       t.pending ||
@@ -125,7 +130,7 @@ export class DriveSync {
       return navigator.locks.request(
         "studpulse:draw:" + this.app.owner,
         { ifAvailable: true },
-        (e) => !!e && t()
+        (e) => !!e && t(),
       );
     const e = crypto.randomUUID(),
       s = () => this.store.claimSync(e, Date.now() + 9e4);
@@ -167,7 +172,10 @@ export class DriveSync {
     const t = this.app.editor;
     if (
       t &&
-      (await Promise.allSettled(t.pendingInputs), await t.queue, t.failed && (await t.retryWrites()), t.failed)
+      (await Promise.allSettled(t.pendingInputs),
+      await t.queue,
+      t.failed && (await t.retryWrites()),
+      t.failed)
     )
       throw new Error("Сначала устраните ошибку локального сохранения тетради.");
     clearTimeout(this.timer);
@@ -310,7 +318,7 @@ export class DriveSync {
             (this.backupsPending
               ? "StudPulse обновлён. Резервное копирование передано серверу."
               : "Синхронизация завершена."),
-          !!this.lastError
+          !!this.lastError,
         );
     } catch (e) {
       if (
@@ -350,6 +358,19 @@ export class DriveSync {
     if (s.book.id !== t.id) throw new Error("Архив Google Drive относится к другой тетради.");
     return s;
   }
+  async waitForInk() {
+    while (true) {
+      if (this.app.locked) throw new DOMException("Сеанс завершён", "AbortError");
+      const editor = this.app.editor;
+      if (
+        !editor?.engine?.active &&
+        !editor?.engine?.touches.size &&
+        performance.now() - (editor?.lastInk ?? -Infinity) > 400
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
   async savePdf(t) {
     const e = "/draw/books/" + encodeURIComponent(t.id) + "/pdf",
       s = (s) => api(e, { method: "POST", body: { stamp: t.stamp, upload: s }, timeout: 6e4 }),
@@ -357,27 +378,28 @@ export class DriveSync {
     if (r.pdfReady || r.pdfStaged) return;
     const i = `${t.id}:${t.stamp}:${t.sha256}`;
     if (this.pdfDraft?.key !== i) {
+      await this.waitForInk();
       const e = await this.app.server.download(t),
         s = { ...DEFAULTS.flags };
       for (const [t, r] of Object.entries(e.book.exportFlags ?? this.app.settings.flags ?? {}))
         Object.hasOwn(s, t) && "string" == typeof r && /^#[\da-f]{6}$/i.test(r) && (s[t] = r);
       let r;
       await Promise.all(
-        ["Caveat", "Marck Script"].map((t) => document.fonts.load('16px "' + t + '"', "Проверка Draw"))
+        ["Caveat", "Marck Script"].map((t) => document.fonts.load('16px "' + t + '"', "Проверка Draw")),
       );
       try {
-        r = await exportBackupPdf(e, s, { stamp: t.stamp, sha256: t.sha256 });
+        r = await exportBackupPdf(e, s, { stamp: t.stamp, sha256: t.sha256 }, () => this.waitForInk());
       } catch (t) {
         throw Object.assign(
           new Error("Не удалось подготовить или проверить резервный PDF. " + t.message, { cause: t }),
-          { code: t.code, details: t.details }
+          { code: t.code, details: t.details },
         );
       }
       this.pdfDraft = { key: i, blob: r };
     }
     const a = await uploadDrawArchive(
         { book: t.id, stamp: t.stamp, expected: t.sha256, purpose: "pdf" },
-        this.pdfDraft.blob
+        this.pdfDraft.blob,
       ),
       n = await s(a);
     if (n.stamp !== t.stamp || (!n.pdfReady && !n.pdfStaged))
@@ -389,7 +411,7 @@ export class DriveSync {
       t.map((t) => ({ ...t, notebookId: t.id })),
       (t) => this.savePdf(t),
       1,
-      t.length ? e : null
+      t.length ? e : null,
     );
   }
   async syncDrive(t, e) {
@@ -416,7 +438,7 @@ export class DriveSync {
           if (e?.purged) {
             if (r && !r.trashed && r.registeredVersion !== r.version)
               throw new Error(
-                "На Google Drive есть изменённая копия удалённой тетради. Она сохранена в Drive."
+                "На Google Drive есть изменённая копия удалённой тетради. Она сохранена в Drive.",
               );
             return (
               r && !r.trashed && l.push({ book: t, stamp: e.stamp, expected: r.version, refresh: true }), null
@@ -427,7 +449,11 @@ export class DriveSync {
           if ((!e && !r) || (!e && d.get(t)?.purged)) return null;
           if ("unavailable" === e?.archive_state) return false;
           const a = r?.version === r?.registeredVersion && r?.backupStamp && r.backupStamp === r.stamp,
-            n = !(!r || !e?.sha256 || (r.sha256 !== e.sha256 && (r.sha256 || !a || r.backupStamp !== e.stamp)));
+            n = !(
+              !r ||
+              !e?.sha256 ||
+              (r.sha256 !== e.sha256 && (r.sha256 || !a || r.backupStamp !== e.stamp))
+            );
           if (
             e &&
             n &&
@@ -478,7 +504,7 @@ export class DriveSync {
           !e.sha256 && u.add(t);
         },
         2,
-        e
+        e,
       );
     if (u.size) for (const t of await s.books()) o.set(t.id, t);
     const m = l
@@ -511,7 +537,7 @@ export class DriveSync {
             notebook: o.get(t)?.title,
             notebookId: t,
             status: 409,
-          })
+          }),
         );
     }
     this.backupRun = new Map(v.map((t) => [t.book, t.stamp]));
@@ -545,7 +571,7 @@ export class DriveSync {
           ? (i++, t.attempts && a++, (o = Math.min(o, Date.parse(t.nextAt))))
           : t.error
             ? r.push(
-                Object.assign(new Error(t.message), { notebook: s?.title, notebookId: t.id, code: t.error })
+                Object.assign(new Error(t.message), { notebook: s?.title, notebookId: t.id, code: t.error }),
               )
             : this.backupRun?.get(t.id) === t.stamp && t.completedStamp === t.stamp && n++);
     }

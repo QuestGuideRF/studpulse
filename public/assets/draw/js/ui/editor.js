@@ -1,5 +1,5 @@
 import { throwIfAborted } from "../core/binary.js?v=6";
-import { attachmentHash } from "../storage/db.js?v=135";
+import { attachmentHash } from "../storage/db.js?v=136";
 import {
   CATEGORIES,
   PAPER,
@@ -15,13 +15,13 @@ import {
 } from "../core/model.js?v=121";
 import { bounds, box, distance } from "../engine/geometry.js?v=123";
 import { GLYPH_ASSET_TYPE } from "../engine/handwriting.js?v=118";
-import { Surface } from "../engine/surface.js?v=131";
-import { PageStack } from "../engine/pages.js?v=131";
-import { canvasPage } from "../engine/render.js?v=125";
-import { Media, fileName, fromPDF, saveFile, toArchive } from "../export/files.js?v=142";
+import { Surface } from "../engine/surface.js?v=132";
+import { PageStack } from "../engine/pages.js?v=132";
+import { renderIdlePage } from "../engine/render.js?v=126";
+import { Media, fileName, fromPDF, saveFile, toArchive } from "../export/files.js?v=143";
 import { confirmAction, dialog, esc, icon, pickFile, toast } from "./dom.js?v=118";
 import { actions, check, color, num, row, select } from "./fields.js?v=118";
-import { ObjectTools } from "./objects.js?v=142";
+import { ObjectTools } from "./objects.js?v=143";
 const M = { ball: "Шариковая", fountain: "Перьевая", dashed: "Пунктирная", dashdot: "Штрихпунктирная" },
   it = {
     line: ["Линия", "M3 12h18"],
@@ -90,6 +90,7 @@ export class Editor {
     this.panel = this.root.querySelector(".page-sidebar");
     this.engine = new Surface(this.scroller, {
       settings: () => this.settings,
+      inkStarted: () => this.pauseThumbnails(),
       blocked: () =>
         this.openingHistory ||
         (this.loading && !this.readyForInk) ||
@@ -190,6 +191,7 @@ export class Editor {
     this.app.sync.updateEditor(this).catch(() => {});
   }
   destroy() {
+    this.destroyed = true;
     clearTimeout(this.savingTimer);
     clearTimeout(this.backupTimer);
     this.rememberPosition(true);
@@ -330,7 +332,7 @@ export class Editor {
               status: t.status,
             }),
             new Set()
-          )
+          ),
         );
       for (const s of e) this.attachmentAttempts.set(s.attachmentId, t);
     }
@@ -383,7 +385,11 @@ export class Editor {
     if (this.app.editor !== this) return;
     const t = (this.saveStatus ??= this.root.querySelector("#save-status"));
     if (!t) return;
-    const e = this.failed ? "Ошибка сохранения" : this.pending ? "Сохранение…" : this.app.sync.bookStatus(this);
+    const e = this.failed
+      ? "Ошибка сохранения"
+      : this.pending
+        ? "Сохранение…"
+        : this.app.sync.bookStatus(this);
     t.textContent !== e && (t.textContent = e);
     t.classList.toggle("failed", !!this.failed);
     const s = !navigator.onLine || !this.app.online;
@@ -480,28 +486,52 @@ export class Editor {
   }
 
   scheduleWriteBackup() {
-    if (this.backupTimer || !this.writes.length) return;
+    if (this.destroyed || this.backupTimer || !this.writes.length) return;
     this.backupTimer = setTimeout(() => {
       this.backupTimer = null;
       this.backupWrites();
-    }, 40);
+    }, this.backupWait ?? 40);
   }
 
   async backupWrites() {
     if (!this.writes.length || !this.confirmedStamp) return;
     const owner = (this.backupOwner ??= uuid());
-    const writes = this.writes.slice();
+    if (this.backupSaving) {
+      await this.backupSaving;
+      if (this.backupOwner === owner) return this.backupWrites();
+      return;
+    }
+    const first = this.writes[0].revision;
+    const previous = this.backedUntil >= first ? this.backupToken : null;
+    const writes = this.writes.slice(previous ? this.backedUntil - first : 0);
+    if (!writes.length) return;
     for (const write of writes) write.stamp ??= uuid();
-    try {
-      await this.store.saveWriteBackup(this.book.id, {
+    const token = uuid();
+    this.backupSaving = this.store
+      .saveWriteBackup(this.book.id, {
         stamp: this.confirmedStamp,
         owner,
-        token: uuid(),
+        token,
         writes,
+        previous,
+      })
+      .then(() => {
+        if (this.backupOwner !== owner) return;
+        this.backedUntil = writes.at(-1).revision + 1;
+        this.backupToken = token;
+        this.backupWait = 40;
+      })
+      .catch((error) => {
+        if (this.backupOwner !== owner) return;
+        // Прерванная транзакция не меняет указатель. Повторяем только недостающую часть.
+        if (error.name === "InvalidStateError") this.backupToken = null;
+        this.backupWait = Math.min(5000, (this.backupWait ?? 40) * 2);
+        if (this.backupWait <= 640) this.scheduleWriteBackup();
+      })
+      .finally(() => {
+        this.backupSaving = null;
       });
-    } catch {
-      // При нехватке места рабочая копия остаётся в памяти для экспорта.
-    }
+    await this.backupSaving;
   }
 
   async clearWriteBackup() {
@@ -510,6 +540,8 @@ export class Editor {
     if (!this.backupOwner) return;
     const owner = this.backupOwner;
     this.backupOwner = null;
+    this.backupToken = null;
+    this.backedUntil = 0;
     await this.store.clearWriteBackup(this.book.id, { owner });
   }
 
@@ -586,10 +618,14 @@ export class Editor {
       this.undoButtons();
     }
   }
-  async bundle() {
+  async storedBook() {
     await Promise.allSettled(this.pendingInputs);
     await this.queue;
-    const t = await this.store.bundle(this.book.id);
+    return this.failed || this.writes.length ? null : this.book;
+  }
+  async bundle(options) {
+    const saved = await this.storedBook();
+    const t = await this.store.bundle(this.book.id, saved ? options : undefined);
     if (!this.failed) return t;
     const e = new Map(t.pages.map((t) => [t.id, t]));
     for (const [t, s] of this.paperDrafts) e.set(t, s);
@@ -601,6 +637,7 @@ export class Editor {
     return { ...t, book: this.book, pages: this.book.pageIds.map((t) => e.get(t)), objects: i, journal: [] };
   }
   add(object, label, input) {
+    this.lastInk = performance.now();
     if (!this.page) return;
     const attached = this.engine.attach(object, input?.finished && input.object === object);
     const objects = this.engine.objects;
@@ -617,12 +654,13 @@ export class Editor {
       [{ store: "objects", id: attached.id, before: null, after: attached }],
       this.page.id,
       "edit",
-      true
+      true,
     );
     if (this.undoStack.length === 1 || this.buttonState !== 1) this.undoButtons();
     if (!this.panel.hidden) this.scheduleThumbnail();
   }
   addSpanning(t, e) {
+    this.lastInk = performance.now();
     const s = uuid(),
       i = [],
       a = [],
@@ -645,7 +683,7 @@ export class Editor {
   replace(t, e) {
     this.change(
       this.engine.objects.map((e) => (e.id === t.id ? t : e)),
-      e
+      e,
     );
   }
   change(objects, label, added, applied) {
@@ -663,14 +701,28 @@ export class Editor {
     if (!this.panel.hidden) this.scheduleThumbnail();
   }
 
-  scheduleThumbnail() {
+  pauseThumbnails() {
+    clearTimeout(this.thumbnailTimer);
+    this.thumbnailTimer = null;
+    for (const [thumb, job] of this.thumbnailJobs ?? []) {
+      job.abort.abort();
+      this.thumbnailJobs.delete(thumb);
+      (this.deferredThumbs ??= new Set()).add(thumb);
+    }
+    if (this.deferredThumbs?.size) this.scheduleThumbnail();
+  }
+  scheduleThumbnail(thumb = this.panel.querySelector(".thumb.active")) {
+    if (thumb) (this.deferredThumbs ??= new Set()).add(thumb);
     clearTimeout(this.thumbnailTimer);
     this.thumbnailTimer = setTimeout(() => {
-      const thumb = this.panel.querySelector(".thumb.active");
-      if (thumb) this.thumbnail(thumb).catch(() => {});
-    }, 200);
+      if (this.engine.active || this.engine.touches.size) return this.scheduleThumbnail(null);
+      const next = this.deferredThumbs?.values().next().value;
+      if (!next) return;
+      this.deferredThumbs.delete(next);
+      this.thumbnail(next).catch(() => {});
+      if (this.deferredThumbs.size) this.scheduleThumbnail(null);
+    }, 320);
   }
-
   replayLocal(t, e, s) {
     // У одиночного штриха одна страница и одна операция. Не строим карту
     // страниц для обычной отмены и повтора в текущей тетради.
@@ -739,9 +791,9 @@ export class Editor {
             e,
             new Map(
               (e === this.page.id ? this.engine.objects : await this.store.by("objects", "pageId", e)).map(
-                (t) => [t.id, t]
-              )
-            )
+                (t) => [t.id, t],
+              ),
+            ),
           );
         t.after ? i.get(e).set(t.id, t.after) : i.get(e).delete(t.id);
       }
@@ -806,7 +858,7 @@ export class Editor {
     const s = await attachmentHash(t),
       i = t.type === GLYPH_ASSET_TYPE ? await stableId(this.book.id + ":glyphs:" + s) : uuid(),
       a = [...this.media.attachments.values()].find(
-        (e) => e.id === i || (e.sha256 === s && (e.blob?.type ?? e.mime) === t.type)
+        (e) => e.id === i || (e.sha256 === s && (e.blob?.type ?? e.mime) === t.type),
       ),
       o = { id: a?.id ?? i, bookId: this.book.id, blob: t, name: e.slice(0, 255), sha256: s };
     await this.store.put("attachments", o);
@@ -837,7 +889,7 @@ export class Editor {
         { store: "pages", id: s.id, before: null, after: s },
         { store: "book", id: "pageIds", before: this.book.pageIds, after: i },
       ],
-      s.id
+      s.id,
     );
     this.stack && (await this.stack.get(s.id), this.stack.layout(this.engine.zoom), this.updatePageStatus());
     t && (await this.show(s.id));
@@ -852,14 +904,14 @@ export class Editor {
           ["move", "Переместить страницу", icon("move")],
           ["pdf", "Добавить страницы из PDF", icon("upload")],
           ["delete", "Удалить страницу", icon("trash"), "remove"],
-        ])
+        ]),
       );
     e.querySelectorAll("[data-action]").forEach(
       (s) =>
         (s.onclick = () => {
           e.close();
           this.pageAction(s.dataset.action, t).catch((t) => toast(t.message, true));
-        })
+        }),
     );
   }
   async pageAction(t, e) {
@@ -877,7 +929,7 @@ export class Editor {
           this.engine.redraw();
           this.stack?.active && (this.stack.active.page = s);
           this.transaction("Настройки бумаги", [{ store: "pages", id: e.id, before: e, after: s }], e.id);
-        }
+        },
       );
     else if ("pdf" === t)
       pickFile(".pdf,application/pdf", async (t) => {
@@ -890,7 +942,7 @@ export class Editor {
         }
         const i = e.pages.map((t) => ({ ...t, bookId: this.book.id })),
           a = i.map(
-            (t) => (this.paperDrafts.set(t.id, t), { store: "pages", id: t.id, before: null, after: t })
+            (t) => (this.paperDrafts.set(t.id, t), { store: "pages", id: t.id, before: null, after: t }),
           );
         a.push({ store: "book", id: "pageIds", before: s, after: [...s, ...i.map((t) => t.id)] });
         this.transaction("Импорт страниц PDF", a, i[0].id);
@@ -911,7 +963,7 @@ export class Editor {
           ...diff("objects", [], s),
           { store: "book", id: "pageIds", before: this.book.pageIds, after: i },
         ],
-        t.id
+        t.id,
       );
       await this.show(t.id);
     } else if ("move" === t)
@@ -924,13 +976,13 @@ export class Editor {
           this.transaction(
             "Перемещение страницы",
             [{ store: "book", id: "pageIds", before: this.book.pageIds, after: s }],
-            e.id
+            e.id,
           );
           this.updatePageStatus();
           this.panel.hidden || this.paintPages();
           this.stack?.layout(this.engine.zoom);
         },
-        "Переместить"
+        "Переместить",
       );
     else if ("delete" === t) return this.deletePages([e.id]);
   }
@@ -944,7 +996,8 @@ export class Editor {
         "Удалить выбранные страницы?",
         `Будет удалено страниц: ${s.length - i.length}. Действие можно отменить.`,
         async () => {
-          if ((await Promise.allSettled(this.pendingInputs), await this.queue, this.failed)) throw this.failed;
+          if ((await Promise.allSettled(this.pendingInputs), await this.queue, this.failed))
+            throw this.failed;
           const t = [];
           for (const i of s.filter((t) => e.has(t))) {
             const e = await this.store.get("pages", i),
@@ -957,7 +1010,7 @@ export class Editor {
           for (const t of e) this.selectedPages.delete(t);
           await this.show(i.includes(a) ? a : i[Math.min(s.indexOf(a), i.length - 1)]);
         },
-        "Удалить"
+        "Удалить",
       );
     }
   }
@@ -980,12 +1033,14 @@ export class Editor {
           e.isIntersecting ? this.thumbnail(t).catch(() => {}) : this.hideThumbnail(t);
         }
       },
-      { root: this.panel.querySelector(".page-thumbs"), rootMargin: "60px" }
+      { root: this.panel.querySelector(".page-thumbs"), rootMargin: "60px" },
     );
     this.thumbnailObserver = t;
     this.panel.querySelectorAll(".thumb").forEach((e) => t.observe(e));
   }
   clearThumbnails() {
+    clearTimeout(this.thumbnailTimer);
+    this.deferredThumbs?.clear();
     this.thumbnailObserver?.disconnect();
     this.thumbnailObserver = null;
     for (const thumb of this.thumbnailJobs?.keys() ?? []) this.hideThumbnail(thumb);
@@ -995,6 +1050,7 @@ export class Editor {
     }
   }
   hideThumbnail(t) {
+    this.deferredThumbs?.delete(t);
     this.thumbnailJobs?.get(t)?.abort.abort();
     this.thumbnailJobs?.delete(t);
     const e = t.querySelector("canvas");
@@ -1004,6 +1060,13 @@ export class Editor {
     if (!t.isConnected || "true" !== t.dataset.visible || this.panel.hidden) return;
     if (((this.thumbnailJobs ??= new Map()), this.thumbnailJobs.has(t)))
       return this.thumbnailJobs.get(t).promise;
+    if (
+      this.engine.active ||
+      this.engine.touches.size ||
+      performance.now() - (this.lastInk ?? -Infinity) < 280
+    )
+      return this.scheduleThumbnail(t);
+    const revision = this.book.revision;
     const e = new AbortController(),
       s = { abort: e };
     this.thumbnailJobs.set(t, s);
@@ -1021,15 +1084,35 @@ export class Editor {
       try {
         const e = o ? this.engine.options : { ...r, flags: this.settings.flags };
         if (s.aborted || !t.isConnected || "true" !== t.dataset.visible || this.panel.hidden) return;
-        const i =
-            t.querySelector("canvas") ??
-            t.querySelector(".thumb-preview").appendChild(document.createElement("canvas")),
-          h = Math.min(96 / a.width, 102 / a.height);
-        i.width = Math.max(1, Math.round(a.width * h));
-        i.height = Math.max(1, Math.round(a.height * h));
-        const d = i.getContext("2d");
-        d.scale(h, h);
-        canvasPage(d, a, n, e);
+        if (
+          this.engine.active ||
+          this.engine.touches.size ||
+          this.book.revision !== revision ||
+          o !== (i === this.page.id)
+        )
+          return this.scheduleThumbnail(t);
+        const preview = t.querySelector(".thumb-preview");
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(96 / a.width, 102 / a.height);
+        canvas.width = Math.max(1, Math.round(a.width * scale));
+        canvas.height = Math.max(1, Math.round(a.height * scale));
+        try {
+          const context = canvas.getContext("2d");
+          if (o && this.engine.paper?.width > 1) {
+            this.engine.flushInk();
+            context.drawImage(this.engine.paper, 0, 0, canvas.width, canvas.height);
+          } else {
+            context.scale(scale, scale);
+            await renderIdlePage(context, a, n, e, () => throwIfAborted(s));
+          }
+          if (s.aborted || !t.isConnected || t.dataset.visible !== "true" || this.panel.hidden) return;
+          if (this.book.revision !== revision || o !== (i === this.page.id)) return this.scheduleThumbnail(t);
+          const old = preview.querySelector("canvas");
+          if (old) old.width = old.height = 1;
+          preview.replaceChildren(canvas);
+        } finally {
+          if (!canvas.isConnected) canvas.width = canvas.height = 1;
+        }
       } finally {
         r?.release();
       }
@@ -1043,7 +1126,7 @@ export class Editor {
     return this.failed
       ? orderedFlags(
           this.book.pageIds,
-          (await this.bundle()).objects.filter((t) => "flag" === t.type)
+          (await this.bundle()).objects.filter((t) => "flag" === t.type),
         )
       : orderedFlags(this.book.pageIds, await this.store.by("objects", "bookType", [this.book.id, "flag"]));
   }
@@ -1084,7 +1167,9 @@ export class Editor {
       i = this.tool;
     if (
       (canvasTools.has(i) &&
-        this.root.querySelector(`[data-tool="${i}"]`)?.setAttribute("aria-expanded", String(this.optionsOpen)),
+        this.root
+          .querySelector(`[data-tool="${i}"]`)
+          ?.setAttribute("aria-expanded", String(this.optionsOpen)),
       !this.optionsOpen)
     ) {
       e.hidden = true;
@@ -1103,7 +1188,7 @@ export class Editor {
           "Выделение",
           "lasso-mode",
           { rect: "Прямоугольное", free: "Произвольное" },
-          this.selection.mode
+          this.selection.mode,
         ) +
         '<button type="button" class="secondary compact" data-command="filters">Фильтры</button>' +
         (t ? `<span class="ribbon-label">Выбрано: ${t}</span>` : "") +
@@ -1176,7 +1261,7 @@ export class Editor {
             Object.entries(it)
               .map(
                 ([t, [s, i]]) =>
-                  `<button type="button" class="icon-button" data-shape="${t}" title="${s}" aria-label="${s}" aria-pressed="${t === e.kind}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="${i}"/></svg></button>`
+                  `<button type="button" class="icon-button" data-shape="${t}" title="${s}" aria-label="${s}" aria-pressed="${t === e.kind}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="${i}"/></svg></button>`,
               )
               .join("") +
             "</div>"
@@ -1190,7 +1275,7 @@ export class Editor {
             t +
             '" style="--sample:' +
             t +
-            '"></button>'
+            '"></button>',
         )
         .join(""),
       o = a ? '<div class="recent-ink" role="group" aria-label="Недавние цвета">' + a + "</div>" : "";
@@ -1252,7 +1337,7 @@ export class Editor {
                 [e.minX, e.minY],
                 [e.maxX, e.maxY],
               ];
-            })
+            }),
           ),
           o = e[0] - a.minX,
           n = e[1] - a.minY,
@@ -1287,7 +1372,7 @@ export class Editor {
       (t) => {
         this.selection.filters = new Set([...t.keys()]);
       },
-      "Применить"
+      "Применить",
     );
   }
   async command(t) {
@@ -1312,15 +1397,15 @@ export class Editor {
         const e = dialog(
           "Флажки",
           `<p>Перетащите флажок на страницу или выберите категорию.</p><div class="action-list">${Object.entries(
-            CATEGORIES
+            CATEGORIES,
           )
             .map(
               ([t, e]) =>
-                `<button type="button" data-flag-choice="${t}"><span style="color:${this.settings.flags[t]}">${icon("flag")}</span>${e.label}</button>`
+                `<button type="button" data-flag-choice="${t}"><span style="color:${this.settings.flags[t]}">${icon("flag")}</span>${e.label}</button>`,
             )
             .join(
-              ""
-            )}</div><button type="button" class="secondary" id="custom-flag">Флажок с названием и датой</button>`
+              "",
+            )}</div><button type="button" class="secondary" id="custom-flag">Флажок с названием и датой</button>`,
         );
         e.querySelector("#custom-flag").onclick = () => this.objects.flag();
         return void e.querySelectorAll("[data-flag-choice]").forEach((t) => {
@@ -1336,7 +1421,7 @@ export class Editor {
                 w: 144,
                 h: 34,
               },
-              "Новый раздел"
+              "Новый раздел",
             );
           t.onclick = () => {
             e.close();
@@ -1367,14 +1452,14 @@ export class Editor {
             actions([
               ["text", "Рукописный текст", icon("text")],
               ["table", "Таблица", icon("table")],
-            ])
+            ]),
           );
           t.querySelectorAll("[data-action]").forEach(
             (e) =>
               (e.onclick = () => {
                 t.close();
                 this.objects[e.dataset.action]().catch((t) => toast(t.message, true));
-              })
+              }),
           );
         }
         return;
@@ -1383,7 +1468,8 @@ export class Editor {
         ? ((this.optionsOpen = !this.optionsOpen), void this.paintOptions())
         : (this.choose(t),
           void (
-            "ruler" === t && ((this.engine.ruler.visible = true), this.engine.invalidate(), this.paintOptions())
+            "ruler" === t &&
+            ((this.engine.ruler.visible = true), this.engine.invalidate(), this.paintOptions())
           ));
     }
     const s = e.command;
@@ -1399,9 +1485,9 @@ export class Editor {
         this.book,
         this.page.id,
         await this.flags(),
-        () => this.bundle(),
+        this,
         new Set(this.selectedPages),
-        "selected"
+        "selected",
       );
     if ("sync" !== s) {
       if (s)
@@ -1426,7 +1512,7 @@ export class Editor {
                           this.paperDrafts.clear();
                           await this.stack?.resetPages();
                           await this.show(
-                            this.book.pageIds.includes(this.page.id) ? this.page.id : this.book.pageIds[0]
+                            this.book.pageIds.includes(this.page.id) ? this.page.id : this.book.pageIds[0],
                           );
                           this.updatePageStatus();
                         }));
@@ -1450,12 +1536,13 @@ export class Editor {
                             }
                             if (s.startsWith("zoom-")) {
                               const t = this.scroller.getBoundingClientRect(),
-                                e = "zoom-reset" === s ? 1 / this.engine.zoom : "zoom-in" === s ? 1.2 : 1 / 1.2;
+                                e =
+                                  "zoom-reset" === s ? 1 / this.engine.zoom : "zoom-in" === s ? 1.2 : 1 / 1.2;
                               return void this.engine.zoomAt(
                                 e,
                                 t.left + t.width / 2,
                                 t.top + t.height / 2,
-                                "zoom-reset" !== s
+                                "zoom-reset" !== s,
                               );
                             }
                             if ("full" === s) {
@@ -1473,29 +1560,32 @@ export class Editor {
                                 num("Масштаб, %", "zoom", 100, 10, 400),
                                 num("Поворот, °", "rotation", 0, -360, 360),
                                 num("По X, пкс", "x", 0, -4e3, 4e3),
-                                num("По Y, пкс", "y", 0, -4e3, 4e3)
+                                num("По Y, пкс", "y", 0, -4e3, 4e3),
                               ),
                               (t) => {
                                 this.engine.transformSelection(
                                   +t.get("zoom") / 100,
                                   +t.get("rotation"),
                                   +t.get("x"),
-                                  +t.get("y")
+                                  +t.get("y"),
                                 );
                               },
-                              "Применить"
+                              "Применить",
                             );
                         } else this.deleteSelection();
                       else this[s]();
                     } else
-                      saveFile(await toArchive(await this.bundle()), fileName(this.book.title) + "-копия.draw");
+                      saveFile(
+                        await toArchive(await this.bundle()),
+                        fileName(this.book.title) + "-копия.draw",
+                      );
                   else
                     this.app.library.exportDialog(
                       this.book,
                       this.page.id,
                       await this.flags(),
-                      () => this.bundle(),
-                      this.exportPages
+                      this,
+                      this.exportPages,
                     );
                 else await this.objects.lectureDate();
               else await this.pageMenu();
@@ -1521,7 +1611,7 @@ export class Editor {
             await this.clearWriteBackup();
             await this.app.close();
           },
-          "Закрыть без сохранения"
+          "Закрыть без сохранения",
         );
       }
       await this.rememberPosition(true);
@@ -1538,7 +1628,7 @@ export class Editor {
           throw new Error("Укажите номер существующей страницы.");
         await this.show(this.book.pageIds[e - 1]);
       },
-      "Перейти"
+      "Перейти",
     );
   }
   async editNotebook() {
@@ -1561,7 +1651,9 @@ export class Editor {
   }
   updateNotebookHeading() {
     this.root.querySelector(".editor-title h1").textContent = this.book.title;
-    this.root.querySelector(".editor-subject").textContent = this.app.library.subjectLabel(this.book.subjectId);
+    this.root.querySelector(".editor-subject").textContent = this.app.library.subjectLabel(
+      this.book.subjectId,
+    );
   }
   key(t) {
     if (

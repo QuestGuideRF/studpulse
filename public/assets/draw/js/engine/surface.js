@@ -14,7 +14,7 @@ import {
   SpatialIndex,
   transform,
 } from "./geometry.js?v=123";
-import { canvasPage, drawObject } from "./render.js?v=125";
+import { canvasPage, drawObject } from "./render.js?v=126";
 const drawingTools = new Set([...PEN_TOOLS, "marker", "shape"]),
   indexedTypes = new Set(["stroke", "shape", "flag", "image", "text", "table"]),
   expandBounds = ({ minX: t, minY: e, maxX: i, maxY: s }, n) => ({
@@ -63,7 +63,7 @@ export class Surface {
           i = this.deferredPointers?.get(e)?.target ?? (this.ownsPointer(e) ? this.overlay : null);
         i !== t.target || i.hasPointerCapture?.(e) || this.capture(e, i);
       },
-      s
+      s,
     );
     window.addEventListener(
       "pointerout",
@@ -73,7 +73,7 @@ export class Surface {
           i = this.deferredPointers?.get(e)?.target ?? this.overlay;
         i.hasPointerCapture?.(e) || this.interruptInput(e);
       },
-      s
+      s,
     );
     const n = () => this.endInput();
     window.addEventListener("blur", n, { signal: i });
@@ -83,7 +83,7 @@ export class Surface {
       () => {
         document.hidden && n();
       },
-      { signal: i }
+      { signal: i },
     );
     const a = () => {
       this.inkRect = null;
@@ -103,11 +103,11 @@ export class Surface {
           return;
         const e = this.point(t),
           i = this.objects.findLast(
-            (t) => "stroke" !== t.type && "shape" !== t.type && inside(e, expandBounds(bounds(t), 3))
+            (t) => "stroke" !== t.type && "shape" !== t.type && inside(e, expandBounds(bounds(t), 3)),
           );
         i && this.callbacks.edit(i);
       },
-      { signal: i }
+      { signal: i },
     );
   }
   ownsPointer(t) {
@@ -178,8 +178,7 @@ export class Surface {
       cancelAnimationFrame(this.flingFrame);
       this.flingFrame = 0;
     }
-    if (this.deferredPointers?.size)
-      for (const t of this.deferredPointers.keys()) this.interruptInput(t);
+    if (this.deferredPointers?.size) for (const t of this.deferredPointers.keys()) this.interruptInput(t);
     if (!this.active && !this.touches.size && !this.rulerPointers?.size && !this.gesture) return;
     const t = this.active,
       e = new Set([...this.touches.keys(), ...(this.rulerPointers?.keys() ?? [])]);
@@ -192,6 +191,8 @@ export class Surface {
   destroy() {
     this.stopIndex();
     this.events.abort();
+    cancelAnimationFrame(this.pinchFrame);
+    for (const canvas of [this.paper, this.overlay]) if (canvas) canvas.width = canvas.height = 1;
     this.resizer.disconnect();
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.flingFrame);
@@ -364,7 +365,11 @@ export class Surface {
         !e))
     )
       return;
-    const o = Math.min(this.scale * (devicePixelRatio || 1), 4096 / Math.max(i, s), Math.sqrt(1e7 / (i * s))),
+    const o = Math.min(
+        this.scale * (devicePixelRatio || 1),
+        4096 / Math.max(i, s),
+        Math.sqrt(((navigator.deviceMemory ?? (navigator.maxTouchPoints ? 2 : 4)) < 4 ? 5e6 : 1e7) / (i * s)),
+      ),
       r = Math.max(1, Math.ceil(i * o)),
       h = Math.max(1, Math.ceil(s * o));
     for (const t of [this.paper, this.overlay]) {
@@ -375,11 +380,39 @@ export class Surface {
     this.redraw();
     this.invalidate();
   }
-  zoomAt(t, e, i, s = false) {
+  applyPinch() {
+    cancelAnimationFrame(this.pinchFrame);
+    this.pinchFrame = 0;
+    const gesture = this.gesture;
+    if (!gesture?.pinch || this.touches.size < 2) return;
+    const { distance, x, y } = gesture.pinch;
+    gesture.pinch = null;
+    const scaling =
+      gesture.distance > 10 &&
+      distance > 10 &&
+      Math.abs(distance - gesture.distance) > (gesture.scaled ? 0.1 : 1.1);
+    const dx = gesture.centerX - x;
+    const dy = gesture.centerY - y;
+    const beforeX = this.scroller.scrollLeft;
+    const beforeY = this.scroller.scrollTop;
+    if (scaling && this.lockedScale == null) {
+      this.zoomAt(distance / gesture.distance, x, y, false, gesture);
+      gesture.distance = distance;
+      gesture.scaled = true;
+      gesture.centerX = x;
+      gesture.centerY = y;
+    } else {
+      this.scroller.scrollBy(dx, dy);
+      // Не теряем дробные перемещения, когда браузер округляет scrollLeft/Top.
+      gesture.centerX = x + clamp(dx - (this.scroller.scrollLeft - beforeX), -0.5, 0.5);
+      gesture.centerY = y + clamp(dy - (this.scroller.scrollTop - beforeY), -0.5, 0.5);
+    }
+  }
+  zoomAt(t, e, i, s = false, gesture = null) {
     if (!this.page || this.active || (null != this.lockedScale && !s)) return;
     const n = this.overlay.getBoundingClientRect(),
-      a = (e - n.left) / n.width,
-      o = (i - n.top) / n.height,
+      a = ((gesture?.centerX ?? e) - n.left) / n.width,
+      o = ((gesture?.centerY ?? i) - n.top) / n.height,
       r = this.zoom;
     this.zoom = clamp(this.zoom * t, 0.45, 3.5);
     null != this.lockedScale && (this.lockedScale *= this.zoom / r);
@@ -513,7 +546,9 @@ export class Surface {
       this.onRuler(this.point(t, e))
     ) {
       t.preventDefault();
-      return void this.rotateRuler((this.ruler.rawAngle ?? this.ruler.angle) + clamp(0.15 * t.deltaY, -12, 12));
+      return void this.rotateRuler(
+        (this.ruler.rawAngle ?? this.ruler.angle) + clamp(0.15 * t.deltaY, -12, 12),
+      );
     }
     if (this.callbacks.pages) return;
     const i = "horizontal" === this.callbacks.settings().direction,
@@ -555,6 +590,18 @@ export class Surface {
     });
   }
 
+  drawPreview(ctx, input) {
+    if (this.callbacks.pages?.preview(input)) return;
+    const tail = input.previewTail;
+    if (!tail) return drawObject(ctx, input.object, this.options, input);
+    // Временная точка существует лишь внутри синхронного вызова Canvas.
+    input.points.push(tail);
+    try {
+      drawObject(ctx, input.object, this.options, input);
+    } finally {
+      input.points.pop();
+    }
+  }
   drawLive() {
     this.inkRect = null;
     this.flushInk();
@@ -567,13 +614,23 @@ export class Surface {
       const { minX: e, minY: i, maxX: s, maxY: n } = this.previewBounds;
       t.clearRect(e, i, s - e, n - i);
     } else (!i || !this.previewClean) && t.clearRect(0, 0, this.page.width, this.page.height);
+    this.previewBounds = null;
+    if (i && e?.bounds) {
+      const margin = 2 * (e.style?.width ?? 3) + 3;
+      const area = expandBounds(e.bounds, margin);
+      if (e.previewTail) {
+        const [x, y] = e.previewTail;
+        area.minX = Math.min(area.minX, x - margin);
+        area.maxX = Math.max(area.maxX, x + margin);
+        area.minY = Math.min(area.minY, y - margin);
+        area.maxY = Math.max(area.maxY, y + margin);
+      }
+      this.previewBounds = area;
+    }
     if (
-      ((this.previewBounds = i && e?.bounds ? expandBounds(e.bounds, 2 * (e.style?.width ?? 3) + 3) : null),
-      (this.previewClean = i && !e),
+      ((this.previewClean = i && !e),
       this.ruler.visible && this.drawRuler(),
-      e?.object
-        ? this.callbacks.pages?.preview(e) || drawObject(t, e.object, this.options, e)
-        : this.callbacks.pages?.clearPreview(),
+      e?.object ? this.drawPreview(t, e) : this.callbacks.pages?.clearPreview(),
       "lasso" === e?.tool && !e.drag && e.points.length > 1)
     ) {
       t.save();
@@ -610,7 +667,7 @@ export class Surface {
           drawObject(
             t,
             { ...s, matrix: multiply(about(0, 0, 1, 0, ...i), s.matrix ?? [1, 0, 0, 1, 0, 0]) },
-            this.options
+            this.options,
           );
       }
       t.restore();
@@ -670,7 +727,7 @@ export class Surface {
         h = (n[1] + a[1]) / 2 - o;
       [this.ruler.x, this.ruler.y] = transform(
         [this.ruler.x, this.ruler.y],
-        about(e, o, 1, (180 * t) / Math.PI, r, h)
+        about(e, o, 1, (180 * t) / Math.PI, r, h),
       );
       this.rotateRuler((this.ruler.rawAngle ?? this.ruler.angle) + (180 * t) / Math.PI);
     } else {
@@ -729,7 +786,8 @@ export class Surface {
       c = t[1] - s;
     if (
       !e &&
-      (Math.abs(c * r - l * h) > 22 || Math.abs(l * r + c * h) > Math.min(0.8 * this.page.width, 530) / 2 + 12)
+      (Math.abs(c * r - l * h) > 22 ||
+        Math.abs(l * r + c * h) > Math.min(0.8 * this.page.width, 530) / 2 + 12)
     )
       return t;
     const p = l * r + c * h;
@@ -772,6 +830,8 @@ export class Surface {
       if (this.touches.size === 1) {
         this.gesture = { time: performance.now(), max: 1, moved: 0, dx: 0, dy: 0 };
       } else {
+        this.gesture.distance = null;
+        this.gesture.pinch = null;
         this.gesture.max = Math.max(this.gesture.max, this.touches.size);
         return this.cancel();
       }
@@ -793,10 +853,11 @@ export class Surface {
       autoPen: settings.autoPen,
     };
     if (drawingTools.has(this.tool)) {
+      this.callbacks.inkStarted?.();
       input.stylus = { pressure: settings.pressure, tilt: settings.tilt };
       this.applyStylus(point, input.stylus);
       input.style = { ...(settings[this.tool] ?? settings[inkStyle(this.tool)]) };
-      input.stabilize = [1, 0.76, 0.56, 0.42][input.style.stabilize] ?? 1;
+      input.stabilize = [1, 0.84, 0.67, 0.5][input.style.stabilize] ?? 1;
       const first = this.tool === "pen" && this.ruler.visible ? this.project(point, false) : point;
       input.projected = first !== point;
       input.points[0] = first;
@@ -885,7 +946,7 @@ export class Surface {
     }
     if (this.touches.has(t.pointerId) && this.gesture) {
       const e = this.touches.get(t.pointerId),
-        i = this.touches.size >= 2 ? [...this.touches.values()] : null;
+        i = this.touches.size >= 2 && !(this.gesture.distance > 10) ? [...this.touches.values()] : null;
       this.touches.set(t.pointerId, { x: t.clientX, y: t.clientY });
       const s = this.gesture,
         n = t.clientX - e.x,
@@ -901,11 +962,17 @@ export class Surface {
         (s.lastMotion = o),
         this.touches.size >= 2)
       ) {
-        const [t, e] = [...this.touches.values()],
-          [s, n] = i,
-          a = Math.hypot(s.x - n.x, s.y - n.y),
-          o = Math.hypot(t.x - e.x, t.y - e.y);
-        a > 10 && Math.abs(o - a) > 1.1 && this.zoomAt(o / a, (t.x + e.x) / 2, (t.y + e.y) / 2);
+        const [first, second] = this.touches.values();
+        const distance = Math.hypot(first.x - second.x, first.y - second.y);
+        if (!s.distance || s.distance <= 10) {
+          const [left, right] = i;
+          s.distance = Math.hypot(left.x - right.x, left.y - right.y) || distance;
+          s.centerX = (left.x + right.x) / 2;
+          s.centerY = (left.y + right.y) / 2;
+        }
+        s.pinch = { distance, x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
+        if (!this.pinchFrame) this.pinchFrame = requestAnimationFrame(() => this.applyPinch());
+        return;
       }
       if (!this.active) {
         const t = this.scroller,
@@ -950,8 +1017,11 @@ export class Surface {
           Math.abs(point[4] - last[4]) < 2)
       )
         continue;
+      // Сглаживаем постоянный контур, конец предпросмотра следует за пером.
+      e.previewTail = smooth && e.pointer === "pen" ? point.slice() : null;
       if (smooth) {
-        const factor = stabilize + (1 - stabilize) * clamp((gap * (t.inputScale ?? this.scale)) / 25, 0, 0.62);
+        const factor =
+          stabilize + (1 - stabilize) * clamp((gap * (t.inputScale ?? this.scale)) / 25, 0, 0.62);
         point[0] = last[0] + (point[0] - last[0]) * factor;
         point[1] = last[1] + (point[1] - last[1]) * factor;
       }
@@ -965,6 +1035,40 @@ export class Surface {
       }
     }
     if (before === e.points.length) return;
+    if (
+      !released &&
+      !e.crossed &&
+      !e.projected &&
+      e.pointer === "pen" &&
+      e.object?.type === "stroke" &&
+      rect &&
+      typeof t.getPredictedEvents === "function" &&
+      e.points.length >= 3
+    ) {
+      // Только ближайший прогноз, в направлении движения и не дальше 8 CSS-пикселей.
+      const last = e.previewTail ?? e.points.at(-1),
+        prev = e.points.at(-2);
+      let prediction;
+      try {
+        prediction = t.getPredictedEvents()?.[0];
+      } catch {
+        /* API недоступен для этого события */
+      }
+      if (prediction && prediction.timeStamp > last[5] && prediction.timeStamp - last[5] <= 12) {
+        const next = this.point(prediction, rect);
+        const dx = next[0] - last[0],
+          dy = next[1] - last[1];
+        const gap = Math.hypot(dx, dy);
+        if (
+          gap * this.scale <= 8 &&
+          gap <= 1.5 * distance(last, prev) &&
+          dx * (last[0] - prev[0]) + dy * (last[1] - prev[1]) > 0
+        ) {
+          e.previewTail = [next[0], next[1], ...last.slice(2)];
+        }
+      }
+    }
+    if (e.crossed) e.previewTail = null;
     if (e.tool === "eraser") {
       this.erase(e, e.points);
       e.points[0] = e.points.at(-1);
@@ -1001,9 +1105,12 @@ export class Surface {
   finish(event, cancelled) {
     const id = event.pointerId;
     if (this.rulerPointers?.delete(id)) return;
-    if (this.touches.delete(id) && !this.touches.size && this.gesture) {
+    if (this.pinchFrame && this.touches.has(id)) this.applyPinch();
+    const removed = this.touches.delete(id);
+    if (removed && this.gesture) this.gesture.distance = null;
+    if (removed && !this.touches.size && this.gesture) {
       const { max, moved, time, dx, dy, edge, lastMotion } = this.gesture;
-      if (!cancelled && max > 1 && moved < 20 && performance.now() - time < 430) {
+      if (!cancelled && !this.gesture.scaled && max > 1 && moved < 20 && performance.now() - time < 430) {
         if (max === 2) this.callbacks.undo();
         if (max === 3) this.callbacks.redo();
       }
@@ -1028,6 +1135,7 @@ export class Surface {
     if (!input || input.id !== id) return;
     // В pointerup может прийти последняя точка, даже если не было pointermove.
     if (!cancelled) this.pointermove(event);
+    input.previewTail = null;
     this.active = null;
     this.invalidate();
 
@@ -1073,7 +1181,7 @@ export class Surface {
         } else
           !t.partial &&
             pointsOnPath(e, Math.max(2, t.radius / 2)).some((e) =>
-              inside(e, expandBounds(bounds(n), t.radius))
+              inside(e, expandBounds(bounds(n), t.radius)),
             ) &&
             s.set(n.id, []);
     if (!s.size) return;
@@ -1143,7 +1251,7 @@ export class Surface {
       e,
       this.page,
       this.query(expandBounds(t, 2 / Math.min(i, s))).sort((t, e) => t.order - e.order),
-      this.options
+      this.options,
     );
     e.restore();
   }
@@ -1173,13 +1281,13 @@ export class Surface {
     const c = new Set(
       this.query(i)
         .filter((e) => "stroke" === e.type && 0 === eraseStroke(e, t, 5, false).length)
-        .map((t) => t.id)
+        .map((t) => t.id),
     );
     return (
       !!c.size &&
       (this.callbacks.change(
         this.objects.filter((t) => !c.has(t.id)),
-        "Зачёркивание"
+        "Зачёркивание",
       ),
       true)
     );
@@ -1200,7 +1308,7 @@ export class Surface {
           "free" === t.mode &&
           !i &&
           !(n.points ?? rectPoints(bounds(n))).some((e) =>
-            inPolygon(n.points ? transform(e, n.matrix) : e, t.points)
+            inPolygon(n.points ? transform(e, n.matrix) : e, t.points),
           )
         )
           continue;
@@ -1230,7 +1338,7 @@ export class Surface {
       s = this.scroller.getBoundingClientRect();
     this.scroller.scrollBy(
       i.left - s.left + t * this.scale - s.width / 2,
-      i.top - s.top + e * this.scale - 0.33 * s.height
+      i.top - s.top + e * this.scale - 0.33 * s.height,
     );
   }
   attach(object, owned = false) {

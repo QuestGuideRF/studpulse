@@ -73,33 +73,82 @@ final class DrawController
             throw new ApiError(409, 'DRAW_FULL_ARCHIVE', 'Обновите страницу для отправки полной тетради.');
         }
         $file = null;
-        $previousStamp = '';
         try {
+            Idempotency::requireActive($user);
+            $previousVersion = Archives::lookup($user, $id);
+            $replay = false;
+            $previousStamp = $previousVersion['stamp'] ?? '';
+            if (
+                $previousStamp === $stamp
+                && ($purged ? !empty($previousVersion['archive_cleared_at']) : empty($previousVersion['archive_cleared_at']) && Archives::state($user, $previousVersion, $repair) === 'available')
+            ) {
+                $replay = true;
+            }
+            if (!$replay && (!empty($previousVersion['archive_cleared_at']) || $previousStamp !== $expected)) {
+                throw new ApiError(409, 'DRAW_VERSION', 'Тетрадь изменилась на другом устройстве.');
+            }
+            if (
+                !$replay && $repair
+                && (!$previousVersion || $purged || (string) $previousVersion['revision'] !== (string) ($params['revision'] ?? '') || Archives::state($user, $previousVersion, true) !== 'missing')
+            ) {
+                throw new ApiError(
+                    409,
+                    'DRAW_REPAIR_STATE',
+                    'StudPulse не подтвердил потерю архива этой версии.'
+                );
+            }
+            $reference = $manifest = $subject = $title = null;
+            if (!$purged && !$replay) {
+                $verifiedHash = null;
+                $file = $upload !== ''
+                    ? ArchiveUploads::open($user, $id, $upload, $stamp, $expected, verifiedHash: $verifiedHash)
+                    : Input::file('application/zip');
+                $manifest = Archives::recoveryManifest(
+                    $file,
+                    $id,
+                    $stamp,
+                    $repair ? $expected : $stamp,
+                    allowEmpty: true,
+                    allowDeleted: true
+                );
+                $title = $manifest['title'];
+                $subject = $manifest['subjectId'] ?? null;
+                if (
+                    $title === ''
+                    || mb_strlen($title) > 180
+                    || $subject !== null && (!is_string($subject) || !ArchiveFiles::validOwner($subject))
+                ) {
+                    throw new ApiError(
+                        422,
+                        'DRAW_ARCHIVE_METADATA',
+                        'Некорректное название или предмет тетради.'
+                    );
+                }
+                if (
+                    $repair
+                    && $stamp === $expected
+                    && ($title !== $previousVersion['title'] || $subject !== $previousVersion['subject_id'] || !empty($manifest['deleted']) !== !empty($previousVersion['deleted_at']))
+                ) {
+                    throw new ApiError(
+                        422,
+                        'DRAW_REPAIR_VERSION',
+                        'Метаданные оригинала не совпадают с версией StudPulse.'
+                    );
+                }
+                $reference = Archives::stage($user, $file, $previousVersion['archive_key'] ?? null, $verifiedHash);
+            }
+            // Файл уже проверен и размещён под уникальным ключом. При откате
+            // ArchiveCleanup удалит только файлы, не имеющие ссылок в БД.
             $commitResult = DB::transaction(
-                function () use ($auth, $user, $id, $stamp, $expected, $upload, $purged, $repair, &$file, &$previousStamp, $params): array {
-                    if ((DB::one('SELECT status FROM users WHERE id=? FOR UPDATE', [$user])['status'] ?? '') !== 'active') {
-                        throw new ApiError(403, 'DRAW_OWNER', 'Аккаунт недоступен.');
+                function () use ($auth, $user, $id, $stamp, $purged, $repair, $previousStamp, $previousVersion,
+                    $reference, $manifest, $subject, $title, $replay): array {
+                    Idempotency::requireActive($user, exclusive: true);
+                    $current = Archives::lookup($user, $id, ' FOR UPDATE');
+                    if ($current !== $previousVersion) {
+                        throw new ApiError(409, 'DRAW_VERSION', 'Тетрадь изменилась во время проверки архива.');
                     }
-                    $previousVersion = Archives::lookup($user, $id, ' FOR UPDATE');
-                    $previousStamp = $previousVersion['stamp'] ?? '';
-                    if (
-                        $previousStamp === $stamp
-                        && ($purged ? !empty($previousVersion['archive_cleared_at']) : empty($previousVersion['archive_cleared_at']) && Archives::state($user, $previousVersion, $repair) === 'available')
-                    ) {
-                        return ['stamp' => $stamp, 'revision' => (int) $previousVersion['revision']] + ($repair ? ['repaired' => true] : []);
-                    }
-                    if (!empty($previousVersion['archive_cleared_at']) || $previousStamp !== $expected) {
-                        throw new ApiError(409, 'DRAW_VERSION', 'Тетрадь изменилась на другом устройстве.');
-                    }
-                    if (
-                        $repair
-                        && (!$previousVersion || $purged || (string) $previousVersion['revision'] !== (string) ($params['revision'] ?? '') || Archives::state($user, $previousVersion, true) !== 'missing')
-                    ) {
-                        throw new ApiError(
-                            409,
-                            'DRAW_REPAIR_STATE',
-                            'StudPulse не подтвердил потерю архива этой версии.'
-                        );
+                    if ($replay) {
+                        return ['stamp' => $stamp, 'revision' => (int) $current['revision']] + ($repair ? ['repaired' => true] : []);
                     }
                     $revision = (int) ($previousVersion['revision'] ?? 0) + (int) ($previousStamp !== $stamp);
                     if ($purged) {
@@ -115,31 +164,6 @@ final class DrawController
                             ArchiveCleanup::scheduleReplaced($user, $previousVersion['archive_key']);
                         }
                     } else {
-                        $verifiedHash = null;
-                        $file = $upload !== ''
-                            ? ArchiveUploads::open($user, $id, $upload, $stamp, $expected, verifiedHash: $verifiedHash)
-                            : Input::file('application/zip');
-                        $manifest = Archives::recoveryManifest(
-                            $file,
-                            $id,
-                            $stamp,
-                            $repair ? $expected : $stamp,
-                            allowEmpty: true,
-                            allowDeleted: true
-                        );
-                        $title = $manifest['title'];
-                        $subject = $manifest['subjectId'] ?? null;
-                        if (
-                            $title === ''
-                            || mb_strlen($title) > 180
-                            || $subject !== null && (!is_string($subject) || !ArchiveFiles::validOwner($subject))
-                        ) {
-                            throw new ApiError(
-                                422,
-                                'DRAW_ARCHIVE_METADATA',
-                                'Некорректное название или предмет тетради.'
-                            );
-                        }
                         if (
                             $subject !== null
                             && $subject !== ($previousVersion['subject_id'] ?? null)
@@ -150,18 +174,6 @@ final class DrawController
                         ) {
                             Access::subject($auth, $subject);
                         }
-                        if (
-                            $repair
-                            && $stamp === $expected
-                            && ($title !== $previousVersion['title'] || $subject !== $previousVersion['subject_id'] || !empty($manifest['deleted']) !== !empty($previousVersion['deleted_at']))
-                        ) {
-                            throw new ApiError(
-                                422,
-                                'DRAW_REPAIR_VERSION',
-                                'Метаданные оригинала не совпадают с версией StudPulse.'
-                            );
-                        }
-                        $reference = Archives::stage($user, $file, $previousVersion['archive_key'] ?? null, $verifiedHash);
                         DB::run(
                             'INSERT INTO draw_notebooks(user_id,id,stamp,title,subject_id,revision,deleted_at,
                             file_key,file_sha256,file_bytes)

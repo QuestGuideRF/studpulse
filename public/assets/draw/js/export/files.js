@@ -1,4 +1,4 @@
-import { archiveTask, hashArchive as wt } from "../../../js/upload-parts.js?v=12";
+import { archiveTask, hashArchive as wt } from "../../../js/upload-parts.js?v=13";
 export { wt as hashArchive };
 import { attachmentIssue, readRange, throwIfAborted, timeoutSignal } from "../core/binary.js?v=6";
 export async function readDrawResponse(e, { signal: t, size: a, sha256: r, owner, onArchive: n } = {}) {
@@ -55,8 +55,9 @@ export async function readDrawResponse(e, { signal: t, size: a, sha256: r, owner
 }
 import { loadPdfEngine, pdfOptions, validatePdfPages } from "../../../js/pdf-engine.js?v=5";
 import { makeNotebook, makePage, now, orderedFlags, uuid } from "../core/model.js?v=121";
-import { canvasPage } from "../engine/render.js?v=125";
+import { canvasPage, renderIdlePage } from "../engine/render.js?v=126";
 import { bounds } from "../engine/geometry.js?v=123";
+import { attachmentIds } from "../storage/db.js?v=136";
 import { GLYPH_ASSET_TYPE, HANDWRITING_FONTS, loadHandwritingFont } from "../engine/handwriting.js?v=118";
 import { openZip, writeZip, writeZipEntries } from "./zip.js?v=121";
 const X = 1024 * Math.floor(Math.min(512, 48 * (globalThis.navigator?.deviceMemory ?? 4))) * 1024,
@@ -81,7 +82,7 @@ const X = 1024 * Math.floor(Math.min(512, 48 * (globalThis.navigator?.deviceMemo
                   r(new Error("Не удалось загрузить библиотеку " + t));
                 };
                 document.head.append(n);
-              })
+              }),
             ),
           et.get(t)),
   loadJSZip = () => xt("jszip.js", "JSZip"),
@@ -103,7 +104,7 @@ export function saveFile(e, t) {
 export const fileName = (e) => e.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 100) || "Конспект";
 function canvasBlob(e, t = "image/png", a) {
   return new Promise((r, n) =>
-    e.toBlob((e) => (e ? r(e) : n(new Error("Не удалось сохранить изображение"))), t, a)
+    e.toBlob((e) => (e ? r(e) : n(new Error("Не удалось сохранить изображение"))), t, a),
   );
 }
 const ct = /^image\/(png|jpeg|webp|gif|avif)$/,
@@ -125,8 +126,8 @@ const ct = /^image\/(png|jpeg|webp|gif|avif)$/,
   },
   Kt = new Set(
     "svg g defs title desc path rect circle ellipse line polyline polygon text tspan linearGradient radialGradient stop clipPath mask pattern use symbol".split(
-      " "
-    )
+      " ",
+    ),
   );
 async function Qt(e) {
   const t = await e.text();
@@ -191,7 +192,8 @@ export async function prepareImage(e) {
   let i;
   try {
     const e = Math.min(1, 2600 / Math.max(o.naturalWidth, o.naturalHeight));
-    if (ct.test(n.type) && 1 === e) return { blob: n, name: a, width: o.naturalWidth, height: o.naturalHeight };
+    if (ct.test(n.type) && 1 === e)
+      return { blob: n, name: a, width: o.naturalWidth, height: o.naturalHeight };
     i = document.createElement("canvas");
     i.width = Math.max(1, Math.round(o.naturalWidth * e));
     i.height = Math.max(1, Math.round(o.naturalHeight * e));
@@ -243,7 +245,7 @@ export async function notebookCover(e, t, a) {
               i.result?.cover === a && e("covers").put({ id: t, version: a, blob: o });
               r();
             };
-          })
+          }),
       ),
       o);
 }
@@ -261,7 +263,7 @@ async function te(e) {
           })().catch((t) => {
             at.delete(e.id);
             throw t;
-          })
+          }),
         ),
       at.get(e.id))
     : "Caveat";
@@ -270,7 +272,7 @@ export async function checkAttachment({ blob: e }, t = e?.type) {
   if (!(e instanceof Blob && e.size)) throw new Error("Вложение отсутствует или пусто.");
   if (!ct.test(t ?? "") && "application/pdf" !== t) return;
   const a = new Uint8Array(
-      await readRange(e, 0, Math.min(e.size, "application/pdf" === t || "image/avif" === t ? 1024 : 32))
+      await readRange(e, 0, Math.min(e.size, "application/pdf" === t || "image/avif" === t ? 1024 : 32)),
     ),
     r = new TextDecoder("latin1").decode(a);
   if (
@@ -285,7 +287,7 @@ export async function checkAttachment({ blob: e }, t = e?.type) {
   )
     throw new Error("Заголовок вложения не соответствует формату " + t + ".");
 }
-async function rt(e, { strict: t = false } = {}) {
+async function rt(e, { strict: t = false, beforePage } = {}) {
   await checkAttachment({ blob: e });
   const a = await loadPdfEngine(),
     r = e.size > 16777216 ? 1048576 : 65536,
@@ -300,6 +302,10 @@ async function rt(e, { strict: t = false } = {}) {
     s = t;
   });
   let p;
+  async function getPage(index) {
+    if (beforePage) await beforePage();
+    return p.getPage(index);
+  }
   h.catch(() => {});
   o.abort = () => {
     d = true;
@@ -319,7 +325,8 @@ async function rt(e, { strict: t = false } = {}) {
     p = await Promise.race([i.promise, h]);
   } catch (r) {
     if (
-      (await (l ?? i.destroy().catch(() => {})), e.size > 33554432 || (!c && "InvalidPDFException" !== r.name))
+      (await (l ?? i.destroy().catch(() => {})),
+      e.size > 33554432 || (!c && "InvalidPDFException" !== r.name))
     )
       throw r;
     i = a.getDocument(pdfOptions({ data: new Uint8Array(await readRange(e)), stopAtErrors: t }));
@@ -331,7 +338,7 @@ async function rt(e, { strict: t = false } = {}) {
     }
     return {
       numPages: p.numPages,
-      getPage: (e) => p.getPage(e),
+      getPage,
       waitFor: (e) => e,
       cleanup: () => p.cleanup(),
       destroy: () => i.destroy(),
@@ -339,7 +346,7 @@ async function rt(e, { strict: t = false } = {}) {
   }
   return {
     numPages: p.numPages,
-    getPage: (e) => Promise.race([p.getPage(e), h]),
+    getPage: (index) => Promise.race([getPage(index), h]),
     waitFor: (e) => Promise.race([e, h]),
     cleanup: () => Promise.race([p.cleanup(), h]),
     destroy: () => l ?? i.destroy(),
@@ -576,7 +583,7 @@ const x = (e, t, a) => "number" == typeof e && Number.isFinite(e) && e >= t && e
   dt = (e) =>
     Array.isArray(e) &&
     e.every(
-      (e) => e && S(e.text, 1e4) && [e.bold, e.underline].every((e) => void 0 === e || "boolean" == typeof e)
+      (e) => e && S(e.text, 1e4) && [e.bold, e.underline].every((e) => void 0 === e || "boolean" == typeof e),
     ),
   It = (e) =>
     e &&
@@ -587,7 +594,7 @@ const x = (e, t, a) => "number" == typeof e && Number.isFinite(e) && e >= t && e
       (e) =>
         Array.isArray(e) &&
         e.length <= 1500 &&
-        e.every((e) => Array.isArray(e) && 2 === e.length && e.every((e) => x(e, -1, 4)))
+        e.every((e) => Array.isArray(e) && 2 === e.length && e.every((e) => x(e, -1, 4))),
     );
 function pt(e) {
   if (!e) return true;
@@ -599,7 +606,7 @@ function pt(e) {
       ([e, t]) =>
         1 === Array.from(e).length &&
         It(t) &&
-        (!t.variants || (Array.isArray(t.variants) && t.variants.length <= 6 && t.variants.every(It)))
+        (!t.variants || (Array.isArray(t.variants) && t.variants.length <= 6 && t.variants.every(It))),
     )
   );
 }
@@ -617,7 +624,8 @@ function Mt(e) {
 function jt(e) {
   if (
     !(e && j(e.id) && j(e.pageId) && j(e.bookId) && _(e.created) && x(e.order, 0, 1e15)) ||
-    (e.matrix && (!Array.isArray(e.matrix) || 6 !== e.matrix.length || !e.matrix.every((e) => x(e, -1e5, 1e5))))
+    (e.matrix &&
+      (!Array.isArray(e.matrix) || 6 !== e.matrix.length || !e.matrix.every((e) => x(e, -1e5, 1e5))))
   )
     return false;
   if ("stroke" === e.type || "shape" === e.type) {
@@ -630,7 +638,7 @@ function jt(e) {
         ? ["pen", "marker", "pencil", "brush"].includes(e.tool)
         : e.points.length >= 2 &&
           ["rectangle", "ellipse", "curve", "line", "arrow", "doubleArrow", "semicircle", "polygon"].includes(
-            e.kind
+            e.kind,
           ) &&
           (!Object.hasOwn(e, "bend") || x(e.bend, -2, 2)))
     );
@@ -674,7 +682,7 @@ function jt(e) {
             x(t.height, 1 === e.layout ? 0.01 : e.step, 12e3) &&
             Array.isArray(t.lines) &&
             t.lines.length === e.cells[0].length &&
-            t.lines.every((e) => Array.isArray(e) && e.every(dt))
+            t.lines.every((e) => Array.isArray(e) && e.every(dt)),
         ))
     );
   }
@@ -684,7 +692,7 @@ function jt(e) {
         Array.isArray(e.series) &&
         e.series.length <= 4096 &&
         e.series.every(
-          (e) => null === e || (Array.isArray(e) && 2 === e.length && e.every((e) => x(e, -1e15, 1e15)))
+          (e) => null === e || (Array.isArray(e) && 2 === e.length && e.every((e) => x(e, -1e15, 1e15))),
         ) &&
         [e.xmin, e.xmax, e.ymin, e.ymax].every((e) => x(e, -1e8, 1e8)) &&
         e.xmin < e.xmax &&
@@ -736,7 +744,7 @@ function St(e) {
       (!t.deleted || _(t.deleted)) &&
       Number.isSafeInteger(t.revision) &&
       t.revision >= 0 &&
-      (!t.subjectId || j(t.subjectId))
+      (!t.subjectId || j(t.subjectId)),
   );
   a && I(j(a.id) && t.subjectId === a.id && S(a.title, 120) && $(a.color));
   I(Array.isArray(r) && r.length > 0 && r.every((e) => zt(e, t.id)));
@@ -746,14 +754,19 @@ function St(e) {
       t.pageIds.length === r.length &&
       s.size === r.length &&
       new Set(t.pageIds).size === r.length &&
-      t.pageIds.every((e) => s.has(e))
+      t.pageIds.every((e) => s.has(e)),
   );
   I(
     Array.isArray(o) &&
       o.every(
         (e) =>
-          e && j(e.id) && S(e.name, 255) && supportedMedia(e.type) && Number.isSafeInteger(e.size) && e.size > 0
-      )
+          e &&
+          j(e.id) &&
+          S(e.name, 255) &&
+          supportedMedia(e.type) &&
+          Number.isSafeInteger(e.size) &&
+          e.size > 0,
+      ),
   );
   const c = new Map(o.map((e) => [e.id, e.type])),
     l = (e) =>
@@ -783,12 +796,13 @@ function St(e) {
               ("objects" === e.store
                 ? j(e.id) &&
                   [e.before, e.after].every(
-                    (a) => null === a || (jt(a) && a.id === e.id && a.bookId === t.id && l(a))
+                    (a) => null === a || (jt(a) && a.id === e.id && a.bookId === t.id && l(a)),
                   )
                 : "pages" === e.store
                   ? j(e.id) &&
                     [e.before, e.after].every(
-                      (a) => null === a || (zt(a, t.id) && a.id === e.id && (!a.pdf || c.has(a.pdf.attachment)))
+                      (a) =>
+                        null === a || (zt(a, t.id) && a.id === e.id && (!a.pdf || c.has(a.pdf.attachment))),
                     )
                   : "book" === e.store &&
                     [e.before, e.after].every((t) =>
@@ -804,10 +818,11 @@ function St(e) {
                                 ? null === t || j(t)
                                 : "cover" === e.id
                                   ? null === t || c.has(t)
-                                  : "paper" === e.id && (null === t || ["grid", "lines", "blank"].includes(t))
-                    ))
-          )
-      )
+                                  : "paper" === e.id &&
+                                    (null === t || ["grid", "lines", "blank"].includes(t)),
+                    )),
+          ),
+      ),
   );
   I(new Set(i.map((e) => e.id)).size === i.length);
   const d = new Map(r.map((e) => [e.id, e]));
@@ -903,13 +918,13 @@ async function oe(e, t, a, r) {
           (e) =>
             e.unsafeOriginalName === e.name &&
             (e.name === t || (e.name.startsWith("assets/") && j(e.name.slice(7)))) &&
-            x(e._data.uncompressedSize, 1, X)
+            x(e._data.uncompressedSize, 1, X),
         ),
-    "Архив содержит неожиданные или небезопасные пути."
+    "Архив содержит неожиданные или небезопасные пути.",
   );
   I(
     c.reduce((e, t) => e + (t.dir ? 0 : t._data.uncompressedSize), 0) <= X,
-    "Слишком большой распакованный архив."
+    "Слишком большой распакованный архив.",
   );
   const l = s.file(t);
   I(l, "В архиве нет " + t + ".");
@@ -989,7 +1004,7 @@ export async function readWritingDocument(e) {
       if (o && !i) return null;
       I(
         i && i.unsafeOriginalName === e && x(i._data.uncompressedSize, 1, t),
-        "Документ Word повреждён или превышает доступный объём распаковки."
+        "Документ Word повреждён или превышает доступный объём распаковки.",
       );
       n += i._data.uncompressedSize;
       I(n <= 100663296, "Документ Word содержит слишком много данных для распаковки в браузере.");
@@ -1034,14 +1049,14 @@ export async function readWritingDocument(e) {
     b = new Map(
       c(h, "Relationship")
         .filter((e) => "External" !== l(e, "TargetMode"))
-        .map((e) => [l(e, "Id"), l(e, "Target")])
+        .map((e) => [l(e, "Id"), l(e, "Target")]),
     ),
     v = new Map(c(p, "num").map((e) => [l(e, "numId"), l(f(e, "abstractNumId"), "val")])),
     A = new Map(
       c(p, "abstractNum").map((e) => [
         l(e, "abstractNumId"),
         new Map(s(e, "lvl").map((e) => [l(e, "ilvl"), l(f(e, "numFmt"), "val")])),
-      ])
+      ]),
     ),
     k = new Map(),
     j = [],
@@ -1279,7 +1294,7 @@ function exportPages(bundle, mode = "all", selection) {
   }
   return result;
 }
-async function renderPageCanvas(e, t, a, r = false, n = 2300) {
+async function renderPageCanvas(e, t, a, r = false, n = 2300, idle) {
   const { page: o, objects: i, top: s, bottom: c } = e,
     l = Math.min(1.65, n / Math.max(o.width, c - s)),
     d = document.createElement("canvas"),
@@ -1292,8 +1307,11 @@ async function renderPageCanvas(e, t, a, r = false, n = 2300) {
     e.translate(0, -s);
     const t = { ...h, flags: a };
     if (r) {
-      const { drawObject: a } = await import("../engine/render.js?v=125");
+      const { drawObject: a } = await import("../engine/render.js?v=126");
       for (const r of i) a(e, r, t);
+    } else if (idle) {
+      await idle();
+      await renderIdlePage(e, o, i, t, idle);
     } else canvasPage(e, o, i, t);
     return d;
   } catch (e) {
@@ -1330,30 +1348,79 @@ function cacheRaster(e, t, a) {
     n -= r(a);
   }
 }
-export async function exportBackupPdf(e, t, { stamp: a, sha256: r }) {
+// Изображения уже сжаты браузером. Blob передаётся в Worker без копирования
+// массивов точек. Метки привязывают PDF к исходной версии архива.
+export async function buildPagePdf({ pages, backup }) {
+  const { PDFDocument, PDFName, PDFString } = await loadPdfLib();
+  const pdf = await PDFDocument.create();
+  if (backup) {
+    pdf.catalog.set(PDFName.of("SPDrawStamp"), PDFString.of(backup.stamp));
+    pdf.catalog.set(PDFName.of("SPDrawArchive"), PDFString.of(backup.sha256));
+  }
+  for await (const { width, height, image } of pages) {
+    const page = pdf.addPage([width, height]);
+    page.drawImage(await pdf.embedPng(await image.arrayBuffer()), { x: 0, y: 0, width, height });
+  }
+  return new Blob([await pdf.save(backup ? { useObjectStreams: false } : undefined)], {
+    type: "application/pdf",
+  });
+}
+
+export async function exportBackupPdf(e, t, { stamp: a, sha256: r }, idle) {
   I(
     e.book.stamp === a && /^[a-f0-9-]{36}$/.test(a) && /^[a-f0-9]{64}$/.test(r),
-    "Версия PDF не соответствует архиву Draw."
+    "Версия PDF не соответствует архиву Draw.",
   );
-  const { blob: n } = await exportFiles(e, "pdf", "all", null, t, { backup: { stamp: a, sha256: r } }),
-    o = new Map(e.pages.map((e) => [e.id, e])),
-    i = await rt(n, { strict: true });
+  await idle?.();
+  const { blob: n } = await exportFiles(e, "pdf", "all", null, t, { backup: { stamp: a, sha256: r }, idle });
+  await idle?.();
+  const o = new Map(e.pages.map((e) => [e.id, e])),
+    i = await rt(n, { strict: true, beforePage: idle });
   try {
+    await idle?.();
     await validatePdfPages(
       i,
-      e.book.pageIds.map((e) => o.get(e))
+      e.book.pageIds.map((e) => o.get(e)),
     );
   } finally {
     await i.destroy();
   }
   return n;
 }
-export async function exportFiles(e, t, a, r, n, o = {}) {
-  // Полная копия .draw использует исходный пакет вместе с историей.
-  if (t === "draw" && a === "all") {
-    if (!e.book.pageIds.length) throw new Error("В выбранном диапазоне нет страниц.");
-    return { blob: await toArchive(e), ext: "draw" };
+export function drawSelection(bundle, mode, selection) {
+  if (mode === "all") {
+    if (!bundle.book.pageIds.length) throw new Error("В тетради нет страниц.");
+    return bundle;
   }
+  const items = exportPages(bundle, mode, selection);
+  if (!items.length) throw new Error("В выбранном диапазоне нет страниц.");
+  const pages = items.map((item) => item.page);
+  const objects = items.flatMap((item) => item.objects);
+  const book = { ...bundle.book, pageIds: pages.map((page) => page.id) };
+  const used = attachmentIds(book, pages, objects);
+  const attachments = bundle.attachments.filter((file) => used.has(file.id));
+  return { ...bundle, book, pages, objects, attachments, journal: [] };
+}
+
+export async function exportStoredDraw(owner, book, mode, selection) {
+  if (!owner || !book?.stamp) return null;
+  const blob = await archiveTask(
+    "stored-draw",
+    {
+      owner,
+      id: book.id,
+      stamp: book.stamp,
+      mode,
+      selection,
+    },
+    undefined,
+    () => null,
+  );
+  return blob ? { blob, ext: "draw" } : null;
+}
+
+export async function exportFiles(e, t, a, r, n, o = {}) {
+  if (t === "draw") return { blob: await toArchive(drawSelection(e, a, r)), ext: "draw" };
   const pages = exportPages(e, a, r);
   if (t === "pdf" && o.documents) {
     const i = await exportSignature(e, n, pages),
@@ -1368,12 +1435,6 @@ export async function exportFiles(e, t, a, r, n, o = {}) {
 
 async function renderExport(e, t, i, n, o) {
   if (!i.length) throw new Error("В выбранном диапазоне нет страниц.");
-  if ("draw" === t) {
-    const t = i.map(({ page: e }) => e),
-      r = i.flatMap((e) => e.objects),
-      n = { ...e.book, pageIds: t.map((e) => e.id) };
-    return { blob: await toArchive({ ...e, book: n, pages: t, objects: r, journal: [] }), ext: "draw" };
-  }
   const s = new Media(e.attachments);
   try {
     if ("png" === t && 1 === i.length) {
@@ -1396,7 +1457,7 @@ async function renderExport(e, t, i, n, o) {
                 t.width = t.height = 1;
               }
             }
-          })()
+          })(),
         ),
         ext: "zip",
       };
@@ -1411,7 +1472,7 @@ async function renderExport(e, t, i, n, o) {
           e.page.pdf.index === t &&
           !e.objects.length &&
           0 === e.top &&
-          e.bottom === e.page.height
+          e.bottom === e.page.height,
       )
     ) {
       const e = s.attachments.get(a)?.blob;
@@ -1431,24 +1492,50 @@ async function renderExport(e, t, i, n, o) {
         }
       }
     }
-    if (
+    const raster =
       4 *
-        i.reduce((e, { page: t, top: a, bottom: r }) => {
-          const n = r - a,
-            o = Math.min(1.65, 2300 / Math.max(t.width, n));
-          return e + t.width * n * o * o;
+        i.reduce((size, { page, top, bottom }) => {
+          const height = bottom - top;
+          const scale = Math.min(1.65, 2300 / Math.max(page.width, height));
+          return size + page.width * height * scale * scale;
         }, 0) >
-      (o.backup ? 100663296 : X)
+      (o.backup ? 100663296 : X);
+    const rasterKey = ({ page, top, bottom }) =>
+      o.key && o.key(page) + ":" + top + ":" + bottom + (raster ? ":jpeg:1600" : ":png:2300:false");
+    // У рукописных листов нет зависимости от шрифтов документа или PDF.js.
+    // Держим в Worker только текущую страницу, даже у больших тетрадей.
+    if (
+      typeof OffscreenCanvas === "function" &&
+      typeof OffscreenCanvas.prototype.convertToBlob === "function" &&
+      i.every(
+        ({ page, objects }) =>
+          !page.pdf && objects.every((item) => item.type === "stroke" || item.type === "shape"),
+      )
     ) {
+      await o.idle?.();
+      const pages = i.map((item) => {
+        const { page, top, bottom, objects } = item;
+        const key = rasterKey(item);
+        return { page, top, bottom, count: objects.length, key, cached: key && o.cache?.get(key) };
+      });
+      const blob = await archiveTask("ink-pdf", { pages, backup: o.backup, raster }, undefined, () => null, {
+        idle: o.idle,
+        pageObjects: (index) => i[index].objects,
+        onRaster: (key, image) => cacheRaster(o.cache, key, image),
+      });
+      if (blob) return { blob, ext: "pdf" };
+    }
+    if (raster) {
       const { rasterPDF: e } = await import("./raster-pdf.js?v=119");
       return {
         blob: await e(
           i,
           async (e) => {
-            const t = o.key?.(e.page) + ":" + e.top + ":" + e.bottom + ":jpeg:1600",
+            await o.idle?.();
+            const t = rasterKey(e),
               a = o.cache?.get(t);
             if (a) return a;
-            const r = await renderPageCanvas(e, s, n, false, 1600);
+            const r = await renderPageCanvas(e, s, n, false, 1600, o.idle);
             try {
               const e = { blob: await canvasBlob(r, "image/jpeg", 0.94), width: r.width, height: r.height };
               cacheRaster(o.cache, t, e);
@@ -1457,17 +1544,39 @@ async function renderExport(e, t, i, n, o) {
               r.width = r.height = 1;
             }
           },
-          o.backup
+          o.backup,
         ),
         ext: "pdf",
       };
     }
-    const { PDFDocument: r, PDFName: c, PDFString: l } = await loadPdfLib(),
+    if (o.backup || !i.some((item) => item.page.pdf)) {
+      const pages = [];
+      for (const item of i) {
+        await o.idle?.();
+        const key = rasterKey(item);
+        let image = o.cache?.get(key);
+        if (!image) {
+          const canvas = await renderPageCanvas(item, s, n, false, 2300, o.idle);
+          try {
+            image = await canvasBlob(canvas);
+            cacheRaster(o.cache, key, image);
+          } finally {
+            canvas.width = canvas.height = 1;
+          }
+        }
+        pages.push({ width: item.page.width, height: item.bottom - item.top, image });
+      }
+      const payload = { pages, backup: o.backup };
+      await o.idle?.();
+      const blob = await archiveTask("pdf", payload, undefined, async () => {
+        await o.idle?.();
+        return buildPagePdf(payload);
+      });
+      return { blob, ext: "pdf" };
+    }
+    const { PDFDocument: r } = await loadPdfLib(),
       d = await r.create(),
       h = new Map();
-    o.backup &&
-      (d.catalog.set(c.of("SPDrawStamp"), l.of(o.backup.stamp)),
-      d.catalog.set(c.of("SPDrawArchive"), l.of(o.backup.sha256)));
     for (const e of i) {
       const { page: t, top: a, bottom: i } = e;
       let c;
@@ -1502,7 +1611,7 @@ async function renderExport(e, t, i, n, o) {
       c.drawImage(m, { x: 0, y: 0, width: g, height: f });
     }
     return {
-      blob: new Blob([await d.save(o.backup ? { useObjectStreams: false } : void 0)], {
+      blob: new Blob([await d.save()], {
         type: "application/pdf",
       }),
       ext: "pdf",

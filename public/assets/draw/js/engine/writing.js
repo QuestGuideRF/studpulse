@@ -8,7 +8,7 @@ import {
   writingLine,
   writingWords,
 } from "./handwriting.js?v=118";
-import { prepareImage } from "../export/files.js?v=142";
+import { prepareImage } from "../export/files.js?v=143";
 const it = () => ({ index: 0, offset: 0 }),
   st = (t, e) => Math.ceil((t - 1e-4) / e) * e;
 export function checkWritingGlyphs(t, e) {
@@ -49,7 +49,7 @@ export async function placeWriting(t, e, a, { point: n, existing: s } = {}) {
       if (!h.has(e)) {
         const a = t.paperDrafts.get(e) ?? (r === e ? t.page : await i.get("pages", e)),
           n = (r === e ? t.engine.objects : (t.drafts.get(e) ?? (await i.by("objects", "pageId", e)))).filter(
-            (t) => t.id !== s?.id
+            (t) => t.id !== s?.id,
           );
         h.set(e, { page: a, objects: n, added: [], spatial: new SpatialIndex(n) });
       }
@@ -192,7 +192,8 @@ export async function placeWriting(t, e, a, { point: n, existing: s } = {}) {
           let s = lettering(l, Math.min(h.step, 0.26 * g), a),
             i = lineMeasurer(l, s),
             o = 0;
-          for (const { char: t, bold: e } of n.values()) /^\s$/u.test(t) || (o = Math.max(o, i(t, e).advance));
+          for (const { char: t, bold: e } of n.values())
+            /^\s$/u.test(t) || (o = Math.max(o, i(t, e).advance));
           if (o > e) {
             const t = e / o;
             s = { ...s, size: s.size * t, capSize: s.capSize * t };
@@ -351,13 +352,13 @@ export async function placeWriting(t, e, a, { point: n, existing: s } = {}) {
                 JSON.stringify({
                   title: a.title ?? "Мой почерк",
                   glyphs: Object.fromEntries(
-                    Object.entries(a.glyphs).sort(([t], [e]) => (t < e ? -1 : t > e ? 1 : 0))
+                    Object.entries(a.glyphs).sort(([t], [e]) => (t < e ? -1 : t > e ? 1 : 0)),
                   ),
                 }),
               ],
-              { type: GLYPH_ASSET_TYPE }
+              { type: GLYPH_ASSET_TYPE },
             ),
-            "Почерк.draw-font.json"
+            "Почерк.draw-font.json",
           )
         ).id;
       e.forEach((t) => {
