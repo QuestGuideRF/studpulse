@@ -29,7 +29,7 @@ final class BarsHtml
     public static function authState(string $html, ?\DOMXPath $xpath = null): array
     {
         $xpath ??= self::document($html);
-        if ($xpath->query('//*[@id="tbl__PartialListStudent"]')->length) {
+        if ($xpath->query('//table[@id="tbl__PartialListStudent"]')->length) {
             return ['stage' => 'profiles'];
         }
         $codeInputs = $xpath->query('//input[translate(@name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="af2_code" or translate(@id,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="af2_code"]');
@@ -210,15 +210,39 @@ final class BarsHtml
         }
         return true;
     }
-    public static function profiles(string $html): array
+    private const PROFILE_HEADINGS = './thead/tr[1]/*[self::th or self::td] | ./tr[1]/th | ./tbody/tr[1]/th';
+    /** Только на странице списка студентов допускаем другое имя таблицы. */
+    private static function profileTable(\DOMXPath $xpath): ?\DOMElement
     {
-        $xpath = self::document($html);
-        $table = $xpath->query('//*[@id="tbl__PartialListStudent"]')->item(0);
+        $table = $xpath->query('//table[@id="tbl__PartialListStudent"]')->item(0);
+        if ($table) {
+            return $table;
+        }
+        $candidate = null;
+        foreach ($xpath->query('//table') as $table) {
+            $headings = $xpath->query(self::PROFILE_HEADINGS, $table);
+            if ($headings->length < 6
+                || !preg_match('/^Ф\.?\s*И\.?\s*О\.?$/uiD', self::text($headings->item(0)))
+                || !preg_match('/^Зач[её]тная книжка$/uiD', self::text($headings->item(1)))
+                || !BarsGroupCode::label(self::text($headings->item(3)))) {
+                continue;
+            }
+            if ($candidate !== null) {
+                return null;
+            }
+            $candidate = $table;
+        }
+        return $candidate;
+    }
+    public static function profiles(string|\DOMXPath $html): array
+    {
+        $xpath = is_string($html) ? self::document($html) : $html;
+        $table = self::profileTable($xpath);
         if (!$table) {
-            throw new ApiError(502, 'BARS_PROFILE_FORMAT', 'БАРС не вернул список профилей студента.');
+            throw new ApiError(502, 'BARS_PROFILE_FORMAT', 'Не удалось распознать список студентов БАРС. Повторите вход позже.');
         }
         $groupIndex = null;
-        $headings = $xpath->query('./thead/tr[1]/*[self::th or self::td] | ./tr[1]/th | ./tbody/tr[1]/th', $table);
+        $headings = $xpath->query(self::PROFILE_HEADINGS, $table);
         foreach ($headings as $index => $heading) {
             if (BarsGroupCode::label(self::text($heading))) {
                 $groupIndex = $index;
@@ -226,22 +250,31 @@ final class BarsHtml
             }
         }
         $profiles = [];
+        $unreadable = false;
         foreach ($xpath->query('./tbody/tr | ./tr', $table) as $row) {
             $cells = $xpath->query('./td', $row);
             if ($cells->length < 6) {
+                $unreadable = $unreadable || $cells->length > 1;
                 continue;
             }
-            $link = $xpath->query('.//a[@href]', $cells->item(0))->item(0);
-            if (!$link) {
-                continue;
+            $id = null;
+            foreach ($xpath->query('.//a[@href]', $cells->item(0)) as $link) {
+                $url = parse_url($link->getAttribute('href'));
+                if ($table->getAttribute('id') !== 'tbl__PartialListStudent'
+                    && (strcasecmp($url['host'] ?? 'bars.mpei.ru', 'bars.mpei.ru') !== 0
+                        || !preg_match('~^(?:/bars_web/ST/Student/)?Main/?$~iD', $url['path'] ?? ''))) {
+                    continue;
+                }
+                parse_str($url['query'] ?? '', $query);
+                $candidate = array_change_key_case($query, CASE_LOWER)['studentid'] ?? null;
+                if (is_string($candidate) && preg_match('/^[a-zA-Z0-9_-]{1,191}$/D', $candidate)) {
+                    $id = $candidate;
+                    break;
+                }
             }
-            parse_str(
-                parse_url(html_entity_decode($link->getAttribute('href')), PHP_URL_QUERY) ?: '',
-                $query
-            );
-            $id = $query['studentID'] ?? null;
             $name = self::text($cells->item(0));
-            if (!is_string($id) || !preg_match('/^[a-zA-Z0-9_-]{1,191}$/D', $id) || $name === '') {
+            if ($id === null || $name === '') {
+                $unreadable = true;
                 continue;
             }
             $profile = [
@@ -264,6 +297,9 @@ final class BarsHtml
                 ];
             }
             $profiles[$id] = $profile;
+        }
+        if (!$profiles && $unreadable) {
+            throw new ApiError(502, 'BARS_PROFILE_FORMAT', 'Не удалось прочитать данные профиля БАРС. Повторите вход позже.');
         }
         if (!$profiles) {
             throw new ApiError(

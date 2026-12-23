@@ -11,6 +11,8 @@ final class ApiError extends \RuntimeException
         public readonly string $errorCode,
         string $message,
         public readonly array $details = [],
+        /** Только технические признаки для журнала, не входят в ответ API. */
+        public readonly array $logContext = [],
     ) {
         parent::__construct($message);
     }

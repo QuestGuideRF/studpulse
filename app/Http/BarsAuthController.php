@@ -300,6 +300,11 @@ final class BarsAuthController
                         );
                     }
                 } catch (ApiError $e) {
+                    // Старая сессия может вести на меню вместо списка студентов.
+                    // Обычный вход заново проверит пароль и при необходимости запросит код.
+                    if ($e->errorCode === 'BARS_PROFILE_FORMAT') {
+                        return null;
+                    }
                     if (in_array($e->errorCode, ['BARS_LOGIN_REQUIRED', 'BARS_NO_STUDENT'], true)) {
                         DB::run('DELETE FROM provider_credentials WHERE id=?', [$credential['id']]);
                         DB::run(

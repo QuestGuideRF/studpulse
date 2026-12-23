@@ -9,6 +9,7 @@ use StudPulse\Http\ApiError;
 final class BarsClient
 {
     private const ORIGIN = 'https://bars.mpei.ru';
+    private const STUDENTS = '/bars_web/ST/Student/ListStudent';
     private \CurlHandle $curl;
     public function __construct(array $cookies = [], private ?float $deadline = null)
     {
@@ -62,22 +63,7 @@ final class BarsClient
         if ($state['stage'] === 'profiles') {
             return ['stage' => 'profiles', 'profiles' => BarsHtml::profiles($response['html'])];
         }
-        $response = $this->request('/bars_web/ST/Student/ListStudent');
-        $state = BarsHtml::authState($response['html']);
-        if ($state['stage'] === 'two_factor') {
-            return $this->challenge($state);
-        }
-        if ($state['stage'] === 'profiles') {
-            return ['stage' => 'profiles', 'profiles' => BarsHtml::profiles($response['html'])];
-        }
-        if ($state['stage'] === 'password') {
-            throw new ApiError(
-                401,
-                'BARS_SESSION_NOT_ESTABLISHED',
-                'БАРС вернул страницу логина после проверки пароля. Университетская сессия не создана.'
-            );
-        }
-        throw new ApiError(502, 'BARS_AUTH_FORMAT', 'Не удалось распознать следующий шаг входа БАРС.');
+        return $this->profileList(true);
     }
     private function challenge(array $state): array
     {
@@ -138,12 +124,66 @@ final class BarsClient
     }
     public function profiles(): array
     {
-        $response = $this->request('/bars_web/ST/Student/ListStudent');
-        $state = BarsHtml::authState($response['html']);
-        if (in_array($state['stage'], ['password', 'two_factor'], true)) {
-            throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Подтвердите вход в БАРС заново.');
-        }
-        return BarsHtml::profiles($response['html']);
+        return $this->profileList(false)['profiles'];
+    }
+    /** Повторяем только чтение списка после промежуточного меню, никогда не POST входа. */
+    private function profileList(bool $login): array
+    {
+        $retried = false;
+        do {
+            $response = $this->request(self::STUDENTS, timeout: $retried ? 6 : 30);
+            $xpath = BarsHtml::document($response['html']);
+            $stage = BarsHtml::authState($response['html'], $xpath);
+            if ($stage['stage'] === 'two_factor' || $stage['stage'] === 'password') {
+                if (!$login) {
+                    throw new ApiError(401, 'BARS_LOGIN_REQUIRED', 'Подтвердите вход в БАРС заново.');
+                }
+                if ($stage['stage'] === 'two_factor') {
+                    return $this->challenge($stage);
+                }
+                throw new ApiError(
+                    401,
+                    'BARS_SESSION_NOT_ESTABLISHED',
+                    'БАРС вернул страницу логина после проверки пароля. Университетская сессия не создана.'
+                );
+            }
+            $path = rtrim((string) parse_url($response['url'], PHP_URL_PATH), '/');
+            $page = match (strtolower($path)) {
+                strtolower(self::STUDENTS) => 'students',
+                '/bars_web/auth/menu' => 'menu',
+                '/bars_web' => 'home',
+                default => 'other',
+            };
+            if ($stage['stage'] === 'profiles' || $page === 'students') {
+                try {
+                    return ['stage' => 'profiles', 'profiles' => BarsHtml::profiles($xpath)];
+                } catch (ApiError $error) {
+                    if ($error->errorCode !== 'BARS_PROFILE_FORMAT') {
+                        throw $error;
+                    }
+                }
+            }
+            $menuLink = $xpath->query('//a[starts-with(@href,"' . self::STUDENTS . '")]')->length > 0;
+            if ($retried || ($page !== 'menu' && !$menuLink)) {
+                break;
+            }
+            $retried = true;
+        } while (true);
+        throw new ApiError(
+            502,
+            $login ? 'BARS_AUTH_FORMAT' : 'BARS_PROFILE_FORMAT',
+            $page === 'menu' ? 'БАРС открыл меню вместо списка студентов. Проверьте раздел «Студенты» в БАРС и повторите вход.'
+                : 'Не удалось прочитать список студентов БАРС. Повторите вход позже.',
+            logContext: [
+                'phase' => $login ? 'login' : 'profile_check',
+                'page' => $page,
+                'bytes' => strlen($response['html']),
+                'tables' => $xpath->query('//table')->length,
+                'profileTable' => $stage['stage'] === 'profiles',
+                'menuLink' => $menuLink,
+                'retried' => $retried,
+            ],
+        );
     }
     public function registerAttendanceQr(#[\SensitiveParameter] array $link): array
     {
