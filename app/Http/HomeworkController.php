@@ -101,6 +101,29 @@ final class HomeworkController
         );
         return $h;
     }
+    private ?array $preparedLesson = null;
+    public function prepareLesson(Auth $auth, Request $request, ?string $id): callable
+    {
+        $membership = $auth->membership;
+        $shared = $id === null
+            ? ($request->body['visibility'] ?? ($membership ? 'group' : 'private')) === 'group'
+            : Access::homework($auth, $id, true)['group_id'] !== null;
+        $this->preparedLesson = [$shared, $this->ruzLesson($auth, $request->body, $shared)];
+        return function () use ($auth, $request, $id, $membership): array {
+            if ($membership && !DB::one(
+                'SELECT 1 FROM group_memberships m JOIN academic_groups g ON g.id=m.group_id
+                 JOIN terms t ON t.id=m.term_id WHERE m.id=? AND m.user_id=? AND m.group_id=? AND m.term_id=?
+                 AND m.role=? AND g.canonical_code=? AND g.archived_at IS NULL AND t.archived_at IS NULL
+                 AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at
+                 AND m.valid_from<=UTC_TIMESTAMP(6) AND m.valid_to>UTC_TIMESTAMP(6) FOR SHARE',
+                [$membership['id'], $auth->user['id'], $membership['group_id'], $membership['term_id'],
+                    $membership['role'], $membership['canonical_code']]
+            )) {
+                throw new ApiError(409, 'GROUP_CHANGED', 'Группа изменилась. Обновите расписание.');
+            }
+            return $id === null ? $this->create($auth, $request) : $this->update($auth, $request, $id);
+        };
+    }
     private function fields(Auth $a, array $b, array $old = [], bool $shared = false): array
     {
         $subject = Access::subject(
@@ -120,7 +143,10 @@ final class HomeworkController
             $old['ruz_subject_title'] ?? null,
         ];
         if (array_key_exists('lessonId', $b)) {
-            $ruz = $b['lessonId'] === null ? [null, null, null] : $this->ruzLesson($a, $b, $shared);
+            if ($b['lessonId'] !== null && ($this->preparedLesson[0] ?? null) !== $shared) {
+                throw new ApiError(409, 'VERSION_CONFLICT', 'Обновите задание и выберите занятие заново.');
+            }
+            $ruz = $b['lessonId'] === null ? [null, null, null] : $this->preparedLesson[1];
         }
         if ($ruz[0] !== null && ($meeting || $subject)) {
             throw new ApiError(422, 'SUBJECT_MISMATCH', 'Выберите одну пару или предмет.');
@@ -145,6 +171,9 @@ final class HomeworkController
         $from = $day->setTimezone($utc)->format('Y-m-d H:i:s');
         $to = $day->modify('+1 day')->setTimezone($utc)->format('Y-m-d H:i:s');
         $result = $shared ? \StudPulse\Integrations\MpeiSchedule::forGroup($a->group()['canonical_code'], $from, $to) : ProviderFactory::make($a)->getMySchedule($from, $to);
+        if (!empty($result->details['stale'])) {
+            throw new ApiError(503, 'SCHEDULE_STALE', 'Не удалось проверить актуальность занятия в РУЗ.');
+        }
         foreach ($result->items as $lesson) {
             if ($lesson['id'] === $id && $lesson['source'] === 'ruz') {
                 return [$id, $day->format('Y-m-d'), mb_substr($lesson['subject_title'], 0, 240)];

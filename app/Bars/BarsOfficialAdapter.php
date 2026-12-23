@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace StudPulse\Bars;
 use StudPulse\Config;
-use StudPulse\Database\DB;
+use StudPulse\Database\{DB, JournalLease};
 use StudPulse\Domain\{ControlAssessments, GroupRating};
 use StudPulse\Http\{ApiError, Idempotency};
 use StudPulse\Integrations\MpeiSchedule;
@@ -894,7 +894,17 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             }
             throw new ApiError(503, 'BARS_REFRESH_BUSY', 'БАРС уже обновляется. Повторите через несколько секунд.');
         }
+        $journalLease = null;
         try {
+            if (str_starts_with($key, 'journal:')) {
+                $journalLease = JournalLease::acquire($lock);
+                DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
+            } elseif (JournalLease::busy($lock)) {
+                if ($cached && !$mutation) {
+                    return [...$cached, 'stale' => true];
+                }
+                throw new ApiError(503, 'BARS_REFRESH_BUSY', 'БАРС уже обновляется. Повторите через несколько секунд.');
+            }
             unset($cached);
             [$credential, $state] = $this->credential(true);
             $profile = $state['profile'];
@@ -1023,7 +1033,11 @@ final class BarsOfficialAdapter extends UnavailableAdapter
             );
             return $result;
         } finally {
-            DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
+            if ($journalLease !== null) {
+                $journalLease->release();
+            } else {
+                DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
+            }
         }
     }
 }

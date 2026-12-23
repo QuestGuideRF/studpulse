@@ -69,7 +69,7 @@ final class HeadmanController
         }
         return [...$this->localRoster($a), 'journalUrl' => $m['url']];
     }
-    public function importSchedule(Auth $a, Request $r): array
+    public function prepareImport(Auth $a, Request $r): callable
     {
         $m = $a->journal();
         $period = $this->term($m);
@@ -88,10 +88,27 @@ final class HeadmanController
         $utc = new \DateTimeZone('UTC');
         $from = $first->setTimezone($utc)->format('Y-m-d H:i:s');
         $to = $last->modify('+1 day')->setTimezone($utc)->format('Y-m-d H:i:s');
+        $schedule = MpeiSchedule::forGroup($m['canonical_code'], $from, $to);
+        if (!empty($schedule->details['stale'])) {
+            throw new ApiError(503, 'SCHEDULE_STALE', 'Для импорта нужно актуальное расписание РУЗ.');
+        }
         $lessons = array_values(array_filter(
-            MpeiSchedule::forGroup($m['canonical_code'], $from, $to)->items,
+            $schedule->items,
             static fn(array $lesson): bool => $lesson['status'] !== 'cancelled' && ($only === null || $only === $lesson['id'])
         ));
+        return fn(): array => $this->importSchedule($a, $r, $lessons, $period, $only);
+    }
+    public function importSchedule(Auth $a, Request $r, array $lessons, array $period, ?string $only): array
+    {
+        $m = $a->journal();
+        if (!DB::one('SELECT 1 FROM academic_groups g JOIN terms t ON t.university_id=g.university_id
+             WHERE g.id=? AND g.canonical_code=? AND t.id=? AND t.begins_at=? AND t.ends_at=?
+             AND g.archived_at IS NULL AND t.archived_at IS NULL
+             AND UTC_DATE() BETWEEN t.begins_at AND t.ends_at FOR SHARE',
+            [$m['group_id'], $m['canonical_code'], $m['term_id'], $period['begins_at'], $period['ends_at']]
+        )) {
+            throw new ApiError(409, 'JOURNAL_CHANGED', 'Группа или семестр изменились. Обновите журнал.');
+        }
         $items = $this->saveDrafts($a, $m, $lessons, fromRuz: true);
         if ($only !== null && !$items) {
             throw new ApiError(404, 'LESSON_NOT_FOUND', 'Пара не найдена в расписании группы.');

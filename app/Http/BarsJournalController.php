@@ -216,6 +216,18 @@ final class BarsJournalController
             budget: 40
         );
     }
+    /** Проверяет результат уже отправленного запроса без повторного вызова операции записи. */
+    public function confirmWrite(Auth $auth, Request $request, array $proof): array
+    {
+        $auth->require(Auth::JOURNAL_WRITE);
+        $scope = $this->scope($auth);
+        $date = $this->date($scope, $request->body['date'] ?? null);
+        $scope = $this->forDate($scope, $date);
+        $lesson = isset($request->body['lessonId']) ? (string) $request->body['lessonId'] : '';
+        $confirmed = $this->run($auth, static fn(BarsClient $client): array =>
+            (new BarsTrainingJournal($client, $scope))->confirmWrite($date, $lesson, $proof));
+        return $request->path === '/api/v1/headman/bars/sync' ? ['status' => 'created'] : $confirmed;
+    }
     public function delete(Auth $auth, Request $request, callable $beginWrite): array
     {
         $auth->require(Auth::JOURNAL_WRITE);

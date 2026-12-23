@@ -364,6 +364,8 @@ CREATE TABLE `homework_versions` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `bars_journal_pending` (
   `effect_key` char(64) NOT NULL,
+  `lease_token` char(32) DEFAULT NULL,
+  `lease_until` datetime(6) DEFAULT NULL,
   PRIMARY KEY (`effect_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `idempotency_keys` (

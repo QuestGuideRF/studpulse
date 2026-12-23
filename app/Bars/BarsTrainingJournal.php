@@ -691,7 +691,18 @@ final class BarsTrainingJournal
         }
         $path = BarsLesson::BASE . 'DeleteLesson?lesID=' . $lessonId . '&uip=tj';
         $form = BarsLesson::deletion($this->client->journalPage($path, $this->referer), $lessonId, $this->journal);
-        $this->reserveWrite(['lesson', $lessonId]);
+        if (!$this->reserveWrite(['lesson', $lessonId], function () use ($date, $lessonId, $before): bool {
+            $fresh = array_column($this->day($date), null, 'id');
+            if (!isset($fresh[$lessonId])) {
+                return false;
+            }
+            if ($before[$lessonId] !== $fresh[$lessonId]) {
+                throw new ApiError(409, 'JOURNAL_CHANGED', 'Перед удалением проверьте изменившуюся пару.');
+            }
+            return true;
+        }, ['delete' => $this->effectKey(['lesson', $lessonId])])) {
+            return ['deleted' => true, 'lessonId' => $lessonId, 'source' => 'bars'];
+        }
         try {
             $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $form['fields'], deleting: true);
         } catch (ApiError $error) {
@@ -712,11 +723,80 @@ final class BarsTrainingJournal
             'БАРС не подтвердил удаление. Обновите журнал и проверьте пару.'
         );
     }
-    private function reserveWrite(array $identity): void
+    /** В квитанции остаются только отпечатки, без имён, текста занятия и списка студентов. */
+    private static function formProof(
+        string $sheet,
+        string $type,
+        string $time,
+        string $status,
+        string $theme,
+        array $teachers,
+        array $absent
+    ): string {
+        sort($teachers, SORT_STRING);
+        sort($absent, SORT_STRING);
+        return hash('sha256', json_encode(
+            [$sheet, $type, $time, $status, $theme, $teachers, $absent], JSON_THROW_ON_ERROR
+        ));
+    }
+    private function actualProof(array $form): string
     {
-        if ($this->beginWrite !== null) {
-            ($this->beginWrite)(hash('sha256', json_encode([$this->journal, $identity], JSON_THROW_ON_ERROR)));
+        $absent = [];
+        foreach ($form['roster'] as $group) {
+            foreach ($group['students'] as $id => $student) {
+                if ($student['reason'] !== null) {
+                    $absent[] = $this->studentKey($group['sheet'], $id);
+                }
+            }
         }
+        return self::formProof(
+            $form['sheet'], $form['type'], $form['time'], $form['status'], $form['theme'],
+            array_keys($form['teachers']), $absent
+        );
+    }
+    private function slotProof(string $start, string $title, string $type): string
+    {
+        return hash('sha256', json_encode([$this->journal, $start, $title, $type], JSON_THROW_ON_ERROR));
+    }
+    public function confirmWrite(DateTimeImmutable $date, string $lessonId, array $proof): array
+    {
+        $rows = $this->day($date);
+        if (isset($proof['delete'])) {
+            if ($lessonId !== '' && hash_equals($proof['delete'], $this->effectKey(['lesson', $lessonId]))
+                && !isset(array_column($rows, null, 'id')[$lessonId])) {
+                return ['deleted' => true, 'lessonId' => $lessonId, 'source' => 'bars'];
+            }
+        } else {
+            foreach ($rows as $row) {
+                if (!$row['editable'] || ($lessonId !== '' && (string) $row['id'] !== $lessonId)) {
+                    continue;
+                }
+                $slot = $this->slotProof(
+                    $row['start'], BarsLesson::subjectKey($row['title']), BarsJournalSchedule::typeKey($row['type'])
+                );
+                if (!hash_equals($proof['slot'], $slot)) {
+                    continue;
+                }
+                $actual = $this->readForm($date, ['lessonId' => (string) $row['id']], $rows);
+                if (hash_equals($proof['form'], $this->actualProof($actual))) {
+                    return ['saved' => true, 'source' => 'bars'];
+                }
+            }
+        }
+        throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
+            'Не удалось однозначно подтвердить результат в БАРС. Повторно ничего не отправлено. Проверьте журнал.');
+    }
+    private function effectKey(array $identity): string
+    {
+        return hash('sha256', json_encode([$this->journal, $identity], JSON_THROW_ON_ERROR));
+    }
+    /** false означает, что повторное чтение уже подтвердило нужный результат. */
+    private function reserveWrite(array $identity, callable $verify, array $proof): bool
+    {
+        if ($this->beginWrite === null) {
+            throw new \LogicException('Journal write requires an active reservation');
+        }
+        return ($this->beginWrite)($this->effectKey($identity), $verify, $proof);
     }
     private function writeForm(
         DateTimeImmutable $date,
@@ -793,27 +873,52 @@ final class BarsTrainingJournal
         if (BarsLesson::isClosed($choices['LessonInfoStatusID'][$status] ?? '')) {
             $this->invalidChoice();
         }
-        $fields = array_replace(
-            $form['hidden'],
-            [
-                'AttendanceSheetID' => $form['sheet'],
-                'Date' => $date->format('d.m.Y'),
-                'LessonTimeID' => $time,
-                'LessonTypeID' => $form['type'],
-                'Theme' => $preserveTheme ? $form['theme'] : Input::text($input + ['theme' => $form['theme']], 'theme', 200, false),
-                'Lesson_EmployeeID' => $this->teacherIds(
-                    $input['teachers'] ?? null,
-                    $form['teachers'] + $choices['Lesson_EmployeeID']
-                ),
-                'LessonInfoStatusID' => $status,
-                'AttendanceSheetLessonStudentListSerialized' => json_encode(['AttendanceSheetLessonStudents' => $groups], JSON_THROW_ON_ERROR),
-            ]
-        );
+        $hidden = $form['hidden'];
+        $fields = [
+            'AttendanceSheetID' => $form['sheet'],
+            'Date' => $date->format('d.m.Y'),
+            'LessonTimeID' => $time,
+            'LessonTypeID' => $form['type'],
+            'Theme' => $preserveTheme ? $form['theme'] : Input::text($input + ['theme' => $form['theme']], 'theme', 200, false),
+            'Lesson_EmployeeID' => $this->teacherIds(
+                $input['teachers'] ?? null,
+                $form['teachers'] + $choices['Lesson_EmployeeID']
+            ),
+            'LessonInfoStatusID' => $status,
+            'AttendanceSheetLessonStudentListSerialized' => json_encode(['AttendanceSheetLessonStudents' => $groups], JSON_THROW_ON_ERROR),
+        ];
         $identity = $form['editing'] ? ['lesson', $lessonId] : ['slot', $fields['Date'],
             (string) $form['sheet'], (string) $time, (string) $form['type']];
-        $this->reserveWrite($identity);
+        $proof = [
+            'slot' => $this->slotProof($times[0][0], $title, $type),
+            'form' => self::formProof(
+                (string) $form['sheet'], (string) $form['type'], (string) $time, (string) $status,
+                $fields['Theme'], $fields['Lesson_EmployeeID'], array_keys($marks)
+            ),
+        ];
+        if (!$this->reserveWrite($identity, function () use ($date, $input, $form, $inSlot, $lessonId, $proof, &$hidden): bool {
+            $fresh = $this->day($date);
+            foreach ($fresh as $row) {
+                if ((string) $row['id'] !== $lessonId && $inSlot($row)) {
+                    throw new ApiError(409, 'BARS_LESSON_EXISTS', 'Пара уже появилась в БАРС. Обновите журнал.');
+                }
+            }
+            // Получаем новый экземпляр формы вместе с её актуальными скрытыми полями.
+            $this->creation = null;
+            $actual = $this->readForm($date, $lessonId === '' ? $input : ['lessonId' => $lessonId], $fresh);
+            if ($actual['editing'] && hash_equals($proof['form'], $this->actualProof($actual))) {
+                return false;
+            }
+            if (!hash_equals($form['version'], $actual['version'])) {
+                throw new ApiError(409, 'JOURNAL_CHANGED', 'Данные БАРС изменились. Проверьте форму заново.');
+            }
+            $hidden = $actual['hidden'];
+            return true;
+        }, $proof)) {
+            return;
+        }
         try {
-            $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, $fields);
+            $this->client->submitJournalLesson($form['path'], $this->referer, $this->journal, array_replace($hidden, $fields));
         } catch (ApiError $error) {
             if ($error->errorCode !== 'BARS_WRITE_UNCONFIRMED') {
                 throw $error;
@@ -959,6 +1064,7 @@ final class BarsTrainingJournal
                         $status,
                         $form['theme'],
                         $selected['LessonTypeID'],
+                        $form['selected']['Lesson_EmployeeID'],
                         $choices['Lesson_EmployeeID'],
                     ] : [],
                 ],

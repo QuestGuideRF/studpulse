@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace StudPulse\Http;
-use StudPulse\Database\DB;
+use StudPulse\Database\{DB, JournalLease};
 use StudPulse\Integrations\MpeiMailConnections;
 use StudPulse\Security\Auth;
 use StudPulse\Security\Crypto;
@@ -26,6 +26,8 @@ final class Idempotency
         ?array $journal = null,
         bool $external = false,
         bool $journalWrite = false,
+        ?callable $prepare = null,
+        ?callable $confirmJournal = null,
     ): mixed {
         if ($journalWrite && (!$external || empty($journal['group_id']) || DB::connection()->inTransaction())) {
             throw new \LogicException('Journal write requires an external request and a verified group');
@@ -70,12 +72,25 @@ final class Idempotency
             || $market && (str_ends_with($r->path, '/settlement') || $r->path === '/api/v1/market/admin');
         // Для автоматов защитный маркер привязан к ведомости и создаётся после проверки формы.
         $deferMarker = $journalWrite || in_array($r->path, ['/api/v1/mail/send', '/api/v1/grades/auto'], true);
-        $claim = function () use ($a, $keyHash, $requestHash, $market, $external, $irreversibleExternal, $deferMarker): ?array {
+        $claim = function () use ($a, $keyHash, $requestHash, $market, $external, $irreversibleExternal, $deferMarker, $journalWrite): ?array {
             $user = $a->user['id'];
             self::requireActive($user, exclusive: !$market && !$external);
-            return self::claim($user, $keyHash, $requestHash, $irreversibleExternal, $deferMarker);
+            return self::claim($user, $keyHash, $requestHash, $irreversibleExternal, $deferMarker, $journalWrite);
         };
-        $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash, $claim, $external, $protected, $journalWrite) {
+        // Повтор завершённого импорта не зависит от доступности РУЗ.
+        // Для новой записи claim() ещё раз проверит ключ внутри транзакции.
+        if ($prepare !== null) {
+            $saved = DB::one("SELECT request_hash,response_json FROM idempotency_keys
+                WHERE user_id=? AND key_hash=? AND state='completed' AND expires_at>UTC_TIMESTAMP(6)",
+                [$a->user['id'], $keyHash]);
+            if (isset($saved['response_json']) && hash_equals($saved['request_hash'], $requestHash)) {
+                self::requireActive($a->user['id']);
+                return json_decode($saved['response_json'], true, 32, JSON_THROW_ON_ERROR);
+            }
+            $handler = $prepare();
+        }
+        $lease = null;
+        $executeOnce = function () use ($a, $r, $handler, $keyHash, $requestHash, $claim, $external, $protected, $journalWrite, &$lease, $confirmJournal) {
             $receipt = $external ? DB::transaction($claim) : $claim();
             if (isset($receipt['response_json'])) {
                 $cachedResponse = json_decode($receipt['response_json'], true, 32, JSON_THROW_ON_ERROR);
@@ -96,28 +111,52 @@ final class Idempotency
                 return $cachedResponse;
             }
             $journalEffect = null;
-            if ($journalWrite) {
+            $effectOwner = $lease?->token;
+            if (isset($receipt['reconcile'])) {
+                // При повторе исходного ключа доступно только чтение. Ветка с POST недостижима.
+                $pending = $receipt['reconcile'];
+                if (!$confirmJournal) {
+                    throw new ApiError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN', 'Обновите журнал и проверьте результат.');
+                }
+                $result = $confirmJournal($pending['proof']);
+                $journalEffect = $pending['effect'];
+                $effectOwner = $pending['token'];
+            } elseif ($journalWrite) {
                 try {
-                    $result = $handler(static function (string $effect) use ($a, $keyHash, &$journalEffect): void {
+                    $result = $handler(static function (string $effect, callable $verify, array $proof) use ($a, $keyHash, &$journalEffect, $lease): bool {
                         if ($journalEffect !== null) {
                             throw new \LogicException('Only one journal form can be sent in a request');
                         }
-                        self::beginJournalWrite($a->user['id'], $keyHash, $effect);
+                        // Не держим транзакцию при повторном чтении формы БАРС.
+                        $pending = DB::one('SELECT lease_until>UTC_TIMESTAMP(6) AS busy
+                            FROM bars_journal_pending WHERE effect_key=?', [$effect]);
+                        if (!empty($pending['busy'])) {
+                            throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
+                                'Результат отправки уточняется. Обновите журнал через две минуты.');
+                        }
+                        if ($pending && !$verify()) {
+                            $journalEffect = $effect;
+                            DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?
+                                AND (lease_until IS NULL OR lease_until<=UTC_TIMESTAMP(6))', [$effect]);
+                            return false;
+                        }
+                        self::beginJournalWrite($a->user['id'], $keyHash, $effect, $lease, $proof);
                         $journalEffect = $effect;
+                        return true;
                     });
                 } catch (\Throwable $error) {
                     if ($journalEffect === null) {
                         throw $error;
                     }
                     if ($error instanceof ApiError && $error->errorCode === 'BARS_LESSON_REJECTED') {
-                        self::finishRejectedJournalWrite($a->user['id'], $keyHash, $journalEffect);
+                        self::finishRejectedJournalWrite($a->user['id'], $keyHash, $journalEffect, $lease);
                         throw $error;
                     }
                     if (!$error instanceof ApiError) {
                         error_log('StudPulse journal: confirmation failed after sending the form.');
                     }
                     throw new ApiError(502, 'JOURNAL_OUTCOME_UNKNOWN',
-                        'БАРС не подтвердил операцию. Проверьте занятие в БАРС. Повторная отправка заблокирована.');
+                        'БАРС не подтвердил операцию. Обновите журнал. Если изменение не появилось, через две минуты откройте форму заново.');
                 }
             } else {
                 $result = $handler();
@@ -157,10 +196,10 @@ final class Idempotency
                  WHERE user_id=? AND key_hash=? AND request_hash=?',
                 [json_encode($cachedResponse, JSON_THROW_ON_ERROR), $protected && (!$journalWrite || $journalEffect !== null) ? 'protected' : 'completed', $a->user['id'], $keyHash, $requestHash]
             )->rowCount();
-            $saved = $journalEffect === null ? $save() : DB::transaction(static function () use ($save, $journalEffect): int {
+            $saved = $journalEffect === null ? $save() : DB::transaction(static function () use ($save, $journalEffect, $effectOwner): int {
                 $saved = $save();
                 if ($saved) {
-                    DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?', [$journalEffect]);
+                    DB::run('DELETE FROM bars_journal_pending WHERE effect_key=? AND lease_token=?', [$journalEffect, $effectOwner]);
                 }
                 return $saved;
             });
@@ -172,15 +211,26 @@ final class Idempotency
         if (!$external && !$market) {
             return DB::transaction($executeOnce);
         }
+        if ($journalWrite) {
+            $user = $a->user['id'];
+            // Удаление аккаунта и резервирование не могут пересечься. После
+            // резервирования освобождаем GET_LOCK до первого обращения к БАРС.
+            $lease = self::whileAccountActive($user, static fn() => JournalLease::acquire(
+                'journal:' . $journal['group_id'], 'journal-user:' . $user
+            ));
+            try {
+                return $executeOnce();
+            } finally {
+                $lease->release();
+            }
+        }
         $lockName = 'idem:' . substr(hash('sha256', $a->user['id'] . $keyHash), 0, 59);
         if (!(int) DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lockName])['acquired']) {
             throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Запрос ещё выполняется');
         }
         try {
             if ($external) {
-                return self::whileAccountActive($a->user['id'], $journalWrite
-                    ? static fn() => self::whileJournalAvailable($journal['group_id'], $executeOnce)
-                    : $executeOnce);
+                return self::whileAccountActive($a->user['id'], $executeOnce);
             }
             $attempts=$market && !$fileFingerprints && empty($r->body['uploadBatch'])?3:1;
             for ($attempt=1;;++$attempt) {
@@ -198,43 +248,35 @@ final class Idempotency
             DB::run('SELECT RELEASE_LOCK(?)', [$lockName]);
         }
     }
-    /** Именованный мьютекс координирует записи старост одной группы без блокировки её строк. */
-    private static function whileJournalAvailable(string $group, callable $handler): mixed
-    {
-        $lock = 'journal:' . $group;
-        if (!(int) (DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired'] ?? 0)) {
-            throw new ApiError(409, 'JOURNAL_BUSY', 'Журнал группы уже обновляется. Повторите после завершения.');
-        }
-        try {
-            return $handler();
-        } finally {
-            DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
-        }
-    }
-
     /** Фиксируем отправку до POST. Защита действует и при другом ключе или другом старосте. */
-    private static function beginJournalWrite(string $user, string $keyHash, string $effect): void
-    {
-        DB::transaction(static function () use ($user, $keyHash, $effect): void {
-            if (!DB::run('INSERT IGNORE INTO bars_journal_pending(effect_key) VALUES(?)', [$effect])->rowCount()) {
+    private static function beginJournalWrite(
+        string $user,
+        string $keyHash,
+        string $effect,
+        JournalLease $lease,
+        array $proof
+    ): void {
+        DB::transaction(static function () use ($user, $keyHash, $effect, $lease, $proof): void {
+            $lease->check();
+            self::requireActive($user);
+            if (!JournalLease::reserve($effect, $lease->token)) {
                 throw new ApiError(409, 'JOURNAL_OUTCOME_UNKNOWN',
                     'Предыдущее изменение этой пары не подтверждено. Проверьте занятие в БАРС.');
             }
-            if (!DB::run("UPDATE idempotency_keys SET state='running' WHERE user_id=? AND key_hash=? AND state='retryable'",
-                [$user, $keyHash])->rowCount()) {
+            $pending = json_encode(['effect' => $effect, 'token' => $lease->token, 'proof' => $proof], JSON_THROW_ON_ERROR);
+            if (!DB::run("UPDATE idempotency_keys SET state='running',response_json=?
+                WHERE user_id=? AND key_hash=? AND state='retryable'", [$pending, $user, $keyHash])->rowCount()) {
                 throw new ApiError(409, 'IDEMPOTENCY_IN_PROGRESS', 'Не удалось зарезервировать отправку.');
             }
         });
     }
-
-    private static function finishRejectedJournalWrite(string $user, string $keyHash, string $effect): void
+    private static function finishRejectedJournalWrite(string $user, string $keyHash, string $effect, JournalLease $lease): void
     {
-        DB::transaction(static function () use ($user, $keyHash, $effect): void {
-            DB::run("UPDATE idempotency_keys SET state='retryable' WHERE user_id=? AND key_hash=? AND state='running'", [$user, $keyHash]);
-            DB::run('DELETE FROM bars_journal_pending WHERE effect_key=?', [$effect]);
+        DB::transaction(static function () use ($user, $keyHash, $effect, $lease): void {
+            DB::run("UPDATE idempotency_keys SET state='retryable',response_json=NULL WHERE user_id=? AND key_hash=? AND state='running'", [$user, $keyHash]);
+            DB::run('DELETE FROM bars_journal_pending WHERE effect_key=? AND lease_token=?', [$effect, $lease->token]);
         });
     }
-
     public static function requireActive(string $user, bool $exclusive = false): void
     {
         $lock = DB::connection()->inTransaction() ? ($exclusive ? ' FOR UPDATE' : ' FOR SHARE') : '';
@@ -310,6 +352,9 @@ final class Idempotency
             throw new ApiError(409, 'ACCOUNT_ERASE_BUSY', 'С аккаунтом выполняется другая операция. Повторите удаление позже.');
         }
         try {
+            if (JournalLease::busy('journal-user:' . $user)) {
+                throw new ApiError(409, 'ACCOUNT_ERASE_BUSY', 'Дождитесь завершения записи в журнал.');
+            }
             $replay = DB::transaction(static function () use ($user, $keyHash, $requestHash): ?array {
                 $status = DB::one('SELECT status FROM users WHERE id=? FOR UPDATE', [$user])['status'] ?? '';
                 if ($status === 'active') {
@@ -343,8 +388,14 @@ final class Idempotency
         }
         return hash('sha256', $key);
     }
-    private static function claim(string $user, string $keyHash, string $requestHash, bool $irreversible = false, bool $deferMarker = false): ?array
-    {
+    private static function claim(
+        string $user,
+        string $keyHash,
+        string $requestHash,
+        bool $irreversible = false,
+        bool $deferMarker = false,
+        bool $journalWrite = false
+    ): ?array {
         $state = $irreversible && !$deferMarker ? 'running' : 'retryable';
         if (self::insert($user, $keyHash, $requestHash, $state)) {
             return null;
@@ -357,6 +408,12 @@ final class Idempotency
         }
         $legacyUnknown = $receipt['state'] === 'legacy' && $irreversible &&
             (!isset($receipt['response_json']) || $receipt['response_json'] === '{"sent":false,"deliveryUnknown":true}');
+        if ($journalWrite && $receipt['state'] === 'running' && !$receipt['expired'] && isset($receipt['response_json'])) {
+            $pending = json_decode($receipt['response_json'], true, 8, JSON_THROW_ON_ERROR);
+            if (isset($pending['proof'], $pending['token'], $pending['effect'])) {
+                return ['reconcile' => $pending];
+            }
+        }
         if ($receipt['state'] === 'running' || $legacyUnknown) {
             throw new ApiError(409, 'IDEMPOTENCY_OUTCOME_UNKNOWN', 'Исход операции не подтверждён. Проверьте результат перед повторной отправкой.');
         }

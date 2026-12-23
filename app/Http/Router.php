@@ -194,7 +194,20 @@ final class Router
                 if ($journalWrite) {
                     ignore_user_abort(true);
                 }
-                $response = Idempotency::execute($auth, $r, $invokeController, $journalScope, $external, $journalWrite);
+                $prepare = match (true) {
+                    $class === HomeworkController::class && in_array($action, ['create', 'update'], true)
+                        && isset($r->body['lessonId']) =>
+                        static fn() => (new HomeworkController())->prepareLesson($auth, $r, $ids[0] ?? null),
+                    $class === HeadmanController::class && $action === 'importSchedule' =>
+                        static fn() => (new HeadmanController())->prepareImport($auth, $r),
+                    default => null,
+                };
+                $response = Idempotency::execute(
+                    $auth, $r, $invokeController, $journalScope, $external, $journalWrite, $prepare,
+                    $journalWrite
+                        ? static fn(array $proof): array => (new BarsJournalController())->confirmWrite($auth, $r, $proof)
+                        : null
+                );
                 if ($pattern === '/materials/{id}/files' && $method === 'POST') {
                     if (!empty($response['groupMaterial'])) {
                         $response['drive'] = self::syncCopies(
@@ -271,7 +284,15 @@ final class Router
     {
         $id = $r?->correlationId ?? bin2hex(random_bytes(12));
         $api = $e instanceof ApiError;
-        if (!$api) {
+        $barsAction = null;
+        if ($api && preg_match('~^/api/v1/auth/bars/(login|send-code|code|profile)$~D', $r?->path ?? '', $match)) {
+            $barsAction = $match[1];
+        }
+        $barsFailure = $api && (
+            ($barsAction !== null && $e->status >= 500)
+            || in_array($e->errorCode, ['BARS_PROFILE_FORMAT', 'BARS_AUTH_FORMAT'], true)
+        );
+        if (!$api || $barsFailure) {
             $dir = Config::storage() . '/logs';
             if (!is_dir($dir)) {
                 @mkdir($dir, 0700, true);
@@ -280,20 +301,34 @@ final class Router
                 'at' => gmdate('c'),
                 'correlationId' => $id,
                 'exception' => get_class($e),
-                'category' => 'internal_dependency_failure',
+                'category' => $api ? 'bars_auth_failure' : 'internal_dependency_failure',
                 'file' => basename($e->getFile()),
                 'line' => $e->getLine(),
             ];
+            if ($api) {
+                $record['action'] = $barsAction ?? 'profile_check';
+                $record['code'] = $e->errorCode;
+                $record['status'] = $e->status;
+                $record += array_intersect_key($e->logContext, array_flip([
+                    'phase', 'page', 'bytes', 'tables', 'profileTable', 'menuLink', 'retried',
+                ]));
+                if (isset($e->details['upstreamStatus'])) {
+                    $record['upstreamStatus'] = (int) $e->details['upstreamStatus'];
+                }
+            }
             if ($e instanceof \PDOException) {
                 $record['sqlState'] = (string) ($e->errorInfo[0] ?? $e->getCode());
                 $record['driverCode'] = (int) ($e->errorInfo[1] ?? 0);
                 $record += \StudPulse\Database\DB::queryDiagnostic($e);
             }
-            @file_put_contents(
+            $entry = json_encode($record) . "\n";
+            if (@file_put_contents(
                 $dir . '/app-' . gmdate('Y-m-d') . '.log',
-                json_encode($record) . "\n",
+                $entry,
                 FILE_APPEND | LOCK_EX
-            );
+            ) === false) {
+                error_log('StudPulse ' . trim($entry));
+            }
             if ($e instanceof \PDOException) {
                 $driver = (int) ($e->errorInfo[1] ?? 0);
                 [$code, $message] = match ($driver) {
