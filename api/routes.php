@@ -93,6 +93,8 @@ return [
     ['GET', '/notifications', 'notifications:read', NotificationController::class, 'list', 'auth'],
     ['GET', '/notifications/unread', 'notifications:read', NotificationController::class, 'unread', 'auth'],
     ['POST', '/notifications/refresh', 'notifications:read', NotificationController::class, 'refresh', 'auth'],
+    ['PATCH', '/notifications/read-all', 'notifications:read', NotificationController::class, 'readAll', 'request'],
+    ['DELETE', '/notifications/all', 'notifications:read', NotificationController::class, 'deleteAll', 'request'],
     ['PATCH', '/notifications/{id}/read', 'notifications:read', NotificationController::class, 'read', 'id'],
     ['DELETE', '/notifications/{id}', 'notifications:read', NotificationController::class, 'delete', 'id'],
     ['GET', '/push/config', 'settings:read', NotificationController::class, 'pushConfig', 'auth'],

@@ -18,7 +18,7 @@
   <?php if ($public) : ?>
   <link rel="modulepreload" href="/assets/js/pages-account.js?v=143">
   <?php elseif ($path === '/notifications') : ?>
-  <link rel="modulepreload" href="/assets/js/pages-notifications.js?v=127">
+  <link rel="modulepreload" href="/assets/js/pages-notifications.js?v=128">
   <?php elseif (in_array($path, ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
   <link rel="modulepreload" href="/assets/js/pages-study.js?v=164">
   <?php if (in_array($path, ['/grades', '/bars'], true)) : ?>
@@ -33,7 +33,7 @@
   <?php if ($path === '/mail') : ?>
   <link rel="stylesheet" id="mail-styles" href="/assets/css/mail.css?v=126">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=195"></script>
+  <script type="module" src="/assets/js/app.js?v=196"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

@@ -469,7 +469,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
         : "/market" === path || "/market/admin" === path
           ? "./pages-market.js?v=32"
           : "/notifications" === path
-            ? "./pages-notifications.js?v=127"
+            ? "./pages-notifications.js?v=128"
             : ntbPage
               ? "../ntb/page.js?v=2"
               : "/mail" === path

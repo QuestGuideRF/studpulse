@@ -69,6 +69,10 @@ final class NotificationController
         $result = ['items' => $rows, 'categories' => Notices::CATEGORIES, 'nextCursor' => $more ? end($rows)['id'] : null];
         if (($_GET['counts'] ?? '') === '1') {
             $result['unread'] = $this->unread($a);
+            $filtered = $cursor || !empty($_GET['type']) || ($_GET['unread'] ?? '') === '1';
+            $result['hasNotifications'] = $rows !== [] || (
+                $filtered && ($result['unread']['count'] > 0 || $this->hasNotifications($a))
+            );
         }
         return $result;
     }
@@ -153,6 +157,12 @@ final class NotificationController
         }
         return $result;
     }
+    private function hasNotifications(Auth $auth): bool
+    {
+        [$where, $params] = $this->visible($auth);
+        return (bool)DB::one("SELECT EXISTS(SELECT 1 FROM notifications n WHERE $where) AS has_notifications", $params)['has_notifications'];
+    }
+
     private function visible(Auth $a, bool $includeExpired = false): array
     {
         $mail = $a->apiToken ? " AND n.type NOT IN ('mpei_mail','market','ntb_return')" : '';
@@ -191,6 +201,32 @@ final class NotificationController
         );
         return ['deleted' => true];
     }
+    private function verifyBulkOwner(Auth $auth, Request $request): void
+    {
+        $auth->browserOnly();
+        if (($request->body['ownerId'] ?? null) !== $auth->user['id']) {
+            throw new ApiError(403, 'NOTIFICATIONS_OWNER', 'Аккаунт изменился. Откройте уведомления заново.');
+        }
+    }
+
+    public function readAll(Auth $auth, Request $request): array
+    {
+        $this->verifyBulkOwner($auth, $request);
+        [$where, $params] = $this->visible($auth);
+        $updated = DB::run("UPDATE notifications n SET n.read_at=UTC_TIMESTAMP(6)
+            WHERE $where AND n.read_at IS NULL", $params)->rowCount();
+        return ['updated'=>$updated];
+    }
+
+    public function deleteAll(Auth $auth, Request $request): array
+    {
+        $this->verifyBulkOwner($auth, $request);
+        [$where, $params] = $this->visible($auth, includeExpired: true);
+        $deleted = DB::run("UPDATE notifications n SET n.deleted_at=UTC_TIMESTAMP(6),
+            n.read_at=COALESCE(n.read_at,UTC_TIMESTAMP(6)) WHERE $where", $params)->rowCount();
+        return ['deleted'=>$deleted];
+    }
+
     public function refresh(Auth $a): array
     {
         $a->browserOnly();

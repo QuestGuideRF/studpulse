@@ -937,6 +937,18 @@ foreach (
         $op['responses']['200']['headers']['ETag'] = ['schema' => ['type' => 'string']];
         $op['responses']['304'] = ['description' => 'Версия совпадает. Тело ответа отсутствует.'];
     }
+    if (in_array($route, ['/notifications/read-all', '/notifications/all'], true)) {
+        $op['security'] = [['cookieAuth' => []]];
+        $op['description'] = 'Обновляет уведомления текущего пользователя во всех категориях без учёта фильтра и страницы.';
+        $op['requestBody'] = [
+            'required' => true,
+            'content' => ['application/json' => ['schema' => [
+                'type' => 'object',
+                'required' => ['ownerId'],
+                'properties' => ['ownerId' => ['type' => 'string', 'format' => 'uuid']],
+            ]]],
+        ];
+    }
     $paths['/api/v1' . $route][strtolower($method)] = $op;
 }
 foreach (
