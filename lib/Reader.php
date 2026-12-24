@@ -6,122 +6,268 @@ namespace StudPulse\Ntb;
 use DateTimeImmutable;
 use DateTimeZone;
 use StudPulse\Http\ApiError;
+use StudPulse\Security\Crypto;
 
 final class Reader
 {
+    private const SECTIONS = [
+        'currentLoan' => ['Текущие выдачи', ['Нет выданных документов']],
+        'currentOrder' => ['Забронированные документы', ['Нет забронированных документов']],
+        'pastLoan' => ['Ранее взятые книги', ['Нет ранее взятых книг']],
+        'pastOrder' => ['История бронирований', ['История бронирований пуста', 'Нет бронирований']],
+    ];
+
     public static function ticket(#[\SensitiveParameter] mixed $input): string
     {
-        if (!is_string($input) || !preg_match('~^(\d{1,40})(?:/\d{1,12})?$~D', trim($input), $m)) {
+        if (!is_string($input) || !preg_match('~^(\d{1,40})(?:/\d{1,12})?$~D', trim($input), $match)
+            || trim($match[1], '0') === '') {
             throw new ApiError(422, 'NTB_TICKET', 'Укажите цифры номера билета. Допустима часть после косой черты.');
         }
-        return $m[1];
+        return $match[1];
     }
 
     private static function page(#[\SensitiveParameter] string $body): \DOMXPath
     {
         $xp = Transport::html($body);
-        if (!$xp->query('//a[contains(@href,"/users/logout")]')->length
-            || $xp->query('//input[@name="data[User][MotPasse]"]')->length) {
+        if ($xp->query('//form[.//input[@name="data[User][MotPasse]"] and .//input[@name="data[User][CodbarU]"]]')->length) {
             throw Transport::expired();
         }
-        return $xp;
+        $logouts = $xp->query('//a[contains(@href,"/users/logout")]/@href');
+        foreach ($logouts as $link) {
+            if (in_array($link->value, ['/OpacUnicode/index.php?url=/users/logout', Transport::OPAC . '/users/logout'], true)) {
+                return $xp;
+            }
+        }
+        throw Transport::unexpected();
     }
 
     public static function date(string $value): ?DateTimeImmutable
     {
-        $d = DateTimeImmutable::createFromFormat('!d.m.Y', $value, new DateTimeZone('Europe/Moscow'));
-        return $d && $d->format('d.m.Y') === $value ? $d : null;
+        $date = DateTimeImmutable::createFromFormat('!d.m.Y', $value, new DateTimeZone('Europe/Moscow'));
+        return $date && $date->format('d.m.Y') === $value ? $date : null;
     }
 
-    /** Unknown markup is never interpreted as an empty account or an actionable deadline. */
-    private static function section(\DOMXPath $xp, string $title, string $empty, string $kind, DateTimeImmutable $day): ?array
+    private static function section(\DOMXPath $xp, string $kind, DateTimeImmutable $day): array
     {
-        $header = $xp->query('//h4[starts-with(normalize-space(.),"' . $title . '")]')->item(0);
+        [$label, $messages] = self::SECTIONS[$kind];
+        $header = $xp->query('//h4[starts-with(normalize-space(.),"' . $label . '")]')->item(0);
+        $unknown = ['state' => 'format', 'items' => []];
         if (!$header) {
-            return null;
+            return $unknown;
         }
+
         $table = null;
         for ($node = $header->nextSibling; $node; $node = $node->nextSibling) {
-            if (in_array($node->nodeName, ['h3','h4'], true)) {
+            if (in_array($node->nodeName, ['h2', 'h3', 'h4'], true)) {
                 break;
             }
-            if ($empty && str_contains(Transport::text($node), $empty)) {
-                return [];
+            if (in_array(rtrim(Transport::text($node), '.! '), $messages, true)) {
+                return ['state' => 'empty', 'items' => []];
             }
-            if (!$node instanceof \DOMElement) {
-                continue;
-            }
-            $table = $node->tagName === 'table' ? $node : $xp->query('.//table', $node)->item(0);
-            if ($table) {
-                break;
+            if ($node instanceof \DOMElement) {
+                $table = $node->tagName === 'table' ? $node : $xp->query('.//table', $node)->item(0);
+                if ($table) {
+                    break;
+                }
             }
         }
         if (!$table) {
-            return null;
+            return $unknown;
         }
+
         $names = [];
         foreach ($xp->query('.//tr[1]/th', $table) as $cell) {
-            $names[] = mb_strtolower(Transport::text($cell));
+            $names[] = mb_strtolower(Transport::text($cell, 100));
         }
-        $index = array_search('заглавие', $names, true);
-        if ($index === false) {
-            return null;
+        $titleIndex = array_search('заглавие', $names, true);
+        $signature = match ($kind) {
+            'currentLoan' => ['дата выдачи', 'срок возврата'],
+            'pastLoan' => ['дата выдачи', 'дата возврата'],
+            'currentOrder', 'pastOrder' => ['статус', 'место получения', 'дата заказа', 'дата бронирования',
+                'дата выдачи', 'дата возврата', 'срок бронирования'],
+        };
+        if ($titleIndex === false || !array_intersect($names, $signature) || count(array_unique($names)) !== count($names)) {
+            return $unknown;
         }
-        $result = [];
+
+        $items = [];
+        $skipped = 0;
+        $invalidDate = false;
         foreach ($xp->query('.//tr[td]', $table) as $row) {
             $cells = $xp->query('./td', $row);
             if (count($cells) !== count($names)) {
-                return null;
+                if (count($cells) === 1 && in_array(rtrim(Transport::text($cells[0]), '.! '), $messages, true)) {
+                    return !$items && $skipped === 0 && $xp->query('.//tr[td]', $table)->length === 1
+                        ? ['state' => 'empty', 'items' => []] : $unknown;
+                }
+                $skipped++;
+                continue;
             }
+
             $values = [];
-            foreach ($cells as $n=>$cell) {
-                $values[$names[$n]] = Transport::text($cell);
+            foreach ($cells as $index => $cell) {
+                $values[$names[$index]] = Transport::text($cell, 1000);
             }
-            $href = $xp->query('.//a/@href', $cells[$index])->item(0)?->nodeValue ?? '';
+            if ($values['заглавие'] === '') {
+                $skipped++;
+                continue;
+            }
+
+            $href = $xp->query('.//a/@href', $cells[$titleIndex])->item(0)?->nodeValue ?? '';
             preg_match('~/notices/index/(?:Source:default/)?IdNotice:([1-9]\d{0,11})(?:/Source:default)?/?$~iD', $href, $match);
-            $title = $values['заглавие'];
-            if ($title === '') {
-                return null;
+            $loan = in_array($kind, ['pastLoan', 'currentLoan'], true);
+            $issued = $loan ? self::date($values['дата выдачи'] ?? '') : null;
+            $due = $kind === 'currentLoan' ? self::date($values['срок возврата'] ?? '') : null;
+            $returned = $kind === 'pastLoan' ? self::date($values['дата возврата'] ?? '') : null;
+            if ($loan && ((!$issued && !empty($values['дата выдачи']))
+                || ($kind === 'currentLoan' && !$due && !empty($values['срок возврата']))
+                || ($kind === 'pastLoan' && !$returned && !empty($values['дата возврата'])))) {
+                $invalidDate = true;
             }
-            $due = $kind === 'loans' ? self::date($values['срок возврата'] ?? '') : null;
-            $returned = $kind === 'history' ? self::date($values['дата возврата'] ?? '') : null;
-            $result[] = [
-                'id'=>$match[1] ?? null, 'title'=>$title, 'author'=>$values['автор'] ?? '',
-                'year'=>$values['год'] ?? '', 'issued'=>$values['дата выдачи'] ?? '',
-                'returned'=>$returned?->format('d.m.Y') ?? '',
-                'due'=>$due?->format('d.m.Y'), 'days'=>$due ? (int)$day->diff($due)->format('%r%a') : null,
-                'place'=>$values['место возврата'] ?? $values['место получения'] ?? '',
-                'status'=>$values['статус'] ?? '', 'type'=>$values['тип'] ?? '',
+            $dates = [];
+            foreach ($values as $label => $value) {
+                if ($value !== '' && preg_match('/^(дата|срок)\s/u', $label)) {
+                    $dates[$label] = $value;
+                }
+            }
+            $items[] = [
+                'kind' => $kind, 'source' => 'default', 'id' => $match[1] ?? null,
+                'title' => $values['заглавие'], 'author' => $values['автор'] ?? '', 'year' => $values['год'] ?? '',
+                'issuedAt' => $issued?->format('Y-m-d'), 'returnedAt' => $returned?->format('Y-m-d'),
+                'dueAt' => $due?->format('Y-m-d'), 'dates' => $dates,
+                'issued' => $issued?->format('d.m.Y') ?? '', 'returned' => $returned?->format('d.m.Y') ?? '',
+                'due' => $due?->format('d.m.Y'), 'days' => $due ? (int)$day->diff($due)->format('%r%a') : null,
+                'place' => $values['место возврата'] ?? $values['место получения'] ?? '',
+                'status' => $values['статус'] ?? '', 'type' => $values['тип'] ?? '',
             ];
         }
-        return $result;
+        if (!$items) {
+            return $unknown;
+        }
+        return ['state' => $skipped || $invalidDate ? 'partial' : 'ok', 'items' => $items, 'skipped' => $skipped];
     }
 
-    public static function current(#[\SensitiveParameter] string $body, #[\SensitiveParameter] string $ticketHash, ?DateTimeImmutable $today = null): array
+    public static function normalizedName(string $name): string
     {
-        $xp = self::page($body);
-        $text = Transport::text($xp->query('//body')->item(0), 12000);
-        if (!preg_match('~Читательский билет\s*№\s*:\s*(\d{1,40})(?:/\d+)?(?!\d)~u', $text, $match)
-            || !hash_equals($ticketHash, \StudPulse\Security\Crypto::hash('ntb:' . $match[1]))) {
-            throw Transport::expired();
+        $name = trim(preg_replace('/\s+/u', ' ', $name) ?? '');
+        return strtr(mb_strtolower($name), ['ё' => 'е', '‐' => '-', '‑' => '-']);
+    }
+
+    private static function identity(\DOMXPath $xp): ?array
+    {
+        $readers = $xp->query('//div[contains(concat(" ", normalize-space(@class), " "), " user ")]');
+        if (!$readers->length) {
+            return null;
         }
-        $today ??= new DateTimeImmutable('today', new DateTimeZone('Europe/Moscow'));
-        $loans = self::section($xp, 'Текущие выдачи', 'Нет выданных документов', 'loans', $today);
-        $orders = self::section($xp, 'Забронированные документы', 'Нет забронированных документов', 'orders', $today);
-        if ($loans === null && $orders === null) {
+        if ($readers->length !== 1) {
             throw Transport::unexpected();
         }
-        $debt = preg_match('/Задолженность\s*:\s*(\d+(?:[.,]\d{1,2})?\s*руб\.?)/ui', $text, $m) ? $m[1] : null;
-        return compact('loans','orders','debt');
+        $text = Transport::text($readers->item(0), 12000);
+        if (!preg_match('~Читатель\s*:\s*(.*?)\s*Читательский билет\s*№\s*:\s*(\d{1,40})(?:/\d+)?(?!\d)~u', $text, $match)) {
+            throw Transport::unexpected();
+        }
+        return ['name' => self::normalizedName($match[1]), 'barcode' => $match[2]];
     }
 
-    public static function history(#[\SensitiveParameter] string $body): array
-    {
+    public static function verifiedCard(
+        #[\SensitiveParameter] string $body,
+        #[\SensitiveParameter] string $enteredBarcode,
+        #[\SensitiveParameter] string $expectedName,
+    ): array {
         $xp = self::page($body);
-        $today = new DateTimeImmutable('today', new DateTimeZone('Europe/Moscow'));
+        $identity = self::identity($xp) ?? throw Transport::unexpected();
+        if (ltrim($identity['barcode'], '0') !== ltrim($enteredBarcode, '0')) {
+            throw self::mismatch('ticket_number');
+        }
+        if ($identity['name'] !== self::normalizedName($expectedName)) {
+            throw self::mismatch('reader_name');
+        }
         return [
-            'loans'=>self::section($xp, 'Ранее взятые книги', '', 'history', $today),
-            'orders'=>self::section($xp, 'История бронирований', '', 'history', $today),
+            'hash' => Crypto::hash('ntb:' . $identity['barcode']),
+            'current' => self::currentSections($xp),
+        ];
+    }
+
+    private static function mismatch(string $reason): ApiError
+    {
+        return new ApiError(403, 'NTB_READER_MISMATCH', 'Данные читателя в OPAC не совпадают с подключением.',
+            logContext: ['reason' => $reason]);
+    }
+
+    private static function checkHash(array $identity, string $hash): void
+    {
+        if (!hash_equals($hash, Crypto::hash('ntb:' . $identity['barcode']))) {
+            throw self::mismatch('ticket_number');
+        }
+    }
+
+    public static function current(
+        #[\SensitiveParameter] string $body,
+        #[\SensitiveParameter] string $ticketHash,
+        #[\SensitiveParameter] ?string $expectedName = null,
+        ?DateTimeImmutable $today = null,
+    ): array {
+        $xp = self::page($body);
+        $identity = self::identity($xp) ?? throw Transport::unexpected();
+        self::checkHash($identity, $ticketHash);
+        if ($expectedName !== null && $identity['name'] !== self::normalizedName($expectedName)) {
+            throw self::mismatch('reader_name');
+        }
+        return self::currentSections($xp, $today);
+    }
+
+    private static function currentSections(\DOMXPath $xp, ?DateTimeImmutable $today = null): array
+    {
+        $today ??= self::today();
+        $sections = [
+            'loans' => self::section($xp, 'currentLoan', $today),
+            'orders' => self::section($xp, 'currentOrder', $today),
+        ];
+        $debt = preg_match('/Задолженность\s*:\s*(\d+(?:[.,]\d{1,2})?\s*руб\.?)/ui',
+            Transport::text($xp->query('//body')->item(0), 12000), $match) ? $match[1] : null;
+        return self::response($sections, $today) + ['debt' => $debt];
+    }
+
+    public static function history(
+        #[\SensitiveParameter] string $body,
+        #[\SensitiveParameter] string $ticketHash,
+        bool $verifiedCookie,
+        #[\SensitiveParameter] ?string $expectedName = null,
+    ): array {
+        $xp = self::page($body);
+        $identity = self::identity($xp);
+        if ($identity) {
+            self::checkHash($identity, $ticketHash);
+            if ($expectedName !== null && $identity['name'] !== self::normalizedName($expectedName)) {
+                throw self::mismatch('reader_name');
+            }
+        } elseif (!$verifiedCookie) {
+            throw Transport::unexpected();
+        }
+        $today = self::today();
+        $sections = [
+            'loans' => self::section($xp, 'pastLoan', $today),
+            'orders' => self::section($xp, 'pastOrder', $today),
+        ];
+        if ($sections['loans']['state'] === 'format' && $sections['orders']['state'] === 'format') {
+            throw Transport::unexpected();
+        }
+        return self::response($sections, $today);
+    }
+
+    private static function today(): DateTimeImmutable
+    {
+        return new DateTimeImmutable('today', new DateTimeZone('Europe/Moscow'));
+    }
+
+    private static function response(array $sections, DateTimeImmutable $today): array
+    {
+        return [
+            'sections' => $sections,
+            'loans' => $sections['loans']['state'] === 'format' ? null : $sections['loans']['items'],
+            'orders' => $sections['orders']['state'] === 'format' ? null : $sections['orders']['items'],
+            'today' => $today->format('Y-m-d'),
+            'observedAt' => gmdate(DATE_ATOM),
         ];
     }
 }

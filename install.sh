@@ -23,7 +23,6 @@ for path in "$worker_path" "$cron_log"; do
     fi
 done
 mkdir -p -- "$storage_path/logs"
-# Storage is provisioned in place by setup-worker.sh under this lock.
 exec 8>"$storage_path/install.lock"
 flock -n 8 || { echo 'Установка уже выполняется.' >&2; exit 1; }
 bash setup-worker.sh

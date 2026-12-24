@@ -85,10 +85,16 @@ final class Catalog
 
     public static function records(string $xml): array
     {
-        if (stripos($xml, '<!DOCTYPE') !== false || stripos($xml, '<!ENTITY') !== false || str_contains($xml, "\0")) {
-            throw Transport::unexpected();
+        return self::searchResult($xml, PHP_INT_MAX)['items'];
+    }
+
+    public static function searchResult(string $xml, int $limit = PHP_INT_MAX): array
+    {
+        if (strlen($xml) > 4194304) {
+            throw new ApiError(422, 'NTB_SIZE', 'Слишком большой ответ. Уточните запрос.');
         }
-        if (trim($xml) === '') {
+        if (stripos($xml, '<!DOCTYPE') !== false || stripos($xml, '<!ENTITY') !== false || str_contains($xml, "\0")
+            || trim($xml) === '') {
             throw Transport::unexpected();
         }
         $dom = new \DOMDocument();
@@ -98,7 +104,7 @@ final class Catalog
         $root = $dom->documentElement;
         if ($root->tagName === 'error') {
             if (Transport::text($root) === 'По заданному критерию ничего не найдено') {
-                return [];
+                return ['items' => [], 'state' => 'empty', 'skipped' => 0, 'unsupportedSources' => 0, 'conflicts' => 0, 'limited' => false];
             }
             throw new ApiError(422, 'NTB_SEARCH', 'Каталог не смог выполнить поиск. Уточните запрос.');
         }
@@ -107,42 +113,81 @@ final class Catalog
         }
         $xp = new \DOMXPath($dom);
         $sources = $xp->query('/Notices/source[@name="default"]');
+        $unsupported = $xp->query('/Notices/source[@name and @name!="default"]')->length;
+        if (!$sources->length && $unsupported) {
+            throw new ApiError(502, 'NTB_SOURCE', 'Каталог вернул записи другого источника. Откройте поиск в OPAC.');
+        }
         if (!$sources->length && $root->childElementCount) {
             throw Transport::unexpected();
         }
-        $items = [];
-        $rows = $xp->query('/Notices/source[@name="default"]/notice');
-        foreach ($rows as $node) {
+        $items = $conflicts = [];
+        $skipped = $xp->query('/Notices/*[not(self::source[@name="default"])]')->length
+            + $xp->query('/Notices/source[@name="default"]/*[not(self::notice)]')->length;
+        $limited = false;
+        foreach ($xp->query('/Notices/source[@name="default"]/notice') as $node) {
             $get = static fn(string $key): string => trim($node->getAttribute($key));
             $id = $get('IdNotice');
             if (!preg_match('/^[1-9]\d{0,11}$/D', $id) || $get('Titre') === '') {
+                $skipped++;
                 continue;
             }
-            $items[$id] ??= [
-                'id'=>$id, 'title'=>mb_substr($get('Titre'),0,1000), 'author'=>mb_substr($get('Auteur'),0,400),
-                'publisher'=>mb_substr($get('Editeur'),0,250), 'year'=>$get('Date'), 'isbn'=>$get('ISBN'),
-                'shelf'=>$get('Cote'), 'type'=>$get('Libelle') ?: (self::TYPES[$get('Categ')] ?? ''),
-                'doc'=>Elib::document($get('URL')), 'linked'=>$get('URL') !== '',
-                'total'=>self::count($get('total')), 'available'=>self::count($get('availible')),
+            if (!isset($items[$id]) && count($items) >= $limit) {
+                $limited = true;
+                continue;
+            }
+            $book = [
+                'id' => $id, 'title' => mb_substr($get('Titre'), 0, 1000), 'author' => mb_substr($get('Auteur'), 0, 400),
+                'publisher' => mb_substr($get('Editeur'), 0, 250), 'year' => mb_substr($get('Date'), 0, 24),
+                'isbn' => mb_substr($get('ISBN'), 0, 64), 'shelf' => mb_substr($get('Cote'), 0, 100),
+                'type' => mb_substr($get('Libelle'), 0, 100) ?: (self::TYPES[$get('Categ')] ?? ''),
+                'doc' => Elib::document($get('URL')), 'linked' => $get('URL') !== '',
+                'total' => self::count($get('total')), 'available' => self::count($get('availible')),
             ];
+            if (!isset($items[$id])) {
+                $items[$id] = $book;
+                continue;
+            }
+            foreach ($book as $field => $value) {
+                if ($field === 'linked') {
+                    $items[$id][$field] = $items[$id][$field] || $value;
+                } elseif (!isset($conflicts[$id][$field]) && $value !== null && $value !== '') {
+                    $previous = $items[$id][$field];
+                    if ($previous === null || $previous === '') {
+                        $items[$id][$field] = $value;
+                    } elseif ($previous !== $value) {
+                        $conflicts[$id][$field] = true;
+                        if (in_array($field, ['doc', 'total', 'available'], true)) {
+                            $items[$id][$field] = null;
+                        }
+                    }
+                }
+            }
         }
-        if (!$items && ($rows->length || $xp->query('/Notices/source[@name="default"]/*')->length)) {
+        foreach ($conflicts as $id => $fields) {
+            if (isset($fields['title'])) {
+                $items[$id]['doc'] = $items[$id]['total'] = $items[$id]['available'] = null;
+            }
+        }
+        if (!$items && $skipped) {
             throw Transport::unexpected();
         }
-        return array_values($items);
+        return [
+            'items' => array_values($items),
+            'state' => $skipped || $conflicts || $limited ? 'partial' : ($items ? 'ok' : 'empty'),
+            'skipped' => $skipped, 'unsupportedSources' => $unsupported, 'conflicts' => count($conflicts), 'limited' => $limited,
+        ];
     }
 
-    private static function count(string $s): ?int
+    private static function count(string $value): ?int
     {
-        return ctype_digit($s) ? (int)$s : null;
+        return ctype_digit($value) && strlen($value) <= 9 ? (int)$value : null;
     }
 
     public static function details(string $html, string $id): array
     {
         $xp = Transport::html($html);
-        $first = static fn(string $path) => $xp->query($path)->item(0);
-        $get = static fn(string $path) => Transport::text($first($path), 1000);
-        $base = '//div[@class="bookdetails"]';
+        $get = static fn(string $path) => Transport::text($xp->query($path)->item(0), 1000);
+        $base = '//div[contains(concat(" ", normalize-space(@class), " "), " bookdetails ")]';
         $title = $get($base . '//a[@class="big1"]');
         if (!$title) {
             throw Transport::unexpected();
@@ -150,20 +195,29 @@ final class Catalog
         $description = $get($base . '//small');
         preg_match('/\b(\d{4})\s*г\./u', $description, $year);
         preg_match('/ISBN\s*:?\s*([\d\-–Xx]+)/u', $description, $isbn);
-        $link = $first('//a[contains(@href,"/notices/doRedirect/")]')?->getAttribute('href') ?? '';
-        $doc = null;
-        if (preg_match('~/notices/doRedirect/IdNotice:' . self::id($id) . '/(?:source:default/)?DetailPageURL:(.+)$~iD', $link, $m)) {
-            $doc = Elib::document(rawurldecode($m[1]));
+        $linked = false;
+        $docs = [];
+        $pattern = '~/notices/doRedirect/IdNotice:' . self::id($id) . '/(?:source:default/)?DetailPageURL:(.+)$~iD';
+        foreach ($xp->query($base . '//a[contains(@href,"/notices/doRedirect/")]/@href') as $href) {
+            if (!preg_match($pattern, $href->value, $match)) {
+                continue;
+            }
+            $linked = true;
+            $doc = Elib::document(rawurldecode($match[1]));
+            if ($doc !== null) {
+                $docs[$doc] = $doc;
+            }
         }
         $count = $get('//span[@class="exmpcount"]');
         preg_match('/(\d+)\s+из\s+(\d+)/u', $count, $copies);
         return [
-            'id'=>$id, 'title'=>$title, 'author'=>$get($base . '//a[contains(@href,"/auteurs/")]'),
-            'publisher'=>$get($base . '//a[contains(@href,"/editeurs/")]'), 'year'=>$year[1] ?? '',
-            'isbn'=>$isbn[1] ?? '', 'type'=>$get($base . '/b'),
-            'shelf'=>$get('//*[@id="ISBD"]/b[1]/following-sibling::text()[normalize-space()][1]'),
-            'doc'=>$doc, 'linked'=>$link !== '', 'total'=>isset($copies[2]) ? (int)$copies[2] : null,
-            'available'=>isset($copies[1]) ? (int)$copies[1] : null,
+            'id' => $id, 'title' => $title, 'author' => $get($base . '//a[contains(@href,"/auteurs/")]'),
+            'publisher' => $get($base . '//a[contains(@href,"/editeurs/")]'), 'year' => $year[1] ?? '',
+            'isbn' => $isbn[1] ?? '', 'type' => $get($base . '/b'),
+            'shelf' => $get('//*[@id="ISBD"]/b[1]/following-sibling::text()[normalize-space()][1]'),
+            'doc' => count($docs) === 1 ? reset($docs) : null, 'linked' => $linked,
+            'total' => isset($copies[2]) ? self::count($copies[2]) : null,
+            'available' => isset($copies[1]) ? self::count($copies[1]) : null,
         ];
     }
 
@@ -172,26 +226,29 @@ final class Catalog
         $xp = Transport::html($html);
         $table = '//table[@id="ExempTable"]';
         $head = $xp->query($table . '//th');
-        if ($head->length !== 6 || !str_contains(Transport::text($head[3]), 'брони')
-            || !str_contains(Transport::text($head[4]), 'выдачи')) {
+        $labels = [];
+        foreach ($head as $cell) {
+            $labels[] = mb_strtolower(Transport::text($cell));
+        }
+        if ($labels !== ['филиал', 'фонд', 'всего', 'доступно для брони', 'доступно для выдачи', 'бронирование']) {
             throw Transport::unexpected();
         }
         $list = [];
         foreach ($xp->query($table . '//tr[td]') as $row) {
             $cells = $xp->query('./td', $row);
-            if ($cells->length !== 6) {
+            if ($cells->length !== count($labels)) {
                 throw Transport::unexpected();
             }
             $href = $xp->query('.//a/@href', $cells[5])->item(0)?->nodeValue ?? '';
             $reserve = self::count(Transport::text($cells[3]));
             $path = '/OpacUnicode/index.php?url=/books/reserve/' . self::id($id);
             $valid = $reserve > 0 && preg_match('~^' . preg_quote($path, '~') . '/IdAnnexe:(\d{1,8})/IdFonds:(\d{1,8})$~D', $href, $match);
+            $branch = Transport::text($cells[0]);
             $list[] = [
-                'branch'=>Transport::text($cells[0]), 'fund'=>Transport::text($cells[1]),
-                'department'=>Directory::fund(Transport::text($cells[0])),
-                'total'=>self::count(Transport::text($cells[2])), 'reserve'=>$reserve,
-                'issue'=>self::count(Transport::text($cells[4])),
-                'order'=>$valid ? ['branch'=>$match[1], 'fund'=>$match[2]] : null,
+                'branch' => $branch, 'fund' => Transport::text($cells[1]), 'department' => Directory::fund($branch),
+                'total' => self::count(Transport::text($cells[2])), 'reserve' => $reserve,
+                'issue' => self::count(Transport::text($cells[4])),
+                'order' => $valid ? ['branch' => $match[1], 'fund' => $match[2]] : null,
             ];
         }
         return $list;

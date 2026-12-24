@@ -5,13 +5,16 @@ namespace StudPulse\Ntb;
 
 use StudPulse\Http\ApiError;
 
-/** One instance per request. No shared cookie file or automatic redirects. */
+/** A client is confined to one operation and never shares an OPAC cookie with another client. */
 final class Transport
 {
     public const OPAC = 'https://opac.mpei.ru/OpacUnicode/index.php?url=';
     public const NTB = 'https://ntb.mpei.ru/';
     private const LIMIT = 4194304;
     private const AGENT = 'StudPulse/1.0 (library catalog; +https://studpulse.ru)';
+    private const LOGIN_PATH = '/OpacUnicode/index.php?url=/users/login';
+    private ?\CurlHandle $curl = null;
+    private ?string $host = null;
 
     public function __construct(#[\SensitiveParameter] private ?string $session = null) {}
 
@@ -20,8 +23,18 @@ final class Transport
         return $this->session;
     }
 
-    public function read(string $operation, string $id = '', #[\SensitiveParameter] array $form = [], int $timeout = 12): string
+    public static function deadline(int $seconds): int
     {
+        return hrtime(true) + $seconds * 1_000_000_000;
+    }
+
+    public function read(
+        string $operation,
+        string $id = '',
+        #[\SensitiveParameter] array $form = [],
+        int $timeout = 12,
+        ?int $deadline = null,
+    ): string {
         if (in_array($operation, ['book', 'copies'], true)) {
             Catalog::id($id);
         }
@@ -38,12 +51,40 @@ final class Transport
             default => throw new \LogicException('Unknown NTB request'),
         };
         $source = str_starts_with($url, self::OPAC) ? 'opac' : 'ntb';
-        return SourceGate::run($source, fn(SourceGate $gate): string => $this->request($gate, $url, $operation, $form, $timeout));
+        return SourceGate::run($source, function (SourceGate $gate) use ($operation, $url, $form, $timeout, $deadline, $source): string {
+            $milliseconds = $timeout * 1000;
+            if ($deadline !== null) {
+                $milliseconds = min($milliseconds, (int)floor(($deadline - hrtime(true)) / 1e6));
+            }
+            if ($milliseconds <= 0) {
+                throw self::timeout();
+            }
+            return $this->request($gate, $url, $operation, $form, $milliseconds, $source);
+        });
     }
 
-    private function request(SourceGate $gate, string $url, string $operation, #[\SensitiveParameter] array $form, int $timeout): string
+    private function handle(string $url, string $source): \CurlHandle
     {
-        $personal = in_array($operation, ['login','reader','history','logout'], true);
+        if ($this->curl === null || $this->host !== $source) {
+            $this->host = $source;
+            $this->curl = curl_init();
+        } else {
+            // Keep the connection pool for this client, with fresh headers and callbacks for every request.
+            curl_reset($this->curl);
+        }
+        curl_setopt($this->curl, CURLOPT_URL, $url);
+        return $this->curl;
+    }
+
+    private function request(
+        SourceGate $gate,
+        string $url,
+        string $operation,
+        #[\SensitiveParameter] array $form,
+        int $milliseconds,
+        string $source,
+    ): string {
+        $personal = in_array($operation, ['login', 'reader', 'history', 'logout'], true);
         $xml = $operation === 'search';
         $headers = ['Accept: ' . ($xml ? 'text/xml, application/xml' : 'text/html')];
         if ($xml || $operation === 'copies') {
@@ -52,30 +93,47 @@ final class Transport
         if ($operation === 'copies') {
             $headers[] = 'X-Update: notice_exemp_tab';
         }
-        $body = $type = $location = $retry = '';
+        $body = $type = $retry = $location = '';
+        $receivedCookie = false;
+        $nextCookie = null;
         $tooLarge = false;
-        $curl = curl_init($url);
+        $curl = $this->handle($url, $source);
         curl_setopt_array($curl, [
             CURLOPT_USERAGENT => self::AGENT,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_CONNECTTIMEOUT => min(6, $timeout),
-            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_CONNECTTIMEOUT_MS => min(6000, $milliseconds),
+            CURLOPT_TIMEOUT_MS => $milliseconds,
             CURLOPT_ENCODING => '',
             CURLOPT_MAXFILESIZE => self::LIMIT,
-            CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$type, &$location, &$retry, $personal): int {
+            CURLOPT_HEADERFUNCTION => static function ($curl, string $line) use (
+                &$type, &$retry, &$location, $personal, &$receivedCookie, &$nextCookie
+            ): int {
+                if (str_starts_with($line, 'HTTP/')) {
+                    $type = $retry = $location = '';
+                    $receivedCookie = false;
+                    $nextCookie = null;
+                }
                 [$name, $value] = array_pad(explode(':', $line, 2), 2, '');
                 $value = trim($value);
                 switch (strtolower($name)) {
-                    case 'content-type': $type = strtolower(trim(explode(';', $value)[0])); break;
-                    case 'location': $location = $value; break;
-                    case 'retry-after': $retry = $value; break;
+                    case 'content-type':
+                        $type = strtolower(trim(explode(';', $value)[0]));
+                        break;
+                    case 'location':
+                        $location = $value;
+                        break;
+                    case 'retry-after':
+                        $retry = $value;
+                        break;
                     case 'set-cookie':
-                        if ($personal && preg_match('/^CAKEPHP=([a-zA-Z0-9,-]{0,128})(?:;|$)/D', $value, $m)) {
-                            $this->session = strlen($m[1]) >= 16 ? $m[1] : null;
+                        if ($personal && str_starts_with($value, 'CAKEPHP=')) {
+                            $receivedCookie = true;
+                            $nextCookie = self::parseCookie($value);
                         }
+                        break;
                 }
                 return strlen($line);
             },
@@ -89,7 +147,7 @@ final class Transport
             },
         ]);
         if ($personal && $this->session !== null) {
-            if (!preg_match('/^[a-zA-Z0-9,-]{16,128}$/D', $this->session)) {
+            if (!self::validCookie($this->session)) {
                 throw self::expired();
             }
             curl_setopt($curl, CURLOPT_COOKIE, 'CAKEPHP=' . $this->session);
@@ -103,45 +161,92 @@ final class Transport
         }
         curl_setopt($curl, CURLOPT_HTTPHEADER, $headers);
         $ok = curl_exec($curl);
-        $code = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        if ($tooLarge || curl_errno($curl) === CURLE_FILESIZE_EXCEEDED) {
+        $info = curl_getinfo($curl);
+        $code = $info['http_code'];
+        $errno = curl_errno($curl);
+        Metrics::duration('upstream', $info['total_time'] * 1000);
+        Metrics::record('upstream', [
+            'operation' => $operation, 'code' => $code, 'errno' => $errno,
+            'connectMs' => round($info['connect_time'] * 1000, 1),
+            'tlsMs' => round(curl_getinfo($curl, CURLINFO_APPCONNECT_TIME) * 1000, 1),
+            'firstByteMs' => round($info['starttransfer_time'] * 1000, 1),
+            'totalMs' => round($info['total_time'] * 1000, 1), 'bytes' => strlen($body),
+        ]);
+
+        if ($tooLarge || $errno === CURLE_FILESIZE_EXCEEDED) {
             throw new ApiError(422, 'NTB_SIZE', 'Слишком большой ответ. Уточните запрос.');
         }
         if ($code === 429 || ($code === 503 && $retry !== '')) {
             $seconds = min(2147483647, ApiError::retryAfter($retry)['retryAfter'] ?? 60);
             $gate->pause($seconds);
-            throw new ApiError(429, 'NTB_BUSY', 'Сервис МЭИ просит подождать.', ['retryAfter'=>$seconds]);
+            throw $gate->busy($seconds);
         }
-        // A login POST can redirect. Never follow it. Check the fixed HTTPS reader page instead.
+        if ($errno === CURLE_OPERATION_TIMEDOUT) {
+            throw self::timeout();
+        }
         if ($code >= 300 && $code < 400) {
-            if ($operation === 'login' && $form && in_array($code, [302,303], true)
-                && preg_match('~^(?:https?://opac\.mpei\.ru)?/OpacUnicode/index\.php\?url=(?:/|%2F)user_card/?$~iD', $location)) {
+            if ($ok && in_array($code, [302, 303], true) && (($operation === 'login' && $form) || $operation === 'logout')) {
+                if ($receivedCookie) {
+                    $this->session = $nextCookie;
+                }
                 return '';
             }
-            if ($operation === 'logout' && in_array($code, [302,303], true)) {
-                return '';
-            }
-            if ($personal) {
+            if ($personal && in_array($location, [self::LOGIN_PATH, self::OPAC . '/users/login'], true)) {
                 throw self::expired();
             }
             throw self::unexpected();
         }
-        if ($personal && in_array($code, [401,403], true)) {
+        if ($personal && $code === 401) {
             throw self::expired();
+        }
+        if ($personal && $code === 403) {
+            throw new ApiError(503, 'NTB_OPAC_ACCESS', 'Каталог МЭИ временно ограничил доступ.');
         }
         if (!$ok || $code !== 200) {
             throw new ApiError(503, 'NTB_UNAVAILABLE', 'Сервис МЭИ не ответил. Попробуйте позже или откройте официальный сайт.');
         }
-        if (!in_array($type, $xml ? ['text/xml','application/xml'] : ['text/html'], true)
+        if (!in_array($type, $xml ? ['text/xml', 'application/xml'] : ['text/html'], true)
             || $body === '' || !mb_check_encoding($body, 'UTF-8')) {
             throw self::unexpected();
+        }
+        if ($receivedCookie) {
+            if ($nextCookie === null && in_array($operation, ['reader', 'history'], true)) {
+                throw self::expired();
+            }
+            $this->session = $nextCookie;
         }
         return $body;
     }
 
+    private static function parseCookie(#[\SensitiveParameter] string $header): ?string
+    {
+        $value = explode(';', substr($header, strlen('CAKEPHP=')), 2)[0];
+        if (!self::validCookie($value) || preg_match('/;\s*max-age\s*=\s*(?:0|-\d+)(?:\s*;|\s*$)/iD', $header)) {
+            return null;
+        }
+        if (!preg_match('/;\s*max-age\s*=/i', $header)
+            && preg_match('/;\s*expires\s*=\s*([^;]+)/i', $header, $match)) {
+            $expires = strtotime($match[1]);
+            if ($expires !== false && $expires <= time()) {
+                return null;
+            }
+        }
+        return $value;
+    }
+
+    public static function validCookie(#[\SensitiveParameter] string $value): bool
+    {
+        return preg_match('/^[a-zA-Z0-9,-]{16,128}$/D', $value) === 1;
+    }
+
     public static function expired(): ApiError
     {
-        return new ApiError(403, 'NTB_LOGIN', 'Войдите в электронный каталог заново.');
+        return new ApiError(403, 'NTB_LOGIN', 'Подключите читательский билет заново.');
+    }
+
+    private static function timeout(): ApiError
+    {
+        return new ApiError(503, 'NTB_TIMEOUT', 'Каталог МЭИ отвечает слишком долго. Попробуйте позже.');
     }
 
     public static function unexpected(): ApiError
@@ -149,24 +254,20 @@ final class Transport
         return new ApiError(502, 'NTB_FORMAT', 'Не удалось распознать ответ МЭИ. Проверьте данные на официальном сайте.');
     }
 
-    public static function html(string $body): \DOMXPath
+    public static function html(#[\SensitiveParameter] string $body): \DOMXPath
     {
         if (trim($body) === '') {
             throw self::unexpected();
         }
-        $dom = new \DOMDocument();
+        $dom = new \DOMDocument('1.0', 'UTF-8');
         if (!$dom->loadHTML('<?xml encoding="UTF-8">' . $body, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
             throw self::unexpected();
         }
-        $xp = new \DOMXPath($dom);
-        foreach ($xp->query('//script|//style|//noscript|//iframe|//template') as $node) {
-            $node->parentNode->removeChild($node);
-        }
-        return $xp;
+        return new \DOMXPath($dom);
     }
 
     public static function text(?\DOMNode $node, int $max = 500): string
     {
-        return mb_substr(trim(preg_replace('/\s+/u', ' ', $node?->textContent ?? '')), 0, $max);
+        return mb_substr(trim(preg_replace('/\s+/u', ' ', $node?->textContent ?? '') ?? ''), 0, $max);
     }
 }

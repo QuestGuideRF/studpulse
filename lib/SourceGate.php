@@ -25,18 +25,38 @@ final class SourceGate
                 fclose($handle);
             }
         }
-        throw new ApiError(429, 'NTB_PARALLEL', 'МЭИ уже обрабатывает запросы. Попробуйте чуть позже.', ['retryAfter'=>3]);
+        Metrics::record('limit', ['source' => $source, 'code' => 'NTB_PARALLEL']);
+        throw $gate->busy(3, 'NTB_PARALLEL');
     }
 
     private readonly string $prefix;
 
-    private function __construct(string $source)
+    public function busy(int $seconds, string $code = 'NTB_BUSY'): ApiError
     {
-        $dir = Config::storage() . '/ntb';
+        return new ApiError(429, $code, 'Сервис МЭИ просит подождать.',
+            ['retryAfter' => $seconds, 'scope' => $this->source]);
+    }
+
+    private function __construct(private readonly string $source)
+    {
+        $this->prefix = self::directory() . '/' . $source . '-';
+    }
+
+    public static function directory(): string
+    {
+        $dir = Config::get('NTB_COORDINATION_PATH', Config::storage() . '/ntb');
+        if (!preg_match('~^(?:[A-Za-z]:[\\\\/]|/)~', $dir)) {
+            throw self::storageError();
+        }
         if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw self::storageError();
         }
-        $this->prefix = $dir . '/' . $source . '-';
+        $actual = str_replace('\\', '/', realpath($dir) ?: $dir);
+        $public = str_replace('\\', '/', realpath(ROOT . '/public') ?: ROOT . '/public');
+        if (strtolower($actual) === strtolower($public) || str_starts_with(strtolower($actual), strtolower($public) . '/')) {
+            throw self::storageError();
+        }
+        return $actual;
     }
 
     /** @return resource */
@@ -54,11 +74,11 @@ final class SourceGate
         $handle = $this->open('pause');
         try {
             if (!flock($handle, LOCK_SH | LOCK_NB)) {
-                throw new ApiError(429, 'NTB_BUSY', 'Сервис МЭИ просит подождать.', ['retryAfter'=>3]);
+                throw $this->busy(3);
             }
             $seconds = (int)fread($handle, 20) - time();
             if ($seconds > 0) {
-                throw new ApiError(429, 'NTB_BUSY', 'Сервис МЭИ просит подождать.', ['retryAfter'=>$seconds]);
+                throw $this->busy($seconds);
             }
         } finally {
             fclose($handle);

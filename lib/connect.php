@@ -1,86 +1,144 @@
 <?php
 declare(strict_types=1);
 
-use StudPulse\Config;
-use StudPulse\Database\DB;
-use StudPulse\Http\ApiError;
-use StudPulse\Ntb\{Connection,Transport};
-use StudPulse\Security\RateLimit;
+use StudPulse\Http\{ApiError, Router};
+use StudPulse\Ntb\{Connection, Metrics};
+use StudPulse\Security\{Auth, RateLimit};
 
-$auth = new StudPulse\Security\Auth($request);
+/** @var \StudPulse\Http\Request $request */
+header('Cache-Control: private, no-store');
+$auth = new Auth($request);
 $auth->browserOnly();
-if (!Connection::allowed() || !in_array($request->method, ['GET','POST'], true)) {
-    throw new ApiError(403, 'NTB_DISABLED', 'Войдите на официальном сайте МЭИ.');
+if (!in_array($request->method, ['GET', 'POST'], true)) {
+    header('Allow: GET, POST');
+    throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Используйте GET или POST.');
 }
-$err = '';
+
+$errorText = '';
+$showPassword = false;
+$replacing = ($_GET['action'] ?? '') === 'replace';
 if ($request->method === 'POST') {
-    StudPulse\Security\Auth::origin($request);
+    $json = str_contains($request->header('Accept'), 'application/json');
+    Auth::origin($request);
     $token = $request->body['csrf'] ?? null;
     if (!is_string($token) || !hash_equals($auth->csrf(), $token)) {
         throw new ApiError(403, 'CSRF', 'Откройте страницу подключения заново.');
     }
-    RateLimit::check('ntb-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 600);
-    RateLimit::check('ntb-login:' . $auth->user['id'], 5, 600);
-    $lock = 'studpulse:ntb:' . $auth->session['id'];
-    if (!(int)DB::one('SELECT GET_LOCK(?,0) AS acquired', [$lock])['acquired']) {
-        throw new ApiError(409, 'NTB_CONNECTING', 'Подключение уже обрабатывается.');
-    }
-    $disconnect = isset($request->body['disconnect']);
+
+    $action = $request->body['action'] ?? (isset($request->body['disconnect']) ? 'disconnect' : 'connect');
+    $replacing = $action === 'replace';
+    $local = in_array($action, ['disconnect', 'forget'], true);
     try {
-        if ($disconnect) {
-            Connection::disconnect($auth);
-        } elseif (!Connection::find($auth)) {
-            Connection::connect($auth, $request->body);
+        if ($local) {
+            RateLimit::check('ntb-control:' . $auth->user['id'], 12);
+        } else {
+            RateLimit::check('ntb-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 600);
+            RateLimit::check('ntb-login:' . $auth->user['id'], 5, 600);
         }
-    } catch (ApiError $e) {
-        $err = $e->errorCode === 'NTB_LOGIN' ? 'Не удалось подтвердить вход. Проверьте номер и имя на сайте OPAC.' : $e->getMessage();
-    } finally {
-        DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
-    }
-    if ($err === '') {
-        header('Location: /library?tab=mine' . ($disconnect ? '&skip-ticket=1' : ''), true, 303);
+        $result = Connection::manage($auth, $request->body);
+        Metrics::header();
+        if ($json) {
+            Router::respond($result, $request);
+        }
+        header('Location: /library?section=ntb&tab=mine' . ($local ? '&skip-ticket=1' : ''), true, 303);
         exit;
+    } catch (ApiError $error) {
+        Metrics::header();
+        Router::logError([
+            'at' => gmdate('c'), 'correlationId' => $request->correlationId,
+            'category' => 'ntb_connection', 'code' => $error->errorCode, 'status' => $error->status,
+        ] + array_intersect_key($error->logContext, ['reason' => true]));
+        if ($json) {
+            throw $error;
+        }
+        $errorText = $error->getMessage() . ' · Код: ' . $request->correlationId;
+        $showPassword = in_array($error->errorCode, ['NTB_OPAC_CREDENTIALS', 'NTB_OPAC_PASSWORD'], true);
     }
 }
-$profile = $auth->publicUser();
+
+$status = Connection::status($auth, Connection::find($auth));
+$connected = $status['state'] === 'connected';
+$hasSaved = $status['hasSavedTicket'];
+$replacing = $replacing && $hasSaved && in_array($status['state'], ['login', 'connected'], true);
+$canLogin = $status['canSave'] && !$status['needsDisconnect'] && ($status['state'] === 'login' || $replacing);
+$useSaved = $hasSaved && !$replacing && $status['canResume'];
+$needsPassword = $showPassword || ($useSaved && $status['requiresPassword']);
 $preferences = json_decode($auth->settingsRow()['preferences'] ?? '{}', true, 32, JSON_THROW_ON_ERROR);
 $theme = ($preferences['theme'] ?? '') === 'light' ? 'light' : 'dark';
-$parts = preg_split('/\s+/u', trim($profile['displayName'] ?? ''));
-$name = !empty($profile['barsConnected']) ? ($parts[1] ?? $parts[0] ?? '') : '';
-$escape = static fn($v)=>htmlspecialchars($v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-header('Content-Security-Policy: default-src \'none\'; style-src \'self\'; img-src \'self\'; base-uri \'none\'; frame-ancestors \'none\'; form-action \'self\'');
+$escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$csrf = $escape($status['csrf']);
+$revision = $escape($status['revision'] ?? '');
+header('Content-Security-Policy: default-src \'none\'; script-src \'self\'; connect-src \'self\'; style-src \'self\'; img-src \'self\'; base-uri \'none\'; frame-ancestors \'none\'; form-action \'self\'');
 ?>
 <!doctype html>
-<html lang="ru" data-theme="<?= $theme ?>"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Подключение НТБ МЭИ · StudPulse</title>
-<link rel="stylesheet" href="/assets/css/app.css?v=127">
-<link rel="stylesheet" href="/assets/ntb/ntb.css?v=2">
-</head><body>
+<html lang="ru" data-theme="<?= $theme ?>">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Читательский билет · StudPulse</title>
+    <link rel="stylesheet" href="/assets/css/app.css?v=127">
+    <link rel="stylesheet" href="/assets/ntb/ntb.css?v=4">
+    <script type="module" src="/assets/ntb/connect.js?v=3"></script>
+</head>
+<body>
 <main class="ntb-connect ntb">
-<a class="btn" href="/library?tab=mine&amp;skip-ticket=1">Вернуться в «Мои книги»</a>
-<h1>НТБ МЭИ</h1>
-<form class="card ntb-stack" method="post" action="/ntb/connect" autocomplete="off">
-    <h2>Электронный каталог</h2>
-    <input type="hidden" name="csrf" value="<?= $escape($auth->csrf()) ?>">
-    <?php if ($err): ?><p role="alert"><?= $escape($err) ?></p><?php endif ?>
-    <?php if (Connection::find($auth)): ?>
-        <p>Отключение удалит подключение OPAC в этой сессии StudPulse. Для выхода на других устройствах используйте сайт библиотеки.</p>
-        <button class="btn" name="disconnect" value="1">Отключить OPAC</button>
-    <?php else: ?>
-        <label class="field">Номер читательского билета<input name="ticket" required maxlength="53" pattern="[0-9]{1,40}(/[0-9]{1,12})?" autofocus></label>
-        <p>Учитываются все цифры до косой черты, в том числе нули в начале.</p>
-        <label class="field">Имя<input name="name" maxlength="80" value="<?= $escape($name) ?>"></label>
-        <label class="field">Индивидуальный пароль, если меняли<input type="password" maxlength="80" name="password" autocomplete="current-password"></label>
-        <p>StudPulse передаст номер и пароль или имя в OPAC для проверки. Пароль не сохраняется. Подключение действует только в этой сессии StudPulse, до 14 дней.</p>
-        <?php if (Config::bool('NTB_LOANS_VERIFIED')): ?>
-        <label><input type="checkbox" name="reminders" value="1"> Проверять выдачи в фоне и напоминать за неделю до возврата</label>
-        <?php endif ?>
-        <div class="ntb-line">
-            <button class="btn primary">Подключить билет</button>
-            <a class="btn" href="/library?tab=mine&amp;skip-ticket=1">Продолжить без билета</a>
-        </div>
-    <?php endif ?>
-    <a class="btn" href="<?= Transport::OPAC ?>/users/login" target="_blank" rel="noreferrer">Вход на сайте OPAC</a>
-</form>
-</main></body></html>
+    <a class="btn" href="/library?section=ntb&amp;tab=mine&amp;skip-ticket=1">Вернуться в «Мои книги»</a>
+    <h1>Читательский билет</h1>
+    <p id="ntb-connect-error" role="alert"<?= $errorText === '' ? ' hidden' : '' ?>><?= $escape($errorText) ?></p>
+    <?php if ($hasSaved): ?>
+        <p>Билет сохранён в аккаунте.</p>
+    <?php endif; ?>
+    <?php if ($canLogin && ($replacing || !$hasSaved || $useSaved)): ?>
+        <form class="card ntb-stack" data-ntb-connect method="post" action="/ntb/connect" autocomplete="off">
+            <input type="hidden" name="csrf" value="<?= $csrf ?>">
+            <input type="hidden" name="revision" value="<?= $revision ?>">
+            <input type="hidden" name="action" value="<?= $replacing ? 'replace' : ($useSaved ? 'resume' : 'connect') ?>">
+            <?php if (!$useSaved): ?>
+                <label class="field"><?= $replacing ? 'Новый номер читательского билета' : 'Номер читательского билета' ?>
+                    <input name="ticket" inputmode="numeric" required maxlength="53" pattern="[0-9]{1,40}(/[0-9]{1,12})?">
+                </label>
+            <?php endif; ?>
+            <label class="field"<?= $needsPassword ? '' : ' hidden' ?>>Пароль электронного каталога
+                <input type="password" name="opacPassword" maxlength="256" autocomplete="off"<?= $needsPassword ? ' required' : ' disabled' ?>>
+            </label>
+            <?php if ($replacing): ?>
+                <label><input type="checkbox" name="confirmReplace" value="1" required> Заменить билет и отключить прежние подключения на всех устройствах</label>
+            <?php endif; ?>
+            <?php if (!$hasSaved): ?>
+                <label><input type="checkbox" name="remember" value="1"> Запомнить билет в аккаунте</label>
+            <?php endif; ?>
+            <?php if ($status['remindersAllowed']): ?>
+                <label><input type="checkbox" name="reminders" value="1"> Напоминать о возврате книг</label>
+            <?php endif; ?>
+            <button type="submit" class="btn primary"><?= $replacing ? 'Проверить и заменить билет' : 'Подключить OPAC' ?></button>
+        </form>
+    <?php elseif (!$connected): ?>
+        <p><?= match ($status['state']) {
+            'disabled' => 'Связь с электронным каталогом временно отключена.',
+            'bars_required' => 'Для входа в OPAC нужен подтверждённый профиль БАРС.',
+            default => $status['needsDisconnect'] ? 'Отключите недоступный сеанс и подключите билет заново.' :
+                ($hasSaved ? 'Сохранённый билет можно заменить или удалить.' : 'Подключение доступно после обновления базы библиотеки.'),
+        } ?></p>
+    <?php endif; ?>
+    <?php if ($hasSaved && !$replacing && in_array($status['state'], ['login', 'connected'], true)): ?>
+        <a class="btn" href="/ntb/connect?action=replace">Сменить номер билета</a>
+    <?php endif; ?>
+    <?php if ($connected || $hasSaved || $status['state'] === 'disabled' || $status['needsDisconnect']): ?>
+        <form class="card ntb-stack" data-ntb-connect method="post" action="/ntb/connect">
+            <input type="hidden" name="csrf" value="<?= $csrf ?>">
+            <input type="hidden" name="revision" value="<?= $revision ?>">
+            <p>Сеанс OPAC на этом устройстве будет закрыт. Сохранённый билет останется в аккаунте.</p>
+            <button class="btn" type="submit" name="action" value="disconnect">Отключить это устройство</button>
+        </form>
+    <?php endif; ?>
+    <?php if ($hasSaved): ?>
+        <form class="card ntb-stack" data-ntb-connect method="post" action="/ntb/connect">
+            <input type="hidden" name="csrf" value="<?= $csrf ?>">
+            <input type="hidden" name="revision" value="<?= $revision ?>">
+            <label><input type="checkbox" name="confirmForget" value="1" required> Удалить билет и отключить OPAC на всех устройствах</label>
+            <button class="btn" type="submit" name="action" value="forget">Удалить сохранённый билет</button>
+        </form>
+    <?php endif; ?>
+</main>
+</body>
+</html>

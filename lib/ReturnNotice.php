@@ -43,7 +43,7 @@ final class ReturnNotice
 
     public static function payload(array $entry): array
     {
-        $result = ['type'=>self::TYPE, 'id'=>$entry['id'], 'title'=>self::TITLE, 'url'=>'/library?tab=mine'];
+        $result = ['type'=>self::TYPE, 'id'=>$entry['id'], 'title'=>self::TITLE, 'url'=>'/library?section=ntb&tab=mine'];
         if (!empty($entry['details_allowed'])) {
             $result['body'] = mb_substr(trim(preg_replace('/[\x00-\x1f\x7f]/u', ' ', Crypto::decrypt($entry['body']))),0,160);
             $result['url'] .= '&book=' . rawurlencode($entry['related_id']);

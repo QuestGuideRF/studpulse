@@ -11,29 +11,29 @@
   <link rel="icon" href="/icons/icon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/assets/css/app.css?v=127">
+  <link rel="stylesheet" href="/assets/css/app.css?v=128">
   <link rel="modulepreload" href="/assets/js/api.js?v=130">
   <link rel="modulepreload" href="/runtime-config.js">
   <link rel="modulepreload" href="/assets/js/offline.js?v=124">
   <?php if ($public) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-account.js?v=143">
+  <link rel="modulepreload" href="/assets/js/pages-account.js?v=145">
   <?php elseif ($path === '/notifications') : ?>
   <link rel="modulepreload" href="/assets/js/pages-notifications.js?v=128">
   <?php elseif (in_array($path, ['/schedule', '/grades', '/bars', '/rating', '/attendance'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-study.js?v=164">
+  <link rel="modulepreload" href="/assets/js/pages-study.js?v=165">
   <?php if (in_array($path, ['/grades', '/bars'], true)) : ?>
-  <link rel="modulepreload" href="/assets/js/pages-bars.js?v=142">
+  <link rel="modulepreload" href="/assets/js/pages-bars.js?v=143">
   <?php elseif (in_array($path, ['/attendance', '/rating'], true)) : ?>
   <link rel="modulepreload" href="/assets/js/pages-statistics.js?v=131">
   <?php endif; ?>
   <?php endif; ?>
   <?php if (!$public || $path === '/offline') : ?>
-  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=146">
+  <link rel="stylesheet" id="study-styles" href="/assets/css/study.css?v=147">
   <?php endif; ?>
   <?php if ($path === '/mail') : ?>
   <link rel="stylesheet" id="mail-styles" href="/assets/css/mail.css?v=126">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=196"></script>
+  <script type="module" src="/assets/js/app.js?v=201"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

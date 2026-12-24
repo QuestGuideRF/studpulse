@@ -16,12 +16,30 @@ final class Reminders
     public static function candidates(array $loans, DateTimeImmutable $day): array
     {
         $due = $day->modify('+7 days')->format('d.m.Y');
-        $events = [];
+        $groups = [];
         foreach ($loans as $loan) {
-            if (!$loan['id'] || $loan['due'] !== $due || !$loan['title']) {
+            if (empty($loan['id']) || ($loan['due'] ?? null) !== $due || empty($loan['title'])
+                || !empty($loan['conflict']) || !empty($loan['returnedAt']) || !empty($loan['returned'])
+                || ($loan['kind'] ?? 'currentLoan') !== 'currentLoan'
+                || (!empty($loan['issuedAt']) && $loan['issuedAt'] > $day->format('Y-m-d'))) {
                 continue;
             }
-            $events[$loan['id']] = mb_strcut(mb_substr($loan['title'],0,140),0,260,'UTF-8') . ' · ' . $due;
+            $groups[$loan['id']][] = $loan;
+        }
+        $events = [];
+        foreach ($groups as $id => $items) {
+            $title = mb_strcut(mb_substr($items[0]['title'], 0, 100), 0, 220, 'UTF-8');
+            $keys = array_column($items, 'loanKey');
+            $count = count($items);
+            if ($count > 1) {
+                if (count($keys) === $count && !in_array(null, $keys, true)) {
+                    $n = count(array_unique($keys));
+                    $title .= $n > 1 ? ' · Экземпляров: ' . $n : '';
+                } else {
+                    $title .= ' · Проверьте выдачи';
+                }
+            }
+            $events[$id] = $title . ' · ' . $due;
         }
         return $events;
     }
@@ -37,10 +55,10 @@ final class Reminders
         $reader = Connection::identity($row);
 
         return DB::transaction(static function () use ($row, $user, $session, $target, $reader, $due, $expires, $events): int {
-            if (!DB::one('SELECT c.user_id FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
-                WHERE s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6) AND c.expires_at>UTC_TIMESTAMP(6)
-                AND c.session_id=? AND c.user_id=? AND BINARY c.ciphertext=? FOR UPDATE',
-                [$session,$user,$row['ciphertext']])) {
+            DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$user]);
+            try {
+                Connection::assertActive($row);
+            } catch (ApiError $error) {
                 return 0;
             }
             $pending = DB::all("SELECT id,related_id FROM notifications WHERE recipient_user_id=? AND type='ntb_return'
@@ -64,14 +82,22 @@ final class Reminders
     /** Return the earliest verification time eligible for delivery in this cron run. */
     public static function poll(float $deadline): ?string
     {
-        DB::run('DELETE c FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id
-            WHERE c.expires_at<=UTC_TIMESTAMP(6) OR s.revoked_at IS NOT NULL OR s.expires_at<=UTC_TIMESTAMP(6)');
+        try {
+            DB::run('DELETE c FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id
+                WHERE c.expires_at<=UTC_TIMESTAMP(6) OR s.revoked_at IS NOT NULL OR s.expires_at<=UTC_TIMESTAMP(6)');
+        } catch (\PDOException $error) {
+            if (ReaderCard::schemaMissing($error)) {
+                return null;
+            }
+            throw $error;
+        }
         if (!Connection::allowed() || !Config::bool('NTB_LOANS_VERIFIED') || microtime(true) + 5 >= $deadline) {
             return null;
         }
         $since = DB::one('SELECT UTC_TIMESTAMP(6) AS checked_at')['checked_at'];
         $idle = (int)Config::get('SESSION_IDLE_DAYS','7');
-        $rows = DB::all("SELECT c.* FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
+        $queueMetric = Config::bool('NTB_METRICS') ? ',COUNT(*) OVER() AS queue_size' : '';
+        $rows = DB::all("SELECT c.*, u.provider, u.display_name, u.university_verified_at $queueMetric FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
             JOIN users u ON u.id=c.user_id AND u.status='active'
             LEFT JOIN user_preferences p ON p.user_id=c.user_id
             WHERE c.next_check<=UTC_TIMESTAMP(6) AND c.expires_at>UTC_TIMESTAMP(6)
@@ -79,7 +105,9 @@ final class Reminders
             AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6),INTERVAL $idle DAY)
             AND COALESCE(p.preferences->>'$.notifications.reminders','true')='true'
             AND EXISTS(SELECT 1 FROM push_subscriptions sub WHERE sub.session_id=s.id AND sub.user_id=u.id AND sub.enabled=1)
-            ORDER BY c.next_check LIMIT 3");
+            ORDER BY c.next_check, c.session_id LIMIT 6");
+        $checked = 0;
+        $oldest = isset($rows[0]['next_check']) ? max(0, time() - strtotime($rows[0]['next_check'] . ' UTC')) : 0;
         foreach ($rows as $row) {
             if (microtime(true) + 5 >= $deadline) {
                 break;
@@ -88,7 +116,8 @@ final class Reminders
             $stop = false;
             try {
                 $data = Connection::read($row, timeout: 4);
-                if (is_array($data['loans'])) {
+                if (in_array($data['sections']['loans']['state'] ?? null, ['ok', 'empty'], true)) {
+                    $checked++;
                     $now = new DateTimeImmutable('now', new DateTimeZone('Europe/Moscow'));
                     $pending = self::sync($row, $data['loans'], $now);
                     $seconds = $pending > 0 ? 1800 : max(60, $now->modify('tomorrow 08:00')->getTimestamp() - time());
@@ -105,6 +134,8 @@ final class Reminders
                 break;
             }
         }
+        Metrics::record('reminders', ['selected' => count($rows), 'checked' => $checked, 'oldestSeconds' => $oldest,
+            'queueSize' => (int)($rows[0]['queue_size'] ?? 0), 'skipped' => count($rows) - $checked]);
         return $since;
     }
 }
