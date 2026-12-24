@@ -36,3 +36,6 @@ __pycache__/
 *.sql.bz2
 *.sqlite
 *.sqlite3
+!/database/ntb_migration.sql
+!/database/ntb_reader_cards_v137.sql
+!/database/library_appointments.sql

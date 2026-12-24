@@ -1,3 +1,4 @@
+-- Run on an existing StudPulse database before applying the V137 reader card migration.
 CREATE TABLE IF NOT EXISTS `ntb_books` (
   `user_id` char(36) NOT NULL,
   `notice_id` varchar(12) NOT NULL,
