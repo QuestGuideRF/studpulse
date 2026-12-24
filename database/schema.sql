@@ -1402,3 +1402,24 @@ CREATE TABLE `km` (
   CONSTRAINT `km_term_fk` FOREIGN KEY (`term_id`) REFERENCES `terms` (`id`) ON DELETE CASCADE,
   CONSTRAINT `km_positive` CHECK (`week` > 0 AND `km_number` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE `ntb_books` (
+  `user_id` char(36) NOT NULL,
+  `notice_id` varchar(12) NOT NULL,
+  `selection` text NOT NULL,
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`user_id`,`notice_id`),
+  CONSTRAINT `ntb_book_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `ntb_connections` (
+  `session_id` char(36) NOT NULL,
+  `user_id` char(36) NOT NULL,
+  `ciphertext` text NOT NULL,
+  `expires_at` datetime(6) NOT NULL,
+  `next_check` datetime(6) DEFAULT NULL,
+  PRIMARY KEY (`session_id`),
+  KEY `ntb_user` (`user_id`),
+  KEY `ntb_next` (`next_check`),
+  CONSTRAINT `ntb_owner` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `ntb_session` FOREIGN KEY (`session_id`) REFERENCES `user_sessions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

@@ -284,7 +284,7 @@ function managesJournal(user) {
 }
 function menuLink(section, compact = false) {
   const currentSection = location.pathname.split("/")[1] || "schedule",
-    active = section === currentSection || ("library" === section && "materials" === currentSection),
+    active = section === currentSection || ("library" === section && ["materials", "ntb"].includes(currentSection)),
     i = esc(
       (compact && { homework: "Задания", attendance: "Пропуски", bars: "БАРС" }[section]) ||
         pageTitles[section],
@@ -306,7 +306,7 @@ function renderMenu(force = false) {
   if (force && (!r || !appRoot.contains(r) || key === menuKey)) return;
   if (r && key === menuKey && appRoot.contains(r)) {
     const e = location.pathname.split("/")[1] || "schedule",
-      t = "materials" === e ? "library" : e;
+      t = ["materials", "ntb"].includes(e) ? "library" : e;
     for (const e of appRoot.querySelectorAll(".sidebar a, .mobile-nav a")) {
       const n = e.getAttribute("href") === "/" + t;
       e.classList.contains("active") !== n &&
@@ -376,6 +376,14 @@ async function navigate(url, replace = false) {
   const n = document.getElementById(location.hash.slice(1));
   n ? n.scrollIntoView() : window.scrollTo({ top: 0, behavior: "instant" });
 }
+const materialParams = ["directory", "subject", "course", "category", "teacher", "unfiled", "all", "legacy", "q", "cursor", "visibility"];
+function isNtbPage(path, search) {
+  if (path === "/ntb") return true;
+  if (path !== "/library") return false;
+  const params = new URLSearchParams(search);
+  return params.get("section") !== "materials" && !materialParams.some((key) => params.has(key));
+}
+
 const pageModules = new Map();
 async function renderPage({ initialSettings, statistics } = {}) {
   const generation = ++pageGeneration;
@@ -395,6 +403,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
   activePage?.reads?.abort();
   activePage?.cleanup?.();
   const path = location.pathname,
+    ntbPage = isNtbPage(path, location.search),
     publicPage =
       "/login" === path || "/offline" === path || "/legal/privacy" === path || "/legal/terms" === path;
   if (!publicPage && !appState.user) return void (await navigate("/login", true));
@@ -452,6 +461,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
           ? null
           : Promise.all([
               pageStyles("study-styles", "/assets/css/study.css?v=146"),
+              ntbPage && pageStyles("ntb-styles", "/assets/ntb/ntb.css?v=2"),
               "/mail" === path && pageStyles("mail-styles", "/assets/css/mail.css?v=126"),
             ]),
       t = publicPage
@@ -460,8 +470,10 @@ async function renderPage({ initialSettings, statistics } = {}) {
           ? "./pages-market.js?v=32"
           : "/notifications" === path
             ? "./pages-notifications.js?v=127"
-            : "/mail" === path
-              ? "./pages-mail.js?v=139"
+            : ntbPage
+              ? "../ntb/page.js?v=2"
+              : "/mail" === path
+                ? "./pages-mail.js?v=139"
               : "/attendance/scan" === path
                 ? "./pages-qr.js?v=116"
                 : "/map" === path
@@ -473,7 +485,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
                       ? "./pages-journal.js?v=124"
                       : path.startsWith("/settings")
                         ? "./pages-settings.js?v=143"
-                        : "./pages-workspace.js?v=148";
+                        : "./pages-workspace.js?v=149";
     let r = pageModules.get(t);
     if (
       (r || ((r = await import(t)), pageModules.set(t, r)),
@@ -495,7 +507,7 @@ async function renderPage({ initialSettings, statistics } = {}) {
       import("./subgroup-picker.js?v=117")
         .then(({ offerSubgroups: e }) => e(ctx, () => generation === pageGeneration && !modalElement.open))
         .catch(() => {});
-    document.title = `${pageTitles[path.split("/")[1]] || ("/login" === path ? "Вход" : "Моё пространство")} · StudPulse`;
+    document.title = `${(ntbPage ? "НТБ МЭИ" : pageTitles[path.split("/")[1]]) || ("/login" === path ? "Вход" : "Моё пространство")} · StudPulse`;
   } catch (e) {
     if (generation !== pageGeneration) return;
     if (401 === e.status && "AUTH_REQUIRED" === e.code) {
@@ -713,6 +725,7 @@ async function bootstrap() {
         "/attendance",
         "/homework",
         "/library",
+        "/ntb",
         "/mail",
         "/market",
         "/map",

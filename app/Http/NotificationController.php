@@ -42,6 +42,9 @@ final class NotificationController
             array_pop($rows);
         }
         foreach ($rows as &$row) {
+            if ($row['type'] === 'ntb_return') {
+                $row['body'] = 'Срок и издание доступны в разделе «Мои книги».';
+            }
             if (
                 $row['type'] === 'mpei_mail'
                 && preg_match(
@@ -56,6 +59,10 @@ final class NotificationController
                 }
             }
             $row['destination'] = Notices::destination($row);
+            if ($row['type'] === 'ntb_return') {
+                $row['destination'] = ['/library?tab=mine', 'Мои книги'];
+                unset($row['related_type'], $row['related_id'], $row['dedupe_key']);
+            }
             unset($row['journal_date'], $row['deleted_at']);
         }
         unset($row);
@@ -148,7 +155,7 @@ final class NotificationController
     }
     private function visible(Auth $a, bool $includeExpired = false): array
     {
-        $mail = $a->apiToken ? " AND n.type NOT IN ('mpei_mail','market')" : '';
+        $mail = $a->apiToken ? " AND n.type NOT IN ('mpei_mail','market','ntb_return')" : '';
         $active = $includeExpired ? "" : " AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))";
         return [
             "n.recipient_user_id=? AND n.deleted_at IS NULL$active

@@ -9,6 +9,7 @@ use StudPulse\Http\MpeiMailController;
 use StudPulse\Http\GroupRatingController;
 use StudPulse\Http\WidgetsController;
 return [
+    ...require __DIR__ . '/../lib/routes.php',
     ['GET', '/me', 'profile:read', null, 'me', 'none'],
     ['GET', '/profile/avatar/{id}', 'profile:read', StudPulse\Http\AvatarController::class, 'download', 'id'],
     ['POST', '/profile/avatar', 'settings:write', StudPulse\Http\AvatarController::class, 'upload', 'auth'],

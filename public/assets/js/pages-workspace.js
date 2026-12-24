@@ -101,7 +101,7 @@ export async function renderPage(e, a) {
                     "Сначала добавьте материал",
                     "Загрузите свой файл в библиотеку с видимостью «Для группы», затем прикрепите его как пример.",
                     "upload",
-                    '<a class="btn primary" href="/library">В библиотеку</a>'
+                    '<a class="btn primary" href="/library?section=materials">В библиотеку</a>'
                   )
             );
         };
@@ -144,7 +144,7 @@ export async function renderPage(e, a) {
         return `${homeworkHeading(i, s ? `<button class="btn" data-action="editHomework">${icon("edit")}Изменить</button><button class="icon-btn" data-action="deleteHomework" aria-label="Удалить задание">${icon("trash")}</button>` : "")}<div class="two-col"><div class="stack"><section class="card card-pad"><div class="row mb"><a class="btn" href="/notes?${esc(new URLSearchParams({ homework: i.id, title: i.title, subject: i.subject_id || "", subjectTitle: i.subject_title || "", back: "/homework/" + i.id }))}">${icon("book")}В блокнот</a></div><span class="badge">${i.group_id ? esc(e.state.user.group?.code) : "Личное"}</span>${i.subject_title ? `<span class="badge">${esc(i.subject_title)}</span>` : ""}<div class="prose mt">${markdown(i.description || "Описание не добавлено")}</div><button class="btn ${i.completed ? "soft" : "primary"} mt" data-action="completeHomework">${icon("check")}${i.completed ? "Выполнено мной · отменить" : "Отметить выполненным"}</button><p class="annotation">Статус виден только вам и не меняет задание для группы.</p></section></form></section></div><div class="stack"><section class="card card-pad"><div class="between"><h2>Примеры выполнения</h2><button class="icon-btn" data-action="addExample" aria-label="Добавить пример">${icon("plus")}</button></div><p class="annotation">Решения пользователей, не проверенные преподавателем.</p>${i.examples.length ? i.examples.map((a) => `<div class="setting-row"><div><h3><a href="/materials/${esc(a.material_id)}">${esc(a.title)}</a></h3><p>${esc(a.author_name)} · Не проверено</p></div>${a.uploader_user_id === e.state.user.id ? `<button class="icon-btn" data-action="revokeExample" data-value="${esc(a.id)}" aria-label="Отозвать пример">${icon("trash")}</button>` : ""}</div>`).join("") : '<p class="annotation">Пока никто не поделился примером.</p>'}<button class="btn soft wide mt" data-action="addExample">${icon("plus")}Поделиться примером</button></section><section class="card card-pad"><div class="between"><h2>Вложения</h2>${s ? `<button class="icon-btn" data-action="attachHomework" aria-label="Прикрепить материал">${icon("plus")}</button>` : ""}</div>${i.attachments.map((e) => `<a class="btn wide mt" href="/materials/${esc(e.id)}">${icon("file")}${esc(e.title)}</a>`).join("") || '<p class="annotation">Вложений пока нет.</p>'}</section><section class="card card-pad"><div class="between"><h2>История изменений</h2><button class="btn text" data-action="reportContent">Сообщить о проблеме</button></div>${i.versions.length ? i.versions.map((e) => `<p class="annotation">${esc(e.editor_name)} · ${esc(formatDate(e.created_at, { hour: "2-digit", minute: "2-digit" }))}</p>`).join("") : '<p class="annotation">После создания задание не менялось.</p>'}</section></div></div>`;
       })(e, a.split("/")[2])
     : "/library" === a
-      ? heading("Библиотека") + (await Z(e))
+      ? heading("Материалы группы", "", '<a class="btn" href="/library">' + icon("book") + ' НТБ МЭИ</a>') + (await Z(e))
       : a.startsWith("/materials/")
         ? (async function (e, a) {
             let i;
@@ -233,14 +233,14 @@ export async function renderPage(e, a) {
               d = async (t, i) => {
                 if (await G(e, a, t.drive)) {
                   e.closeModal();
-                  return i ? e.navigate("/library") : e.refresh();
+                  return i ? e.navigate("/library?section=materials") : e.refresh();
                 }
                 e.actions.retryCopyDeletion = async () => {
                   const t = await e.api(`/materials/${a}/drive`, { method: "POST", body: { phase: "delete" } });
                   await d({ drive: t }, i);
                 };
                 e.actions.leaveCopyDeletion = async () => (
-                  e.closeModal(), i ? e.navigate("/library") : e.refresh()
+                  e.closeModal(), i ? e.navigate("/library?section=materials") : e.refresh()
                 );
                 e.modal(
                   "Удалено в StudPulse",
@@ -474,7 +474,7 @@ export async function openLessonMaterials(e, a) {
   if (!a)
     return void e.modal(
       "Материалы занятия",
-      '<p>Обновите расписание, чтобы получить ссылку на материалы этой пары.</p><a class="btn" href="/library">Открыть библиотеку</a>'
+      '<p>Обновите расписание, чтобы получить ссылку на материалы этой пары.</p><a class="btn" href="/library?section=materials">Открыть библиотеку</a>'
     );
   let i;
   try {
@@ -504,6 +504,7 @@ function L(e, a) {
 async function Z(e, a = null) {
   const i = V(a);
   i.delete("visibility");
+  i.delete("section");
   const s = !(
       !a && !["subject", "course", "category", "teacher", "unfiled", "all", "legacy"].some((e) => i.has(e))
     ),
@@ -524,7 +525,7 @@ async function Z(e, a = null) {
         l = await e.api(`/library?${r}`);
       } catch (e) {
         if ("DRIVE_FOLDER_MISSING" !== e.code) throw e;
-        return `<div class="card">${empty("Папка недоступна", e.message, "folder", '<a class="btn" href="/library">К общей папке</a>')}</div>`;
+        return `<div class="card">${empty("Папка недоступна", e.message, "folder", '<a class="btn" href="/library?section=materials">К общей папке</a>')}</div>`;
       }
       const { path: n, items: o } = l.directory,
         c = n
@@ -595,7 +596,7 @@ async function Z(e, a = null) {
       )
       .join(""),
     g = c ? R[c] : i.has("unfiled") ? "Без предмета" : "Все материалы";
-  return `<div class="between mb"><div>${o ? `<a class="text-link" href="/library?${esc(new URLSearchParams({ ...m, ...(b ? { teacher: b.library_variant } : {}) }))}">${esc(b ? f(b) : d?.title || o)}</a>` : '<a class="text-link" href="/library">Все предметы</a>'}<h2>${g}</h2></div>${h}</div>\n    ${o && !b && u.length ? `<div class="folder-grid mb">${u.map((e) => L(f(e), { ...m, teacher: e.library_variant })).join("")}</div>` : ""}\n    <form data-form="filter" class="row mb"><label class="grow"><span class="sr-only">Поиск</span><input name="q" type="search" placeholder="Найти материал…" value="${esc(i.get("q") || "")}"></label><button class="icon-btn" type="submit" aria-label="Найти">${icon("search")}</button></form>\n    <div class="card">${$ || empty("Папка пуста", "", "folder")}</div>${nextPage(v)}`;
+  return `<div class="between mb"><div>${o ? `<a class="text-link" href="/library?${esc(new URLSearchParams({ ...m, ...(b ? { teacher: b.library_variant } : {}) }))}">${esc(b ? f(b) : d?.title || o)}</a>` : '<a class="text-link" href="/library?section=materials">Все предметы</a>'}<h2>${g}</h2></div>${h}</div>\n    ${o && !b && u.length ? `<div class="folder-grid mb">${u.map((e) => L(f(e), { ...m, teacher: e.library_variant })).join("")}</div>` : ""}\n    <form data-form="filter" class="row mb"><label class="grow"><span class="sr-only">Поиск</span><input name="q" type="search" placeholder="Найти материал…" value="${esc(i.get("q") || "")}"></label><button class="icon-btn" type="submit" aria-label="Найти">${icon("search")}</button></form>\n    <div class="card">${$ || empty("Папка пуста", "", "folder")}</div>${nextPage(v)}`;
 }
 async function G(e, t, a, i = []) {
   const { finishDriveCopies: s } = await import("./drive-sync.js?v=128"),

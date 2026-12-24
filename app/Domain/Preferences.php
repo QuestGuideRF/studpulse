@@ -190,6 +190,7 @@ final class Preferences
             $d[$key] = array_values(array_unique($d[$key]));
         }
         foreach (['menu', 'hiddenMenu'] as $key) {
+            $d[$key] = array_values(array_diff($d[$key], ['ntb']));
             if (array_diff($d[$key], self::NAV)) {
                 throw new ApiError(422, 'VALIDATION', 'Неизвестный пункт меню');
             }

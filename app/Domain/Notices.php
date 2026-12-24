@@ -12,6 +12,7 @@ use StudPulse\Integrations\{MpeiMailCache, WebPush};
 final class Notices
 {
     public const PREFERENCES = [
+        'ntb_return' => 'reminders',
         'homework' => 'homework',
         'example' => 'homework',
         'homework_example' => 'homework',
@@ -53,6 +54,7 @@ final class Notices
     ];
     /** Подписи фильтра, доступные в том числе при просмотре истории. */
     public const CATEGORIES = [
+        'ntb_return' => 'НТБ МЭИ',
         'homework' => 'Домашние задания', 'deadline' => 'Дедлайны', 'announcement' => 'Объявления',
         'example' => 'Примеры решений', 'journal' => 'Журнал', 'bars_grade' => 'Оценки БАРС',
         'bars_absence' => 'Пропуски БАРС', 'bars_retake' => 'Пересдачи', 'bars_grade_change' => 'Изменения оценок',
@@ -71,6 +73,9 @@ final class Notices
         $type = $entry['type'];
         $target = $entry['related_type'] ?? '';
         $id = rawurlencode($entry['related_id'] ?? '');
+        if ($type === 'ntb_return') {
+            return ['/library?tab=mine&book=' . $id, 'Открыть выдачу'];
+        }
         $date = $type === 'journal' ? ($entry['journal_date'] ?? $id) : $id;
         $dateQuery = is_string($date) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)
             && checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))
@@ -588,6 +593,9 @@ final class Notices
     private static function payload(array $entry, array &$mailCounts): array
     {
         $type = $entry['type'];
+        if ($type === 'ntb_return') {
+            return \StudPulse\Ntb\ReturnNotice::payload($entry);
+        }
         $clean = static fn(string $value, int $max): string => mb_substr(trim(preg_replace('/[\x00-\x1f\x7f]/u', ' ', $value) ?? ''), 0, $max);
         if ($type === 'mpei_mail') {
             $subject = $clean($entry['title'], 110) ?: 'Без темы';
@@ -633,8 +641,9 @@ final class Notices
      * Обрабатывает ожидающие отправки после записи уведомлений. Итог доставки учитывает доступность
      * подписки и необходимость повторной попытки.
      */
-    public static function deliverPending(?float $stopAt = null): array
+    public static function deliverPending(?float $stopAt = null, ?string $ntbVerifiedSince = null): array
     {
+        $ntb = \StudPulse\Ntb\ReturnNotice::eligible($ntbVerifiedSince);
         $idle = (int) Config::get('SESSION_IDLE_DAYS', '7');
         $materials = self::materialVisible('n', 'p.user_id');
         $controls = self::controlVisible('n');
@@ -656,7 +665,7 @@ final class Notices
             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(pref.preferences,$preference)),IF(LEFT(n.type,5)='bars_',pref.preferences->>'$.notifications.academicUpdates',NULL),'true')='true'
             AND n.created_at>=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)
             AND n.deleted_at IS NULL AND (n.expires_at IS NULL OR n.expires_at>UTC_TIMESTAMP(6))
-            AND $materials AND $controls
+            AND $materials AND $controls AND $ntb
             AND (n.related_type<>'homework' OR n.related_type IS NULL OR EXISTS (
                 SELECT 1 FROM homework h WHERE h.id=n.related_id AND h.deleted_at IS NULL
                     AND (n.type<>'deadline' OR (h.due_at>UTC_TIMESTAMP(6)

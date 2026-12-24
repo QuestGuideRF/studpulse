@@ -123,6 +123,7 @@ final class PrivacyController
                 JSON_THROW_ON_ERROR
             ),
             ...$records,
+            'ntbBooks' => \StudPulse\Ntb\Selections::list($user),
             'marketReviews' => DB::stream('SELECT rating,comment,created_at FROM market_reviews WHERE author_user_id=?',[$user]),
             'marketOrders' => DB::stream(
                 'SELECT id,listing_id,title,description,price,due_at,status,accepted_at,created_at,updated_at
@@ -204,6 +205,8 @@ final class PrivacyController
                             'oauth_states',
                             'push_subscriptions',
                             'market_favorites',
+                            'ntb_books',
+                            'ntb_connections',
                             'user_preferences',
                             'bars_academic_watch',
                             'bars_rating_points',

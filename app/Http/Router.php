@@ -116,6 +116,9 @@ final class Router
             };
             if (!in_array($method, ['GET', 'HEAD'], true)) {
                 $auth->verifyCsrf($r);
+                if ($pattern === '/ntb/search') {
+                    return $invokeController();
+                }
                 if ($pattern==='/market/orders/{id}/presence') {
                     RateLimit::check('market:presence:'.$auth->user['id'],90);
                     return $invokeController();

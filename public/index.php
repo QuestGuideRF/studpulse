@@ -56,7 +56,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
         exit;
     }
     header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, X-CSRF-Token, Idempotency-Key, Authorization, If-None-Match, Content-Range, X-Chunk-SHA256, X-Draw-Source-Offset');
+    header('Access-Control-Allow-Headers: Content-Type, X-NTB-Owner, X-CSRF-Token, Idempotency-Key, Authorization, If-None-Match, Content-Range, X-Chunk-SHA256, X-Draw-Source-Offset');
     http_response_code(204);
     exit;
 }
@@ -126,6 +126,10 @@ try {
     if (str_starts_with($path, '/api/')) {
         Router::respond((new Router())->dispatch($request), $request);
     }
+    if ($path === '/ntb/connect') {
+        require ROOT . '/lib/connect.php';
+        exit;
+    }
     if ($path === '/auth/google/callback') {
         $a = new Auth($request);
         try {
@@ -157,7 +161,7 @@ try {
     }
     if (
         !preg_match(
-            '~^/(?:login|legal/(?:privacy|terms)|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|market(?:/admin)?|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline)?$~i',
+            '~^/(?:login|legal/(?:privacy|terms)|schedule|grades|bars|rating|attendance(?:/scan)?|homework(?:/[a-f0-9-]{36})?|subjects/[a-f0-9-]{36}|teachers/[a-f0-9-]{36}|rooms/[a-f0-9-]{36}|library|ntb|market(?:/admin)?|notes|mail|materials/[a-f0-9-]{36}|map|notifications|headman(?:/[^?]*)?|settings(?:/[^?]*)?|offline)?$~i',
             $path
         )
     ) {

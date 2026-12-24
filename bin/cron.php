@@ -85,11 +85,20 @@ try {
                 $exit = 1;
             }
         }
+        $ntbVerifiedSince = null;
+        if (\StudPulse\Config::bool('NTB_OPAC_APPROVED')) {
+            try {
+                $ntbVerifiedSince = $measure('ntb', static fn() => \StudPulse\Ntb\Reminders::poll($started + 38));
+            } catch (Throwable $error) {
+                fprintf(STDERR, "НТБ МЭИ · %s\n", get_class($error));
+                $exit = 1;
+            }
+        }
         $stage = 'отправка Web Push';
         printf("[%s] Отправляю Web Push…\n", $timestamp());
         // Оставляем время для дополнительных задач. После медленного ответа
         // внешней системы даём Push короткое окно даже при опоздании.
-        $push = $measure('push', static fn() => Notices::deliverPending($started + 44));
+        $push = $measure('push', static fn() => Notices::deliverPending($started + 44, $ntbVerifiedSince));
         printf(
             "[%s] Успешных проверок БАРС: %d · Push принят сервисом: %d (почта: %d) · Подписок к отправке: %d (почта: %d) · Истекло: %d · Ошибок доставки: %d\n",
             $timestamp(),
