@@ -451,4 +451,3 @@ QR создаёт БАРС по действию преподавателя. В 
 
 **Автор:** legenda
 **Telegram:** [@LEGENDA_SD](https://t.me/LEGENDA_SD)
-
