@@ -5,7 +5,7 @@
                 WHEN state='legacy' AND response_json=? THEN 'running'
                 WHEN response_json IS NOT NULL THEN 'protected' ELSE state END,
             response_json=NULL,expires_at='9999-12-31 23:59:59.999999'
-            WHERE expires_at<=UTC_TIMESTAMP(6) AND state IN ('legacy','protected','running') ORDER BY expires_at",['{"sent":false,"deliveryUnknown":true}']],['DELETE FROM user_sessions WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',[],],['DELETE FROM user_sessions WHERE revoked_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',[],],['DELETE FROM push_subscriptions WHERE session_id IS NOT NULL AND NOT EXISTS
+            WHERE expires_at<=UTC_TIMESTAMP(6) AND state IN ('legacy','protected','running') ORDER BY expires_at",['{"sent":false,"deliveryUnknown":true}']],['DELETE FROM api_tokens WHERE revoked_at IS NOT NULL',[]],['DELETE FROM user_sessions WHERE expires_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',[],],['DELETE FROM user_sessions WHERE revoked_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 DAY)',[],],['DELETE FROM push_subscriptions WHERE session_id IS NOT NULL AND NOT EXISTS
             (SELECT 1 FROM user_sessions s WHERE s.id=push_subscriptions.session_id)',[],],["DELETE FROM notifications WHERE created_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 90 DAY)
              AND (type<>'control_reminder' OR deleted_at IS NULL)",[],],['DELETE FROM audit_events WHERE occurred_at<DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 180 DAY)',[],],['DELETE FROM sync_runs WHERE id IN (
                 SELECT expired.id FROM (
