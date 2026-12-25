@@ -8,7 +8,7 @@ use StudPulse\Http\ApiError;
 /** Cached resources are limited to explicitly listed public metadata. */
 final class PublicCache
 {
-    private const VERSION = 'v137-2';
+    private const VERSION = 'v138-1';
     private const MAX_BYTES = 524288;
     private const POLICIES = [
         'book' => [600, 86400, 'opac'],

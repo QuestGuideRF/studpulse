@@ -23,7 +23,9 @@ function normalize(row, kind, ordinal) {
         operation: (isOrder ? row.orderKey : row.loanKey) || null,
         issuedAt: isOrder ? null : calendarDay(row.issuedAt || row.issued),
         dueAt: isOrder || !active ? null : calendarDay(row.dueAt || row.due),
-        returnedAt: isOrder || active ? null : calendarDay(row.returnedAt || row.returned),
+        returnedAt: isOrder ? null : calendarDay(row.returnedAt || row.returned),
+        orderedAt: calendarDay(row.orderedAt),
+        renewedAt: calendarDay(row.renewedAt),
         eventDate: calendarDay(row.eventDate),
     };
 }
@@ -43,6 +45,18 @@ function lastKnown(rows, key) {
     return values.sort().at(-1) || null;
 }
 
+function orderStatus(row) {
+    const value = (row.status || '').trim().toLowerCase().replaceAll('ё', 'е').replace(/[.!]$/, '');
+    if (/^(заказ )?отменен[ао]?$/.test(value)) return 'Заказ отменён';
+    if (/^(заказ )?(не выполнен|отклонен)[ао]?$/.test(value)) return 'Заказ не выполнен';
+    if (!row.active) return 'В архиве';
+    if (/^(заказан[ао]?|заказ принят|забронирован[ао]?)$/.test(value)) return 'Заказана';
+    if (/^(заказ )?готов[ао]? к (выдаче|получению)$/.test(value)) return 'Готова к получению';
+    return row.status || 'Заказана';
+}
+
+const terminal = row => ['Заказ отменён', 'Заказ не выполнен'].includes(orderStatus(row));
+
 function summary(group, today) {
     const rows = group.events;
     const loans = rows.filter(row => !row.isOrder);
@@ -52,11 +66,13 @@ function summary(group, today) {
     const issued = lastKnown(loans, 'issuedAt');
     const returned = lastKnown(loans, 'returnedAt');
     const due = lastKnown(current, 'dueAt');
-    const last = lastKnown(relevant, 'eventDate') || returned || issued;
+    const ordered = lastKnown(rows, 'orderedAt');
+    const renewed = lastKnown(loans, 'renewedAt');
+    const last = lastKnown(relevant, 'eventDate') || returned || renewed || issued || ordered;
     let active = current.length > 0;
     let status;
     let late = false;
-    let conflict = group.conflict || (issued && returned && returned < issued)
+    let conflict = group.conflict || (ordered && issued && ordered > issued) || (issued && returned && returned < issued)
         || (issued && due && due < issued) || inconsistent(current, 'dueAt');
     if (returned && active) {
         const observed = current.map(row => row.eventDate);
@@ -68,22 +84,19 @@ function summary(group, today) {
     } else if (returned) {
         status = 'Сдана';
     } else if (!loans.length) {
-        // Keep unknown OPAC labels as supplied. Never derive order state from dates.
-        const terminal = ['Заказ отменён', 'Заказ отклонён'];
-        if (!active && !main.status) status = 'В истории заказов';
-        else status = main.status || 'Заказана';
-        if (terminal.includes(status)) active = false;
+        status = orderStatus(main);
+        if (terminal(main)) active = false;
     } else if (!active) {
-        status = 'Выдавалась';
+        status = 'В архиве';
     } else {
         late = !!(today && due && due < today);
-        status = late ? 'Просрочена' : 'Получена';
-        if (due) status += due === today ? ' · вернуть сегодня' : ' · до ' + printDay(due);
+        const extended = loans.some(row => row.renewed || row.renewedAt || /^продлен[ао]?$/iu.test((row.status || '').replace('ё','е')));
+        status = late ? 'Просрочена' : extended ? 'Продлена' : 'Получена';
     }
     return {
-        ...group, active, status, late, due, last, conflict: !!conflict,
+        ...group, active, status, late, due, last, issued, returned, ordered, renewed, conflict: !!conflict,
         id: main.id || rows.find(row => row.id)?.id || null, source: main.source,
-        title: main.title, author: main.author, place: main.place, isOrder: main.isOrder,
+        title: main.title, year: main.year || rows.find(row => row.year)?.year, author: main.author || rows.find(row => row.author)?.author, place: main.place, isOrder: main.isOrder,
     };
 }
 
@@ -103,7 +116,7 @@ function addIndex(index, key, value) {
 
 function eventSignature(row) {
     return JSON.stringify([row.kind, row.id, row.operation, row.copyKey, row.issuedAt,
-        row.dueAt, row.returnedAt, row.eventDate, row.status, row.orderRef]);
+        row.dueAt, row.returnedAt, row.issuedInstant, row.renewedAt, row.orderedAt, row.eventDate, row.status, row.orderRef]);
 }
 
 function operationGroups(rows) {
@@ -111,7 +124,12 @@ function operationGroups(rows) {
     const seen = new Map();
     for (const row of rows) {
         const base = [row.source, row.isOrder ? 'order' : 'loan'];
-        const key = JSON.stringify(row.operation ? [...base, row.operation] : [...base, row.kind, row.ordinal]);
+        let key = JSON.stringify(row.operation ? [...base, row.operation] : [...base, row.kind, row.ordinal]);
+        const existing = groups.get(key);
+        if (existing && incompatible([existing.events[0], row])) {
+            // Reused operation numbers must not collapse distinct copies or issues.
+            key = JSON.stringify([...base, row.operation, row.id, row.copyKey, row.issuedAt, row.issuedInstant]);
+        }
         if (row.eventKey) {
             const event = JSON.stringify([...base, row.eventKey]);
             const previous = seen.get(event);
@@ -163,15 +181,19 @@ function joinOrders(groups) {
         const reference = row.isOrder ? row.orderKey : group.events.find(item => item.orderRef)?.orderRef;
         if (!reference) continue;
         const key = JSON.stringify([row.source, reference]);
-        if (row.isOrder) orders.set(key, group);
+        if (row.isOrder) addIndex(orders, key, group);
         else addIndex(references, key, group);
     }
     for (const [key, linked] of references) {
-        const order = orders.get(key);
-        if (!order || linked.length !== 1) continue;
+        const candidates = orders.get(key);
+        if (candidates?.length !== 1 || linked.length !== 1) continue;
+        const [order] = candidates;
         const [loan] = linked;
         if (incompatible([...order.events, ...loan.events])) continue;
-        if (order.events.some(row => ['Заказ отменён', 'Заказ отклонён'].includes(row.status))) {
+        const placed = lastKnown(order.events, 'orderedAt');
+        const issued = lastKnown(loan.events, 'issuedAt');
+        if (placed && issued && placed > issued) continue;
+        if (order.events.some(terminal)) {
             order.conflict = loan.conflict = true;
             continue;
         }
@@ -181,8 +203,8 @@ function joinOrders(groups) {
 }
 
 export function buildCycles(current, history, asOfMoscow = current?.today) {
-    if (!current) return [];
-    if (history && (current.generation !== history.generation || current.owner !== history.owner)) {
+    if (!current && !history) return [];
+    if (current && history && (current.generation !== history.generation || current.owner !== history.owner)) {
         throw new Error('Подключение библиотеки изменилось.');
     }
     const rows = [...collect(current, 'current'), ...collect(history, 'past')];
@@ -201,27 +223,13 @@ export function buildCycles(current, history, asOfMoscow = current?.today) {
     });
 }
 
-// A collapsed group keeps every unidentified source row available for inspection.
+// A publication is a display group, not evidence that two operations are related.
 export function displayGroups(cycles) {
-    const anonymous = new Map();
-    const visible = [];
-    for (const item of cycles) {
-        const row = item.events[0];
-        if (!item.id || item.conflict || row.operation || row.copyKey || row.eventKey || item.events.length > 1) {
-            visible.push(item);
-            continue;
-        }
-        const key = JSON.stringify([item.source, item.id, row.kind, item.title, item.author,
-            item.status, item.place, row.issuedAt, row.returnedAt, row.dueAt]);
-        if (anonymous.has(key)) {
-            const group = anonymous.get(key);
-            group.events.push(...item.events);
-            group.grouped = true;
-        } else {
-            const group = {...item, events: [...item.events]};
-            anonymous.set(key, group);
-            visible.push(group);
-        }
+    const groups = new Map();
+    for (const cycle of cycles) {
+        const key = cycle.id ? JSON.stringify([cycle.source, cycle.id]) : cycle.key;
+        if (!groups.has(key)) groups.set(key, {...cycle, key, cycles: []});
+        groups.get(key).cycles.push(cycle);
     }
-    return visible;
+    return [...groups.values()];
 }

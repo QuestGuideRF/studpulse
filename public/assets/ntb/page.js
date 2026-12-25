@@ -1,7 +1,7 @@
 import {icon} from '../js/icons.js?v=115';
 import {esc, heading, empty} from '../js/ui.js?v=116';
-import {submitConnection, listenConnection, connectionError} from './connect.js?v=3';
-import {paintReader} from './reader.js?v=1';
+import {submitConnection, listenConnection, connectionError} from './ticket.js?v=1';
+import {paintReader, combinePages, mergeSnapshot} from './reader.js?v=2';
 
 const opac = 'https://opac.mpei.ru/OpacUnicode/index.php?url=';
 const elib = 'https://elib.mpei.ru/elib/';
@@ -11,7 +11,7 @@ const link = (href, label, style = 'btn') =>
     `<a class="${style}" target="_blank" rel="noopener noreferrer" href="${esc(href)}">${esc(label)} ${icon('external')}</a>`;
 const direct = id => `${opac}/notices/index/IdNotice:${id}/Source:default`;
 const viewer = (doc, page) => `${elib}view.php?id=${doc}${page ? '#page_'+(Number(page)-1) : ''}`;
-const read = book => book.doc ? link(viewer(book.doc,book.page), book.page ? `Продолжить · с. ${book.page}` : 'Читать', 'btn primary') : '';
+const read = book => digits(book.doc) ? link(viewer(book.doc,book.page), book.page ? `Продолжить · с. ${book.page}` : 'Читать', 'btn primary') : '';
 const button = (action, text, value='', cls='btn') =>
     `<button type="button" class="${cls}" data-action="ntb${action}" data-value="${esc(value)}">${text}</button>`;
 const loading = text => `<p class="ntb-note" role="status">${esc(text)}…</p>`;
@@ -103,7 +103,7 @@ function funds(rows) {
         <h3>${esc(r.branch)} · ${esc(r.fund)}</h3>
         <div class="ntb-stats">${[['Всего',r.total],['Для выдачи',r.issue],['Для брони',r.reserve]].map(([k,v])=>`<span>${k}<strong>${v ?? '—'}</strong></span>`).join('')}</div>
         <div class="ntb-line">
-            ${r.order ? button('Order','Заказать через OPAC',r.order.branch+'-'+r.order.fund,'btn soft') : ''}
+            ${r.order ? button('Order','Заказать',r.order.branch+'-'+r.order.fund,'btn soft') : ''}
             ${r.department ? link(ntb+'about/structure/unit.php?ID='+r.department,'О подразделении','ntb-text') : ''}
         </div>
     </div>`).join('');
@@ -159,9 +159,10 @@ function previousVersions(book) {
     return links ? `<details class="ntb-marks"><summary>Закладки прежних документов</summary>${links}</details>` : '';
 }
 
-function ticketPrompt(status) {
-    const skip = button('SkipTicket', 'Продолжить без билета');
-    if (status.state !== 'login' || !status.canSave || (status.hasSavedTicket && !status.canResume)) {
+function ticketPrompt(status, replace = false) {
+    if (replace) status = {...status, state:'login', canResume:false, requiresPassword:false};
+    const skip = button('SkipTicket', replace ? 'Отмена' : 'Продолжить без билета');
+    if (status.state !== 'login' || !status.canSave || (!replace && status.hasSavedTicket && !status.canResume)) {
         const message = {
             disabled: 'Подключение читательского билета временно недоступно.',
             bars_required: 'Для подключения билета войдите в StudPulse через БАРС.',
@@ -170,19 +171,19 @@ function ticketPrompt(status) {
         return `<div class="ntb ntb-stack"><p>${esc(message)}</p>${skip}</div>`;
     }
     const resume = status.canResume;
-    return `<form id="ntb-ticket-form" class="ntb ntb-stack" data-form="ntbTicket" method="post" action="/ntb/connect" autocomplete="off">
-        <input type="hidden" name="csrf" value="${esc(status.csrf)}">
+    return `<form id="ntb-ticket-form" class="ntb ntb-stack" data-form="ntbTicket" method="post" autocomplete="off">
         <input type="hidden" name="revision" value="${esc(status.revision)}">
-        <input type="hidden" name="action" value="${resume ? 'resume' : 'connect'}">
+        <input type="hidden" name="action" value="${replace ? 'replace' : resume ? 'resume' : 'connect'}">
         ${resume ? '<p>Билет сохранён в аккаунте.</p>' : `<label class="field">Номер читательского билета
             <input name="ticket" inputmode="numeric" required maxlength="53" pattern="[0-9]{1,40}(/[0-9]{1,12})?" autofocus></label>`}
         <label class="field" ${status.requiresPassword ? '' : 'hidden'}>Пароль электронного каталога
             <input type="password" name="opacPassword" maxlength="256" autocomplete="off" ${status.requiresPassword ? 'autofocus required' : 'disabled'}>
         </label>
-        ${!resume ? '<label><input type="checkbox" name="remember" value="1"> Запомнить билет в аккаунте</label>' : ''}
+        ${replace ? '<label><input type="checkbox" name="confirmReplace" value="1" required> Заменить билет и отключить прежний на всех устройствах</label>' :
+            !resume ? '<label><input type="checkbox" name="remember" value="1"> Запомнить билет в аккаунте</label>' : ''}
         ${status.remindersAllowed ? '<label><input type="checkbox" name="reminders" value="1"> Напоминать о возврате книг</label>' : ''}
         <div role="status" id="ntb-connecting"></div>
-        <div class="ntb-line"><button class="btn primary" type="submit">Подключить билет</button>${skip}</div>
+        <div class="ntb-line"><button class="btn primary" type="submit">${replace ? "Проверить и заменить" : "Подключить билет"}</button>${skip}</div>
     </form>`;
 }
 
@@ -207,7 +208,6 @@ function directory(data) {
 export function renderPage(ctx) {
     const owner = ctx.state.user.id;
     const url = new URL(ctx.url);
-    const skipTicket = url.searchParams.get('skip-ticket') === '1';
     const pageSize = 12;
     const lifetime = ctx.reads.signal;
     const $ = selector => document.querySelector(selector);
@@ -218,7 +218,7 @@ export function renderPage(ctx) {
     const metadataCache = new Map();
     const choices = new Map();
     let options, active, target, request, page = 0, searchPage = 0, results, pending = '', retryQuery;
-    let connectionPending, status, promptSkipped = skipTicket, autoTried = false;
+    let connectionPending, status, promptSkipped = false, autoTried = false;
     let reader, card, modalRequest, ticketRequest, mutation, privacyEpoch = 0;
     let stored = null;
     let partial = false;
@@ -228,7 +228,7 @@ export function renderPage(ctx) {
     let passwordRevision;
     let optionsLoading = false;
     let searchFocus = null;
-    let hoursPending;
+    let hoursPending, resumeOrder, lastOrder;
 
     function startRequest() {
         request?.abort();
@@ -253,6 +253,7 @@ export function renderPage(ctx) {
 
     function clearPrivate() {
         privacyEpoch++;
+        resumeOrder = lastOrder = null;
         passwordRevision = status = connectionPending = reader = null;
         choices.clear();
         searches.clear();
@@ -284,6 +285,7 @@ export function renderPage(ctx) {
     ctx.onModalClose = () => {
         if ($('#modal')?.open) return;
         const uncertain = !!ticketRequest;
+        resumeOrder = null;
         closeCard();
         cancelTicket();
         if (alive() && $('#modal .ntb')) $('#modal').replaceChildren();
@@ -294,17 +296,18 @@ export function renderPage(ctx) {
         }
     };
 
-    async function api(path, signal, data) {
+    async function api(path, signal, data, key) {
         const operation = path.split('?')[0];
         const source = operation === 'info' ? 'ntb' :
             ['reader', 'history', 'book', 'copies', 'search'].includes(operation) ? 'opac' : 'local';
-        const available = Math.max(...['account', source, operation].map(key => delays.get(key) || 0));
+        const available = operation === 'ticket' ? 0 : Math.max(...['account', source, operation].map(key => delays.get(key) || 0));
         const wait = Math.ceil((available - Date.now()) / 1000);
         if (wait > 0) throw new Error(`Повторите через ${wait} с.`);
         const start = performance.now();
         try {
             return await ctx.api('/ntb/' + path, {
-                headers: {'X-NTB-Owner': owner}, signal, timeout: 18000,
+                headers: {'X-NTB-Owner': owner}, signal, timeout: operation === "order" ? 28000 : operation === "ticket" ? 21000 : 18000,
+                ...(key ? {idempotencyKey: key} : {}),
                 ...(data ? {method: 'POST', body: data} : {}),
             });
         } catch (error) {
@@ -345,12 +348,8 @@ export function renderPage(ctx) {
             const data = await connection();
             if (!alive() || privacyEpoch !== epoch || $('#modal').open || (automatic && active === 'mine')) return;
             message.replaceChildren();
-            if (data.needsDisconnect) {
-                message.innerHTML = '<a class="btn" target="_self" href="/ntb/connect">Управление билетом</a>';
-                return;
-            }
-            if (data.state === 'connected') {
-                if (!automatic) await show('mine', true);
+            if (data.needsDisconnect || data.state === 'connected') {
+                if (!automatic) manageTicket(data);
                 return;
             }
             if (automatic && (promptSkipped || data.hasSavedTicket || data.needsDisconnect || data.state !== 'login' || !data.canSave)) return;
@@ -362,8 +361,45 @@ export function renderPage(ctx) {
         }
     }
 
+    function manageTicket(data) {
+        status = data;
+        const saved = data.hasSavedTicket;
+        const disconnect = data.state === 'connected' || data.needsDisconnect;
+        const actions = [
+            saved && ['connected','login'].includes(data.state) ? button('Replace','Сменить номер билета') : '',
+            disconnect ? button('Disconnect','Отключить это устройство') : '',
+            saved ? button('Forget','Удалить сохранённый билет') : '',
+        ].join('');
+        ctx.modal('Читательский билет', '<div class="ntb ntb-stack">' +
+            (saved ? '<p>Билет сохранён в аккаунте.</p>' : '') +
+            (disconnect ? '<p>Отключение устройства завершит сеанс OPAC на нём.</p>' : '') +
+            actions + '<div id="ntb-connecting" role="status"></div></div>');
+    }
+
+    async function manage() {
+        const epoch = privacyEpoch;
+        try {
+            const data = await connection();
+            if (!alive() || epoch !== privacyEpoch || $('#modal').open) return;
+            if (data.state === 'connected' || data.hasSavedTicket || data.needsDisconnect) manageTicket(data);
+            else ctx.modal('Читательский билет', ticketPrompt(data));
+        } catch (error) {
+            if (alive()) ctx.toast(error.message, true);
+        }
+    }
+
+    function disconnect(forget) {
+        if (ticketRequest || !status) return;
+        if (forget && !confirm('Удалить сохранённый билет и отключить OPAC на всех устройствах?')) return;
+        const fields = new FormData();
+        fields.set('action', forget ? 'forget' : 'disconnect');
+        fields.set('revision', status.revision || '');
+        if (forget) fields.set('confirmForget','1');
+        return submitTicket(fields, $('#modal .ntb'));
+    }
+
     function displayLogin(data, message = '') {
-        const note = data.needsDisconnect ? 'Отключите недоступный сеанс в управлении билетом.' : {
+        const note = data.needsDisconnect ? 'Отключите недоступный сеанс и подключите билет заново.' : {
             disabled: 'Подключение билета временно недоступно.',
             bars_required: 'Для подключения билета войдите в StudPulse через БАРС.',
         }[data.state] || (data.hasSavedTicket ? 'Билет сохранён в аккаунте.' :
@@ -371,7 +407,7 @@ export function renderPage(ctx) {
                 'Для подключения билета требуется обновление базы библиотеки.');
         const connect = data.state === 'login' && !data.needsDisconnect && data.canSave && (!data.hasSavedTicket || data.canResume)
             ? button('Connect', 'Подключить билет', '', 'btn primary') : '';
-        const manage = data.hasSavedTicket || data.needsDisconnect ? '<a class="btn" target="_self" href="/ntb/connect">Управление билетом</a>' : '';
+        const manage = data.hasSavedTicket || data.needsDisconnect ? button('Manage','Читательский билет') : '';
         $('#ntb-reader').innerHTML = `<section class="card ntb-stack"><h2>Мои книги</h2><p>${esc(note)}</p>
             ${message ? '<p role="alert">' + esc(message) + '</p>' : ''}
             <div class="ntb-line">${connect}${manage}${button('Current', 'Обновить')}</div></section>`;
@@ -383,28 +419,37 @@ export function renderPage(ctx) {
         }
     }
 
-    function showCurrent(data) {
-        const same = reader && reader.current.generation === data.generation;
-        reader = {
-            current: data, limit: same ? reader.limit : 12, archive: same ? reader.archive : null,
-        };
-        status = {state: 'connected', generation: data.generation};
-        paint(!same);
+    function freshReader() {
+        return {current:null, archive:null, pages:new Map(), failed:new Set(), limit:pageSize, activeLimit:pageSize};
+    }
+
+    function acceptGeneration(state, data) {
+        if (!data.generation || (state.generation && state.generation !== data.generation)) {
+            reader = status = null;
+            request?.abort();
+            $('#ntb-reader').innerHTML = errorBox(new Error('Подключение изменилось.'), button('Recheck','Обновить'));
+            return false;
+        }
+        state.generation = data.generation;
+        return true;
     }
 
     async function loadCurrent(signal, supplied) {
-        if (reader) {
-            reader.pending = false;
-            reader.refreshing = true;
-            paint();
-        } else {
-            $('#ntb-reader').innerHTML = loading('Загружаем книги');
-        }
+        const state = reader ||= freshReader();
+        if (state.refreshing) return;
+        state.refreshing = true;
+        state.currentError = null;
+        paint();
         try {
             const data = supplied || await api('reader?part=current', signal);
-            if (!valid(signal)) return;
+            if (!valid(signal) || reader !== state) return;
             if (data.state === 'connected') {
-                showCurrent(data);
+                if (lastOrder && (data.generation !== lastOrder.generation ||
+                    (['empty','ok'].includes(data.sections.orders.state) &&
+                    !data.sections.orders.items.some(row => row.id === lastOrder.id)))) lastOrder = null;
+                if (!acceptGeneration(state, data)) return;
+                state.current = mergeSnapshot(state.current, data);
+                status = {state:'connected', generation:data.generation};
                 return;
             }
             reader = null;
@@ -413,10 +458,10 @@ export function renderPage(ctx) {
                 autoTried = true;
                 $('#ntb-reader').innerHTML = loading('Восстанавливаем подключение');
                 try {
-                    const result = await submitConnection(null, {
-                        action: 'resume', automatic: '1', revision: data.revision, csrf: data.csrf,
+                    const result = await submitConnection(api, null, {
+                        action:'resume', automatic:'1', revision:data.revision,
                     }, signal);
-                    if (valid(signal)) await loadCurrent(signal, result.current);
+                    if (valid(signal)) return show('mine', true, result.current);
                 } catch (error) {
                     if (!valid(signal)) return;
                     if (error.code === 'NTB_OPAC_CREDENTIALS') passwordRevision = data.revision;
@@ -429,46 +474,89 @@ export function renderPage(ctx) {
                 ctx.modal('Введите номер читательского билета', ticketPrompt(data));
             }
         } catch (error) {
-            if (!valid(signal)) return;
-            if (reader && ![401, 403, 409].includes(error.status)) {
-                reader.refreshing = false;
-                reader.currentError = error;
-                paint();
-            } else {
-                status = reader = null;
-                $('#ntb-reader').innerHTML = errorBox(error, button('Current', 'Повторить'));
-            }
+            if (!valid(signal) || reader !== state) return;
+            if ([401,403,409].includes(error.status)) {
+                reader = status = null;
+                $('#ntb-reader').innerHTML = errorBox(error, button('Recheck', 'Обновить подключение'));
+            } else state.currentError = error;
+        } finally {
+            state.refreshing = false;
+            if (valid(signal) && reader === state) paint();
         }
     }
 
     async function loadHistory() {
-        if (!reader || reader.pending || reader.refreshing) return;
-        const state = reader;
         const signal = request.signal;
+        const state = reader;
+        if (!state || state.pending) return;
         state.pending = true;
         state.error = null;
+        const retry = state.failed.size > 0;
+        const queue = new Set(retry ? state.failed : ['']);
+        const visited = new Set();
+        const previous = state.pages;
+        const pages = retry ? new Map(previous) : new Map();
+        state.failed = new Set();
         paint();
         try {
-            const data = await api('history?view=events', signal);
-            if (!valid(signal) || reader !== state) return;
-            if (!data.generation || data.generation !== state.current.generation) {
-                reader = null;
-                return loadCurrent(startRequest());
+            for (const suffix of queue) {
+                if (visited.has(suffix)) continue;
+                if (visited.size >= 20) {
+                    state.failed.add(suffix);
+                    state.error = new Error('Есть ещё страницы истории. Продолжите загрузку.');
+                    continue;
+                }
+                visited.add(suffix);
+                try {
+                    const data = await api('history?view=events' + (suffix ? '&page=' + encodeURIComponent(suffix) : ''), signal);
+                    if (!valid(signal) || reader !== state || !acceptGeneration(state, data)) return;
+                    pages.set(suffix, mergeSnapshot(previous.get(suffix), data));
+                    if (data.unsupportedPage || Object.values(data.sections).some(p => !['ok','empty'].includes(p.state))) {
+                        state.failed.add(suffix);
+                    }
+                    for (const link of data.pages || []) {
+                        if (link === '/page:1' || link === '&page=1' || (retry && pages.has(link))) continue;
+                        queue.add(link);
+                    }
+                    if (visited.size === 1 && !previous.size && queue.size > 1) {
+                        state.archive = combinePages(pages);
+                        paint();
+                    }
+                } catch (error) {
+                    if (!valid(signal) || reader !== state) return;
+                    if (['NTB_READER_MISMATCH','NTB_OWNER'].includes(error.code)) {
+                        reader = status = null;
+                        $('#ntb-reader').innerHTML = errorBox(error, button('Recheck','Обновить подключение'));
+                        return;
+                    }
+                    state.error = error;
+                    state.failed.add(suffix);
+                    if (error.code === 'NTB_LOGIN' || error.status === 429 || !navigator.onLine) {
+                        for (const link of queue) if (!visited.has(link)) state.failed.add(link);
+                        break;
+                    }
+                }
             }
-            state.archive = data;
-        } catch (error) {
-            if (!valid(signal) || reader !== state) return;
-            if ([401, 403, 409].includes(error.status)) {
-                reader = null;
-                status = null;
-                $('#ntb-reader').innerHTML = errorBox(error, button('Current', 'Обновить подключение'));
-                return;
-            }
-            state.error = error;
+            if (state.failed.size) for (const [k,v] of previous) if (!pages.has(k)) pages.set(k,v);
+            state.pages = pages;
+            state.archive = combinePages(pages);
         } finally {
             state.pending = false;
             if (valid(signal) && state === reader) paint();
         }
+    }
+
+    function loadMine(signal, supplied) {
+        reader = freshReader();
+        const result = loadCurrent(signal, supplied);
+        void result.then(() => {
+            if (valid(signal) && url.searchParams.has('book') && !$('#modal').open) paint(true);
+        });
+        if (reader && (supplied || !status || status.state === 'connected')) void loadHistory();
+        else void result.then(() => {
+            if (valid(signal) && reader?.current) void loadHistory();
+        });
+        return result;
     }
 
     async function submitTicket(fields, form) {
@@ -477,23 +565,30 @@ export function renderPage(ctx) {
         ticketRequest = attempt;
         const epoch = privacyEpoch;
         const waiting = $('#ntb-connecting');
-        waiting.textContent = 'Проверяем билет…';
+        waiting.textContent = 'Обновляем подключение…';
         try {
-            const result = await submitConnection(form, fields, attempt.signal);
+            const result = await submitConnection(api, form, fields, attempt.signal);
             if (!valid(attempt.signal) || !form.isConnected || epoch !== privacyEpoch || !$('#modal').open) return;
             ticketRequest = null;
             connectionPending = status = null;
+            lastOrder = null;
+            if (!result.connected) {
+                promptSkipped = true;
+                reader = resumeOrder = null;
+            } else if (resumeOrder) {
+                const order = resumeOrder;
+                resumeOrder = null;
+                status = {state:'connected', generation:result.generation};
+                if (active === 'mine') void loadMine(startRequest(), result.current);
+                open(order.id, order.choice);
+                return;
+            }
             ctx.closeModal();
             await show('mine', true, result.current);
         } catch (error) {
             if (!valid(attempt.signal) || epoch !== privacyEpoch || !form.isConnected) return;
             if (!error.status || error.status === 409) {
-                const current = await connection().catch(() => null);
-                if (!valid(attempt.signal)) return;
-                if (current?.state === 'connected' && !error.status) {
-                    ctx.closeModal();
-                    return show('mine', true);
-                }
+                // A connected device may still hold the previous ticket. Never infer a successful replacement.
                 waiting.innerHTML = errorBox(error, button('Recheck', 'Обновить состояние'));
                 return;
             }
@@ -775,7 +870,7 @@ export function renderPage(ctx) {
         }
         if (tab === 'mine') {
             target.innerHTML = '<div id="ntb-reader" class="ntb-stack"></div>';
-            await loadCurrent(signal, supplied);
+            await loadMine(signal, supplied);
             return;
         }
         try {
@@ -892,6 +987,7 @@ export function renderPage(ctx) {
             }
             // A saved page belongs to its original electronic document only.
             if (details.doc !== known.doc) delete merged.page;
+            if (known.title?.length > details.title?.length && known.title.startsWith(details.title)) merged.title = known.title;
             if (details.linked && !details.doc) merged.doc = null;
             card.book = merged;
             card.detailed = !details.stale;
@@ -906,23 +1002,24 @@ export function renderPage(ctx) {
         }
     }
 
-    function open(id) {
+    function open(id, choice = '') {
         if (!digits(id) || mutation) return;
         closeCard();
         modalRequest = new AbortController();
         const signal = modalRequest.signal;
         const saved = selection(id);
         const known = (active === 'catalog' && results?.items.find(row => row.id === id)) ||
-            (saved?.unavailable ? null : saved);
+            (active === 'mine' && reader?.books?.get(id)) || (saved?.unavailable ? null : saved);
         if (active === 'catalog') searchFocus = document.activeElement?.closest('.ntb-title, .ntb-result .icon-btn');
         card = {id, book: known, detailed: false};
         const start = performance.now();
-        ctx.modal('Карточка книги', bookBody(id, known));
+        ctx.modal('Издание', bookBody(id, known));
         requestAnimationFrame(() => {
             if (readyBook(id, signal) && known) performance.measure?.('ntb-card-visible', {start});
         });
         void loadSelection(id, signal);
         void loadDetails(id, signal);
+        void copies(choice);
     }
 
 
@@ -976,39 +1073,185 @@ export function renderPage(ctx) {
         }
     }
 
-    async function copies(order) {
+    function orderPanel(choice, data) {
+        const node = $('#ntb-stock');
+        const options = card.stock.filter(row => row.order && row.reserve > 0);
+        const item = options.find(row => row.order.branch + '-' + row.order.fund === choice);
+        if (!item || !node) return;
+        card.choice = choice;
+        card.generation = data.generation;
+        const places = options.map(row => {
+            const key = row.order.branch + '-' + row.order.fund;
+            return '<option value="' + esc(key) + '"' + (choice === key ? ' selected' : '') + '>' +
+                esc(row.branch + ' · ' + row.fund) + '</option>';
+        }).join('');
+        node.innerHTML = '<div class="ntb-stack ntb-order" tabindex="-1" aria-label="Оформление заказа">' +
+            '<h3>Оформление заказа</h3><strong>' + esc(card.book?.title || 'Издание № ' + card.id) + '</strong>' +
+            (options.length > 1 ? field('Подразделение и фонд','<select id="ntb-branch">' + places + '</select>') :
+                '<p>' + esc(item.branch + ' · ' + item.fund) + '</p>') +
+            '<p>Доступно для брони · ' + esc(item.reserve) + '</p>' +
+            '<small>Место получения зависит от категории читателя. Уточните его в правилах НТБ.</small>' +
+            link(ntb + 'communication/articles/index.php?article=428','Правила заказа НТБ','ntb-text') +
+            '<div class="ntb-line">' + button('ConfirmOrder','Подтвердить заказ','','btn primary') +
+            button('Copies','Отмена') + '</div></div>';
+        $('#ntb-branch')?.addEventListener('change', event => orderPanel(event.target.value,data), {once:true});
+        node.firstChild.focus();
+    }
+
+    function orderFallback(id, choice, error, uncertain = false) {
+        const [branch,fund] = choice.split('-');
+        const href = opac + '/books/reserve/' + id + '/IdAnnexe:' + branch + '/IdFonds:' + fund;
+        return errorBox(error, (uncertain
+            ? link(opac + '/user_card', 'Сверить заказы в OPAC') + button('CheckOrder','Проверить заказ')
+            : link(href, 'Оформить в OPAC')) + button('Copies','Обновить наличие'));
+    }
+
+    async function prepareOrder(choice) {
+        if (!card || !/^\d{1,8}-\d{1,8}$/.test(choice)) return;
+        if (!navigator.onLine) return ctx.toast('Для заказа подключитесь к интернету.',true);
+        if (card.ordering || card.preparing) return;
+        const {id} = card;
+        const signal = modalRequest.signal;
+        card.preparing = true;
+        try {
+            let data = await connection();
+            if (!readyBook(id,signal)) return;
+            if (data.canAutoResume && !autoTried && !promptSkipped) {
+                autoTried = true;
+                try {
+                    const result = await submitConnection(api,null,{action:'resume',automatic:'1',revision:data.revision}, signal);
+                    if (!readyBook(id,signal)) return;
+                    status = data = {state:'connected',generation:result.generation};
+                } catch (error) {
+                    if (!readyBook(id,signal)) return;
+                    if (error.code !== 'NTB_OPAC_CREDENTIALS') throw error;
+                    data = {...data,requiresPassword:true};
+                }
+            }
+            if (data.state !== 'connected') {
+                if (data.state !== 'login' || !data.canSave || data.needsDisconnect || (data.hasSavedTicket && !data.canResume)) {
+                    throw new Error('Для заказа в StudPulse нужен действующий билет и подтверждённый профиль БАРС.');
+                }
+                resumeOrder = {id,choice};
+                closeCard();
+                ctx.modal('Подключить билет для заказа',ticketPrompt(data));
+                return;
+            }
+            orderPanel(choice, data);
+        } catch (error) {
+            if (readyBook(id,signal)) $('#ntb-stock').innerHTML = orderFallback(id,choice,error);
+        } finally {
+            if (readyBook(id,signal)) card.preparing = false;
+        }
+    }
+
+    function showOutcome(id,choice,outcome,current) {
+        const node = $('#ntb-stock');
+        if (outcome === 'unknown') {
+            node.innerHTML = orderFallback(id,choice,new Error(
+                'OPAC пока не подтвердил заказ. Проверьте список. Повторная отправка через StudPulse ограничена на 24 часа.'),true);
+            return;
+        }
+        lastOrder = {id,generation:current.generation};
+        const message = outcome === 'existing' ? 'Книга уже есть в заказах.' : 'Заказ подтверждён в OPAC.';
+        node.innerHTML = '<strong class="ntb-good">' + message + '</strong>' + button('ShowMine','Мои книги');
+        card.confirmed = current;
+        if (active === 'mine' && reader?.generation === current.generation) {
+            reader.current = current;
+            reader.currentError = null;
+            paint();
+        }
+    }
+
+    async function confirmOrder(checkOnly = false) {
+        if (!card || card.ordering || !card.choice) return;
+        const {id,choice,generation} = card;
+        const signal = modalRequest.signal;
+        const [branch,fund] = choice.split('-');
+        if (!navigator.onLine) {
+            ctx.toast('Для заказа подключитесь к интернету.',true);
+            return;
+        }
+        card.ordering = true;
+        const node = $('#ntb-stock');
+        node.querySelectorAll('button,select').forEach(el => {el.disabled = true;});
+        node.innerHTML = loading(checkOnly ? 'Проверяем заказы' : 'Проверяем наличие и оформляем заказ');
+        try {
+            let result;
+            if (!checkOnly) {
+                try {
+                    result = await api('order',signal,{id,branch,fund,generation,confirmed:true},crypto.randomUUID());
+                } catch (error) {
+                    if ((error.status && error.status < 500) || error.code === 'NTB_ORDER_UNVERIFIED') throw error;
+                }
+            }
+            if (!readyBook(id,signal)) return;
+            if (!result) {
+                const current = await api('reader?part=current',signal);
+                if (!readyBook(id,signal)) return;
+                const found = current.generation === generation &&
+                    current.sections?.orders?.items.some(row => row.id === id &&
+                        !/отмен[её]н|отклон[её]н|не выполнен/iu.test(row.status || ''));
+                result = {outcome:found ? 'existing' : 'unknown',current};
+            }
+            if (!['confirmed','existing'].includes(result.outcome) || result.current?.generation !== generation) {
+                showOutcome(id,choice,'unknown');
+            } else showOutcome(id,choice,result.outcome,result.current);
+        } catch (error) {
+            if (!readyBook(id,signal)) return;
+            if (['NTB_LOGIN','NTB_CONNECTION_CHANGED'].includes(error.code)) {
+                status = null;
+                node.innerHTML = errorBox(error, button('Order','Проверить билет',choice));
+            } else if (error.code === 'NTB_STOCK' || error.status === 429) {
+                node.innerHTML = errorBox(error,button('Copies','Обновить наличие'));
+            } else {
+                node.innerHTML = orderFallback(id,choice,error,checkOnly || error.code !== 'NTB_ORDER_UNVERIFIED');
+            }
+        } finally {
+            if (readyBook(id,signal)) card.ordering = false;
+        }
+    }
+
+    async function copies(choice = '') {
+        if (!card || card.ordering || card.loadingStock) return;
         const node = $('#ntb-stock');
         const signal = modalRequest.signal;
-        const id = card.id;
+        const {id} = card;
+        const previous = card.stock;
+        card.loadingStock = true;
         node.innerHTML = loading('Проверяем наличие');
         try {
-            const data = await api('copies?id=' + id + '&view=stock' + (order ? '&fresh=1' : ''), signal);
+            const data = await api('copies?id=' + id + '&view=stock' + (previous || choice || lastOrder?.id === id ? '&fresh=1' : ''), signal);
             if (!readyBook(id, signal) || !node.isConnected) return;
-            const rows = data.items || data;
-            const time = data.checkedAt ? '<p class="ntb-note">Проверено · ' + esc(checkedAt(data.checkedAt)) + '</p>' : '';
-            if (!order) {
-                node.innerHTML = time + funds(rows);
+            const rows = card.stock = data.items || data;
+            const time = data.checkedAt ? '<p class="ntb-note">' + (data.stale ? 'Сохранённые данные · ' : 'Проверено · ') +
+                esc(checkedAt(data.checkedAt)) + '</p>' : '';
+            card.stockTime = time;
+            if (lastOrder?.id === id && status?.generation === lastOrder.generation) {
+                node.innerHTML = time + '<p>Книга есть в заказах.</p>' + button('ShowMine','Мои книги') + funds(rows.map(row => ({...row, order:null})));
                 return;
             }
-            const item = !data.stale && rows.find(row => row.order && row.order.branch + '-' + row.order.fund === order);
-            if (!item || !(item.reserve > 0)) {
-                node.innerHTML = time + '<p>Бронирование в выбранном фонде сейчас не подтверждено.</p>' + funds(rows);
+            if (choice && rows.some(r => r.order && r.order.branch + '-' + r.order.fund === choice)) {
+                await prepareOrder(choice);
                 return;
             }
-            const {branch, fund} = item.order;
-            node.innerHTML = `<h3>${esc(item.branch)} · ${esc(item.fund)}</h3>${time}
-                <p>Для бронирования доступно ${esc(item.reserve)}. Место и срок получения уточните в библиотеке.</p>
-                ${link(ntb+'communication/articles/index.php?article=428', 'Правила заказа НТБ', 'ntb-text')}
-                ${link(opac+'/books/reserve/'+id+'/IdAnnexe:'+branch+'/IdFonds:'+fund, 'Перейти к заказу в OPAC', 'btn primary')}
-                ${button('Copies', 'Другие фонды')}`;
+            node.innerHTML = time + (choice ? '<p>Выбранный фонд сейчас недоступен.</p>' : '') + funds(rows) +
+                button('Copies','Обновить наличие');
         } catch (error) {
-            if (readyBook(id, signal)) node.innerHTML = errorBox(error, button('Copies', 'Проверить снова'));
+            if (readyBook(id, signal)) node.innerHTML = errorBox(error,button('Copies','Проверить снова')) +
+                (previous ? card.stockTime + funds(previous) : '');
+        } finally {
+            if (readyBook(id,signal)) card.loadingStock = false;
         }
     }
 
     Object.assign(ctx.actions, {
         ntbTab: el => show(el.dataset.value),
         ntbConnect: () => openTicket(),
+        ntbManage: manage,
+        ntbReplace: () => { if (!ticketRequest && status) ctx.modal('Сменить билет',ticketPrompt(status,true)); },
+        ntbDisconnect: () => disconnect(false),
+        ntbForget: () => disconnect(true),
         ntbSkipTicket: () => {
             promptSkipped = true;
             ctx.closeModal();
@@ -1042,6 +1285,10 @@ export function renderPage(ctx) {
                 input.value = '';
                 input.setCustomValidity('');
             }
+            $('.ntb-query select').value = '200_A';
+            $('.ntb-query input').placeholder = 'Введите название книги';
+            selectedField = false;
+            suggestIsbn();
             $('#ntb-form [name=format][value=all]').checked = true;
             $('#ntb-invalid').hidden = true;
             filters();
@@ -1101,13 +1348,19 @@ export function renderPage(ctx) {
             {page: Number(fd.get('page')), label: fd.get('label'), doc: selection(card.id).doc}),
         ntbUnmark: el => change('unmark', card.id, {page: Number(el.dataset.value), doc: selection(card.id).doc}),
         ntbCopies: () => copies(),
-        ntbOrder: el => copies(el.dataset.value),
-        ntbCurrent: () => loadCurrent(startRequest()),
-        ntbHistory: loadHistory,
-        ntbReconcile: async () => {
-            const signal = startRequest();
-            await loadCurrent(signal);
-            if (valid(signal) && reader && !reader.currentError) await loadHistory();
+        ntbOrder: el => prepareOrder(el.dataset.value),
+        ntbConfirmOrder: () => confirmOrder(),
+        ntbCheckOrder: () => confirmOrder(true),
+        ntbShowMine: () => {
+            const current = card?.confirmed;
+            ctx.closeModal();
+            return show('mine',true,current);
+        },
+        ntbCurrent: () => reader ? loadCurrent(request.signal) : show('mine',true),
+        ntbHistory: () => reader?.error?.code === 'NTB_LOGIN' ? show('mine',true) : loadHistory(),
+        ntbMoreActive: () => {
+            reader.activeLimit += pageSize;
+            paint();
         },
         ntbMoreHistory: () => {
             reader.limit += pageSize;
@@ -1178,11 +1431,11 @@ export function renderPage(ctx) {
             } else if (refocus) {
                 refocus = false;
                 lastBlur = 0;
-                void loadCurrent(startRequest());
+                void loadMine(startRequest());
             }
         }, listen);
         void show(Object.hasOwn(tabs, startTab) ? startTab : 'catalog');
-        if (active !== 'mine' && !skipTicket && navigator.onLine) void openTicket(true);
+        if (active !== 'mine' && navigator.onLine) void openTicket(true);
     };
     return `<div class="ntb">${heading('НТБ МЭИ','',`<a class="btn" href="/library">${icon('chevron')} Разделы библиотеки</a>`)}
         <div class="tabs ntb-nav" role="group" aria-label="Разделы библиотеки">${Object.entries(tabs).map(([k,t])=>button('Tab',t,k,'tab')).join('')}</div>

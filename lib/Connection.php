@@ -67,14 +67,13 @@ final class Connection
                 && Config::bool('NTB_AUTO_RESUME'),
             'requiresPassword' => $personalPassword,
             'revision' => $snapshot ? ReaderCard::revision($auth, $snapshot) : null,
-            'csrf' => $auth->csrf(),
             'remindersAllowed' => Config::bool('NTB_LOANS_VERIFIED'),
         ];
     }
 
     public static function manage(Auth $auth, #[\SensitiveParameter] array $input): array
     {
-        $action = $input['action'] ?? (isset($input['disconnect']) ? 'disconnect' : 'connect');
+        $action = $input['action'] ?? '';
         if (!in_array($action, ['connect', 'resume', 'replace', 'disconnect', 'forget'], true)) {
             throw new ApiError(422, 'NTB_ACTION', 'Выберите действие с читательским билетом.');
         }
@@ -296,9 +295,10 @@ final class Connection
     {
         $idle = max(1, (int)Config::get('SESSION_IDLE_DAYS', '7'));
         return DB::one(
-            "SELECT c.*, u.provider, u.display_name, u.university_verified_at
+            "SELECT c.*, u.provider, u.display_name, u.university_verified_at, b.binding_version AS active_card
                FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
                JOIN users u ON u.id=c.user_id AND u.status='active'
+              LEFT JOIN ntb_reader_cards b ON b.user_id=c.user_id
               WHERE c.user_id=? AND c.session_id=? AND c.expires_at>UTC_TIMESTAMP(6)
                 AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
                 AND s.last_seen_at>DATE_SUB(UTC_TIMESTAMP(6), INTERVAL $idle DAY)",
@@ -339,11 +339,8 @@ final class Connection
             || !is_string($state['cookie'] ?? null) || !Transport::validCookie($state['cookie'])) {
             throw Transport::expired();
         }
-        if ($version !== null) {
-            $active = DB::one('SELECT binding_version FROM ntb_reader_cards WHERE user_id=?', [$row['user_id']]);
-            if (($active['binding_version'] ?? null) !== $version) {
-                throw Transport::expired();
-            }
+        if ($version !== null && ($row['active_card'] ?? null) !== $version) {
+            throw Transport::expired();
         }
         return $state;
     }
@@ -365,51 +362,43 @@ final class Connection
 
     public static function read(#[\SensitiveParameter] array &$row, int $timeout = 8, bool $includeHistory = false): array
     {
-        return self::readVerified($row, $timeout, $includeHistory, false);
+        $current = self::withSession($row, static function (Transport $client, string $hash, string $name) use ($timeout) {
+            $body = $client->read('reader', timeout: $timeout);
+            return Metrics::measure('parse', static fn() => Reader::current($body, $hash, $name));
+        });
+        if ($includeHistory) {
+            try {
+                $current['history'] = self::history($row);
+            } catch (ApiError $e) {
+                if (in_array($e->errorCode, ['NTB_READER_MISMATCH', 'NTB_LOGIN'], true)) throw $e;
+                $current['history'] = null;
+            }
+        }
+        return $current;
     }
 
-    public static function history(#[\SensitiveParameter] array &$row): array
+    public static function history(#[\SensitiveParameter] array &$row, string $page = ''): array
     {
-        return self::readVerified($row, 8, true, true);
+        Transport::historyPath($page);
+        return self::withSession($row, static function (Transport $client, string $hash, string $name) use ($page) {
+            // The stored session was bound by verifiedCard. A rotated cookie alone cannot prove identity.
+            $verified = $client->session();
+            $body = $client->read('history', $page, timeout: 10);
+            $same = $verified !== null && $client->session() === $verified;
+            return Metrics::measure('parse', static fn() => Reader::history($body, $hash, $same, $name));
+        });
     }
 
-    private static function readVerified(
-        #[\SensitiveParameter] array &$row,
-        int $timeout,
-        bool $includeHistory,
-        bool $historyOnly,
-    ): array {
+    public static function withSession(#[\SensitiveParameter] array &$row, callable $operation): array
+    {
         $state = self::assertActive($row);
         $client = new Transport($state['cookie']);
-        $deadline = Transport::deadline($includeHistory ? 12 : $timeout);
         try {
-            $currentHtml = $client->read('reader', timeout: $timeout, deadline: $deadline);
-            $name = ReaderCard::profileName($row);
-            $data = Metrics::measure('parse', static fn() => Reader::current($currentHtml, $state['hash'], $name));
-            $verifiedCookie = $client->session();
-            if ($includeHistory) {
-                try {
-                    $archive = $client->read('history', timeout: $timeout, deadline: $deadline);
-                    $sameCookie = $verifiedCookie !== null && $client->session() === $verifiedCookie;
-                    $data['history'] = Metrics::measure('parse', static fn() => Reader::history($archive, $state['hash'], $sameCookie, $name));
-                    $verifiedCookie = $client->session();
-                } catch (ApiError $error) {
-                    if (in_array($error->errorCode, ['NTB_READER_MISMATCH', 'NTB_LOGIN'], true)) {
-                        throw $error;
-                    }
-                    if ($historyOnly) {
-                        // A valid rotation on the prerequisite page survives an archive outage.
-                        $row = self::finishRead($row, $state, $verifiedCookie);
-                        throw $error;
-                    }
-                    $data['history'] = null;
-                }
-            }
-            $row = self::finishRead($row, $state, $verifiedCookie);
-            $response = $historyOnly ? $data['history'] : $data;
-            return ['generation' => $state['scope']] + $response;
+            $result = $operation($client, $state['hash'], ReaderCard::profileName($row), $state['scope']);
+            $row = self::finishRead($row, $state, $client->session());
+            return ['generation' => $state['scope']] + $result;
         } catch (ApiError $error) {
-            if (in_array($error->errorCode, ['NTB_LOGIN', 'NTB_READER_MISMATCH'], true)) {
+            if (in_array($error->errorCode, ['NTB_LOGIN','NTB_READER_MISMATCH'], true)) {
                 self::forget($row);
             }
             throw $error;

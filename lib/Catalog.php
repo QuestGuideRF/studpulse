@@ -198,12 +198,15 @@ final class Catalog
         $linked = false;
         $docs = [];
         $pattern = '~/notices/doRedirect/IdNotice:' . self::id($id) . '/(?:source:default/)?DetailPageURL:(.+)$~iD';
-        foreach ($xp->query($base . '//a[contains(@href,"/notices/doRedirect/")]/@href') as $href) {
-            if (!preg_match($pattern, $href->value, $match)) {
+        foreach ($xp->query($base . '//a/@href') as $href) {
+            if (preg_match($pattern, $href->value, $match)) {
+                $doc = Elib::document(rawurldecode($match[1]));
+            } elseif (preg_match('~^https?://elib\.mpei\.ru/~i', $href->value)) {
+                $doc = Elib::document($href->value);
+            } else {
                 continue;
             }
             $linked = true;
-            $doc = Elib::document(rawurldecode($match[1]));
             if ($doc !== null) {
                 $docs[$doc] = $doc;
             }
@@ -242,7 +245,7 @@ final class Catalog
             $href = $xp->query('.//a/@href', $cells[5])->item(0)?->nodeValue ?? '';
             $reserve = self::count(Transport::text($cells[3]));
             $path = '/OpacUnicode/index.php?url=/books/reserve/' . self::id($id);
-            $valid = $reserve > 0 && preg_match('~^' . preg_quote($path, '~') . '/IdAnnexe:(\d{1,8})/IdFonds:(\d{1,8})$~D', $href, $match);
+            $valid = $reserve > 0 && preg_match('~^' . preg_quote($path, '~') . '/IdAnnexe:([1-9]\d{0,7})/IdFonds:([1-9]\d{0,7})$~D', $href, $match);
             $branch = Transport::text($cells[0]);
             $list[] = [
                 'branch' => $branch, 'fund' => Transport::text($cells[1]), 'department' => Directory::fund($branch),

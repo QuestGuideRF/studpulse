@@ -17,7 +17,7 @@ final class Controller
         if (!hash_equals($user, $request->header('X-NTB-Owner'))) {
             throw new ApiError(403, 'NTB_OWNER', 'Аккаунт StudPulse изменился. Обновите страницу.');
         }
-        self::limit('ntb:' . $user, 50, 'account');
+        if ($request->path !== '/api/v1/ntb/ticket') self::limit('ntb:' . $user, 50, 'account');
         return $user;
     }
 
@@ -136,11 +136,41 @@ final class Controller
         return $this->response(static fn() => Metrics::measure('sql', static fn() => Selections::change($user, $request->body)));
     }
 
+    public function ticket(Auth $auth, Request $request): array
+    {
+        $user = $this->user($auth, $request);
+        if (in_array($request->body['action'] ?? null, ['disconnect','forget'], true)) {
+            self::limit('ntb-control:' . $user, 12, 'ticket');
+        } else {
+            RateLimit::check('ntb-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 600);
+            RateLimit::check('ntb-login:' . $user, 5, 600);
+        }
+        return $this->response(static fn() => Connection::manage($auth, $request->body));
+    }
+
+    public function order(Auth $auth, Request $request): array
+    {
+        $user = $this->user($auth, $request);
+        self::limit('ntb-order:' . $user, 5, 'order');
+        return $this->response(static fn() => Orders::place($auth, $request->body, $request->header('Idempotency-Key')));
+    }
+
     public function connection(Auth $auth, Request $request): array
     {
         $this->user($auth, $request);
         return $this->response(static fn() => Metrics::measure('sql',
             static fn() => Connection::status($auth, Connection::find($auth))));
+    }
+
+    private static function compact(array &$data): void
+    {
+        unset($data['loans'], $data['orders']);
+        foreach ($data['sections'] as &$section) {
+            foreach ($section['items'] as &$item) {
+                unset($item['issued'], $item['returned'], $item['due'], $item['days']);
+                $item = array_filter($item, static fn($value) => $value !== null && $value !== '' && $value !== []);
+            }
+        }
     }
 
     public function reader(Auth $auth, Request $request): array
@@ -162,7 +192,7 @@ final class Controller
             }
             if ($currentOnly) {
                 $data['hasSavedTicket'] = !empty($row['card_version']);
-                unset($data['loans'], $data['orders']);
+                self::compact($data);
             } else {
                 unset($data['sections']);
             }
@@ -175,9 +205,11 @@ final class Controller
         $this->user($auth, $request);
         return $this->response(static function () use ($auth): array {
             $row = Metrics::measure('sql', static fn() => Connection::find($auth)) ?? throw Transport::expired();
-            $data = Connection::history($row);
+            $page = $_GET['page'] ?? '';
+            if (!is_string($page)) throw Transport::unexpected();
+            $data = Connection::history($row, $page);
             if (($_GET['view'] ?? '') === 'events') {
-                unset($data['loans'], $data['orders']);
+                self::compact($data);
             } else {
                 unset($data['sections']);
             }

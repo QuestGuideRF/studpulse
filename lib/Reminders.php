@@ -17,8 +17,15 @@ final class Reminders
     {
         $due = $day->modify('+7 days')->format('d.m.Y');
         $groups = [];
+        $dueByCopy = [];
         foreach ($loans as $loan) {
-            if (empty($loan['id']) || ($loan['due'] ?? null) !== $due || empty($loan['title'])
+            $key = $loan['copyKey'] ?? $loan['loanKey'] ?? null;
+            if ($key) $dueByCopy[$key][$loan['due'] ?? ''] = true;
+        }
+        foreach ($loans as $loan) {
+            $key = $loan['copyKey'] ?? $loan['loanKey'] ?? null;
+            if ($key && count($dueByCopy[$key]) > 1) continue;
+            if (!empty($loan['invalidDate']) || empty($loan['id']) || ($loan['due'] ?? null) !== $due || empty($loan['title'])
                 || !empty($loan['conflict']) || !empty($loan['returnedAt']) || !empty($loan['returned'])
                 || ($loan['kind'] ?? 'currentLoan') !== 'currentLoan'
                 || (!empty($loan['issuedAt']) && $loan['issuedAt'] > $day->format('Y-m-d'))) {
@@ -29,7 +36,7 @@ final class Reminders
         $events = [];
         foreach ($groups as $id => $items) {
             $title = mb_strcut(mb_substr($items[0]['title'], 0, 100), 0, 220, 'UTF-8');
-            $keys = array_column($items, 'loanKey');
+            $keys = array_map(static fn(array $item) => $item['copyKey'] ?? $item['loanKey'] ?? null, $items);
             $count = count($items);
             if ($count > 1) {
                 if (count($keys) === $count && !in_array(null, $keys, true)) {
@@ -97,8 +104,9 @@ final class Reminders
         $since = DB::one('SELECT UTC_TIMESTAMP(6) AS checked_at')['checked_at'];
         $idle = (int)Config::get('SESSION_IDLE_DAYS','7');
         $queueMetric = Config::bool('NTB_METRICS') ? ',COUNT(*) OVER() AS queue_size' : '';
-        $rows = DB::all("SELECT c.*, u.provider, u.display_name, u.university_verified_at $queueMetric FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
+        $rows = DB::all("SELECT c.*, u.provider, u.display_name, u.university_verified_at, b.binding_version AS active_card $queueMetric FROM ntb_connections c JOIN user_sessions s ON s.id=c.session_id AND s.user_id=c.user_id
             JOIN users u ON u.id=c.user_id AND u.status='active'
+            LEFT JOIN ntb_reader_cards b ON b.user_id=c.user_id
             LEFT JOIN user_preferences p ON p.user_id=c.user_id
             WHERE c.next_check<=UTC_TIMESTAMP(6) AND c.expires_at>UTC_TIMESTAMP(6)
             AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(6)
@@ -112,6 +120,10 @@ final class Reminders
             if (microtime(true) + 5 >= $deadline) {
                 break;
             }
+            // Claim a short lease before contacting OPAC. A stopped worker cannot strand the queue.
+            if (!DB::run('UPDATE ntb_connections SET next_check=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 90 SECOND)
+                WHERE session_id=? AND user_id=? AND next_check=? AND BINARY ciphertext=?',
+                [$row['session_id'], $row['user_id'], $row['next_check'], $row['ciphertext']])->rowCount()) continue;
             $seconds = 3600;
             $stop = false;
             try {

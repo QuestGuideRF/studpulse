@@ -19,6 +19,17 @@ final class Selections
                 || !is_array($book['previousDocs'] ?? [])) {
                 return null;
             }
+            foreach (['title','author','year'] as $field) {
+                if (isset($book[$field]) && !is_string($book[$field])) return null;
+            }
+            if (isset($book['doc']) && (!is_string($book['doc']) || !preg_match('/^[1-9]\d{0,11}$/D', $book['doc']))) return null;
+            foreach ([$book, ...array_values($book['previousDocs'] ?? [])] as $edition) {
+                if (!is_array($edition) || !is_array($edition['marks'] ?? [])) return null;
+                if (isset($edition['page']) && (!is_int($edition['page']) || $edition['page'] < 1 || $edition['page'] > 99999)) return null;
+                foreach ($edition['marks'] as $page => $label) {
+                    if (!is_int($page) || $page < 1 || $page > 99999 || !is_string($label)) return null;
+                }
+            }
             return $book;
         } catch (\RuntimeException | \JsonException) {
             return null;

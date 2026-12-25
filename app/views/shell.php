@@ -33,7 +33,7 @@
   <?php if ($path === '/mail') : ?>
   <link rel="stylesheet" id="mail-styles" href="/assets/css/mail.css?v=126">
   <?php endif; ?>
-  <script type="module" src="/assets/js/app.js?v=201"></script>
+  <script type="module" src="/assets/js/app.js?v=202"></script>
 </head>
 <body>
   <a class="skip" href="#main">Перейти к содержимому</a>

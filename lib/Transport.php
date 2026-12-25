@@ -12,7 +12,6 @@ final class Transport
     public const NTB = 'https://ntb.mpei.ru/';
     private const LIMIT = 4194304;
     private const AGENT = 'StudPulse/1.0 (library catalog; +https://studpulse.ru)';
-    private const LOGIN_PATH = '/OpacUnicode/index.php?url=/users/login';
     private ?\CurlHandle $curl = null;
     private ?string $host = null;
 
@@ -44,7 +43,8 @@ final class Transport
             'copies' => self::OPAC . "/notices/getExemplaires/$id/default&IdNotice=$id&Source=default",
             'login' => self::OPAC . '/users/login',
             'reader' => self::OPAC . '/user_card',
-            'history' => self::OPAC . '/user_card/history',
+            'history' => self::OPAC . self::historyPath($id),
+            'reserve' => self::OPAC . self::reservePath($id),
             'logout' => self::OPAC . '/users/logout',
             'departments' => self::NTB . 'about/structure/',
             'hours' => self::NTB,
@@ -84,7 +84,7 @@ final class Transport
         int $milliseconds,
         string $source,
     ): string {
-        $personal = in_array($operation, ['login', 'reader', 'history', 'logout'], true);
+        $personal = in_array($operation, ['login', 'reader', 'history', 'reserve', 'logout'], true);
         $xml = $operation === 'search';
         $headers = ['Accept: ' . ($xml ? 'text/xml, application/xml' : 'text/html')];
         if ($xml || $operation === 'copies') {
@@ -146,6 +146,12 @@ final class Transport
                 return strlen($chunk);
             },
         ]);
+        if ($operation === 'reserve') {
+            if (!$this->session) throw self::expired();
+            // Avoid transparent replays of a state-changing GET on a stale pooled connection.
+            curl_setopt($curl, CURLOPT_FRESH_CONNECT, true);
+            curl_setopt($curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        }
         if ($personal && $this->session !== null) {
             if (!self::validCookie($this->session)) {
                 throw self::expired();
@@ -191,7 +197,12 @@ final class Transport
                 }
                 return '';
             }
-            if ($personal && in_array($location, [self::LOGIN_PATH, self::OPAC . '/users/login'], true)) {
+            if ($operation === 'reserve' && $ok && in_array($code, [302, 303], true)
+                && self::isOpacAction($location, '/user_card')) {
+                if ($receivedCookie) $this->session = $nextCookie;
+                return ''; // The redirect is not proof of success. Re-read the card.
+            }
+            if ($personal && self::isOpacAction($location, '/users/login')) {
                 throw self::expired();
             }
             throw self::unexpected();
@@ -210,7 +221,7 @@ final class Transport
             throw self::unexpected();
         }
         if ($receivedCookie) {
-            if ($nextCookie === null && in_array($operation, ['reader', 'history'], true)) {
+            if ($nextCookie === null && in_array($operation, ['reader', 'history', 'reserve'], true)) {
                 throw self::expired();
             }
             $this->session = $nextCookie;
@@ -232,6 +243,31 @@ final class Transport
             }
         }
         return $value;
+    }
+
+    public static function isOpacAction(string $location, string $action): bool
+    {
+        if (!preg_match('~^(?:(?:https?:)?//opac\.mpei\.ru)?/OpacUnicode/index\.php\?url=([^&#?\s]+)$~iD', $location, $match)) {
+            return false;
+        }
+        $path = rawurldecode($match[1]);
+        return $path === $action || $path === $action . '/';
+    }
+
+    private static function reservePath(string $id): string
+    {
+        if (!preg_match('~^[1-9]\d{0,11}/IdAnnexe:[1-9]\d{0,7}/IdFonds:[1-9]\d{0,7}$~D', $id)) {
+            throw self::unexpected();
+        }
+        return '/books/reserve/' . $id;
+    }
+
+    public static function historyPath(string $suffix): string
+    {
+        if ($suffix !== '' && !preg_match('~^(?:/page:|&page=)[1-9]\d{0,4}$~D', $suffix)) {
+            throw self::unexpected();
+        }
+        return '/user_card/history' . $suffix;
     }
 
     public static function validCookie(#[\SensitiveParameter] string $value): bool

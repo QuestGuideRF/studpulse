@@ -1,120 +1,143 @@
 import {esc} from '../js/ui.js?v=116';
-import {buildCycles, displayGroups, printDay} from './cycles.js?v=1';
+import {buildCycles, displayGroups, printDay} from './cycles.js?v=2';
 
-const names = {loans: 'выдачи', orders: 'заказы'};
-const eventLabels = {
-    currentLoan: 'Текущая выдача', pastLoan: 'История выдачи',
-    currentOrder: 'Текущий заказ', pastOrder: 'История заказа',
-};
-const manage = '<a class="btn" target="_self" href="/ntb/connect">Управление билетом</a>';
+const action = (name, text) => '<button type="button" class="btn" data-action="ntb' + name + '">' + text + '</button>';
+const complete = part => ['ok','empty'].includes(part?.state);
 
-function action(name, text) {
-    return `<button type="button" class="btn" data-action="ntb${name}">${text}</button>`;
-}
-
-function sections(data) {
-    return Object.entries(data?.sections || {}).filter(([, part]) => !['ok', 'empty'].includes(part.state));
-}
-
-function sectionNote(data, retry) {
-    const failed = sections(data);
-    if (!failed.length) return '';
-    const labels = failed.map(([key]) => names[key] || 'данные').join(', ');
-    return `<div class="ntb-line" role="status"><span>Не удалось полностью проверить ${esc(labels)}.</span>
-        ${action(retry, 'Повторить')}</div>`;
-}
-
-function details(row) {
-    const fields = [row.year, row.type, row.status, row.place];
-    if (row.isOrder) {
-        for (const [label, value] of Object.entries(row.dates || {})) {
-            fields.push(label + ' · ' + value);
+export function mergeSnapshot(old, data) {
+    if (!old || old.generation !== data.generation) return data;
+    const sections = {...data.sections};
+    for (const key of ['loans','orders']) {
+        const next = sections[key];
+        const last = old.sections[key];
+        if (!complete(next) && last?.items.length && !next?.items.length) {
+            sections[key] = {...last, state: 'unavailable', previous: last.previous || old.observedAt};
         }
-    } else {
-        if (row.issuedAt) fields.push('Получена ' + printDay(row.issuedAt));
-        if (row.returnedAt) fields.push('Сдана ' + printDay(row.returnedAt));
-        if (row.dueAt) fields.push('Срок возврата ' + printDay(row.dueAt));
     }
-    const lines = fields.filter(Boolean).map(esc);
-    return `<li><strong>${eventLabels[row.kind]}</strong>${lines.length ? ' · ' + lines.join(' · ') : ''}</li>`;
+    return {...data, sections};
 }
 
-function renderCycle(item, highlight) {
-    const status = item.conflict ? 'ntb-late' : item.late ? 'ntb-late' : item.active ? 'ntb-good' : '';
-    const book = item.source === 'default' && /^[1-9]\d{0,11}$/.test(item.id);
-    return `<article class="ntb-cycle"${book && item.id === highlight ? ' data-highlight' : ''}>
-        <details data-cycle="${esc(item.key)}">
-            <summary>
-                <span class="ntb-cycle-title">${esc(item.title)}${item.author ? ' <small>— ' + esc(item.author) + '</small>' : ''}</span>
-                <span class="ntb-badge ${status}">${esc(item.status)}</span>
-                ${item.grouped ? '<small>Несколько записей · ' + item.events.length + '</small>' : ''}
-                ${item.active && item.place ? '<small>' + esc(item.place) + '</small>' : ''}
-            </summary>
-            ${item.grouped ? '<p class="ntb-note">У этих записей нет общего номера операции. Ниже показана каждая из них.</p>' : ''}
-            <ul>${item.events.map(details).join('')}</ul>
-            ${book ? `<button class="btn" type="button" data-action="ntbBook" data-value="${esc(item.id)}">Карточка книги</button>` : ''}
-        </details>
-    </article>`;
+export function combinePages(pages) {
+    const snapshots = [...pages.values()];
+    if (!snapshots.length) return null;
+    const sections = {};
+    for (const key of ['loans','orders']) {
+        const items = [];
+        const seen = new Map();
+        let skipped = 0, invalidDates = 0, incomplete = false;
+        for (const snapshot of snapshots) {
+            const part = snapshot.sections[key];
+            if (!part || !complete(part) || snapshot.unsupportedPage) incomplete = true;
+            skipped += part?.skipped || 0;
+            invalidDates += part?.invalidDates || 0;
+            // Keep the multiplicity on a single page, suppress overlaps between pages.
+            const local = new Map();
+            for (const row of part?.items || []) {
+                const signature = JSON.stringify(row);
+                const count = (local.get(signature) || 0) + 1;
+                local.set(signature, count);
+                if (count > (seen.get(signature) || 0)) items.push(row);
+            }
+            for (const [k,v] of local) seen.set(k, Math.max(seen.get(k) || 0, v));
+        }
+        sections[key] = {items, skipped, invalidDates, state: incomplete ? 'partial' : items.length ? 'ok' : 'empty'};
+    }
+    return {...snapshots[0], sections};
 }
 
-function cycleList(items, highlight) {
-    return items.map(item => renderCycle(item, highlight)).join('');
+function dates(cycle) {
+    return [['Заказ',cycle.ordered],['Выдача',cycle.issued],['Продление',cycle.renewed],
+        ['Возврат',cycle.returned],['Вернуть до',cycle.active && cycle.due]]
+        .filter(([,date]) => date).map(([label,date]) => label + ' ' + printDay(date)).join(' · ');
 }
 
-function historyBody(state, past, highlight) {
-    const {archive, pending, error, limit} = state;
-    const message = error ? `<div role="alert" class="ntb-line">${esc(error.message)} ${action('History', 'Повторить')}</div>` : '';
-    const wait = pending ? '<p class="ntb-note" role="status">Загружаем историю…</p>' : '';
-    if (!archive && !message && !wait) return action('History', 'Показать историю');
-    if (!archive) return message + wait;
-    const more = past.length > limit ? action('MoreHistory', 'Показать ещё') : '';
-    const note = pending || error ? '' : sectionNote(archive, 'History') || action('History', 'Обновить историю');
-    const empty = !past.length && !sections(archive).length ? '<p class="ntb-note">В истории пока нет книг.</p>' : '';
-    const timestamp = (pending || error) && archive.observedAt
-        ? `<p class="ntb-note">Последняя проверка · ${esc(new Date(archive.observedAt).toLocaleString('ru-RU'))}</p>` : '';
-    return message + wait + timestamp + note + empty + cycleList(past.slice(0, limit), highlight) + more;
+function renderCycle(cycle) {
+    const notes = new Set();
+    const known = dates(cycle);
+    for (const event of cycle.events) {
+        if (event.place) notes.add(event.place);
+        if (event.status && event.status !== cycle.status) notes.add(event.status);
+        for (const [name,value] of Object.entries(event.dates || {})) {
+            if (!known.includes(value)) notes.add(name + ' ' + value);
+        }
+    }
+    return '<li><b>' + esc(cycle.status) + '</b> ' + esc([known, ...notes].filter(Boolean).join(' · ')) + '</li>';
+}
+
+function book(item, highlight) {
+    const valid = item.source === 'default' && /^[1-9]\d{0,11}$/.test(item.id);
+    const info = [item.author, item.year].filter(Boolean).join(' · ');
+    const title = '<span class="ntb-cycle-title">' + esc(item.title) + '</span>';
+    const status = item.conflict || item.late ? 'ntb-late' : item.active ? 'ntb-good' : '';
+    const count = item.cycles.length;
+    const summary = title + (info ? '<small>' + esc(info) + '</small>' : '') +
+        '<span class="ntb-line"><span class="ntb-badge ' + status + '">' + esc(item.status) + '</span>' +
+        '<small>' + esc(dates(item)) + '</small></span>';
+    const main = valid ? '<button type="button" class="ntb-title" data-action="ntbBook" data-value="' +
+        item.id + '">' + summary + '</button>' : summary;
+    return '<article class="ntb-cycle"' + (valid && item.id === highlight ? ' data-highlight' : '') + '>' +
+        main + '<details data-cycle="' + esc(item.key) + '"><summary>' + (count > 1 ? 'Записи · ' + count : 'Подробнее') +
+        '</summary><p>' + esc(item.title) + '</p><ul></ul></details></article>';
+}
+
+function block(state, past, items, highlight) {
+    const source = past ? state.archive : state.current;
+    const error = past ? state.error : state.currentError;
+    const pending = past ? state.pending : state.refreshing;
+    const retry = past ? 'History' : 'Current';
+    const limit = past ? state.limit : state.activeLimit;
+    const sections = Object.values(source?.sections || {});
+    const skipped = sections.reduce((n,part) => n + (part.skipped || 0), 0);
+    const invalid = sections.some(part => part.invalidDates);
+    const partial = sections.some(part => !complete(part));
+    const message = error?.message || (partial ? (skipped ? 'Пропущено строк в OPAC · ' + skipped :
+        'Часть записей OPAC недоступна. Ниже показаны доступные сведения.') : '');
+    const observed = sections.find(s => s.previous)?.previous || source?.observedAt;
+    const stamp = observed && (message || pending) ? '<small>Последняя проверка · ' +
+        esc(new Date(observed).toLocaleString('ru-RU')) + '</small>' : '';
+    const heading = past ? 'История' : 'Активные книги';
+    const empty = past ? 'В истории пока нет книг.' : 'Сейчас нет выданных книг и заказов.';
+    return '<section class="card ntb-' + (past ? 'archive' : 'current') + '" aria-live="polite" aria-busy="' + !!pending + '">' +
+        '<div class="ntb-line ntb-reader-head"><h3>' + heading + '</h3>' +
+        (pending ? '<small role="status">Загрузка…</small>' : action(retry, message ? 'Повторить' : 'Обновить')) + '</div>' +
+        (message ? '<p role="alert">' + esc(message) + '</p>' : '') + stamp +
+        (invalid ? '<small>Часть дат OPAC не удалось прочитать.</small>' : '') +
+        (source && !items.length && !message && !pending ? '<p class="ntb-note">' + empty + '</p>' : '') +
+        items.slice(0, limit).map(item => book(item, highlight)).join('') +
+        (items.length > limit ? action(past ? 'MoreHistory' : 'MoreActive','Показать ещё') : '') + '</section>';
 }
 
 export function paintReader(node, state, highlight, focus = false) {
-    const {current, archive} = state;
     const opened = new Set([...node.querySelectorAll('details[open]')].map(el => el.dataset.cycle));
-    const selected = document.activeElement?.closest('[data-cycle]')?.dataset.cycle;
-    const oldFocus = node.contains(document.activeElement) ? document.activeElement.dataset.action : null;
-    const cycles = displayGroups(buildCycles(current, archive));
-    const active = cycles.filter(item => item.active);
-    const past = cycles.filter(item => !item.active);
-    const empty = !active.length && !sections(current).length ? '<p class="ntb-note">Сейчас нет выданных книг и заказов.</p>' : '';
-    const refresh = state.refreshing ? '<p role="status">Обновляем книги…</p>' : '';
-    const failure = state.currentError ? `<div class="ntb-line" role="alert">${esc(state.currentError.message)}
-        ${action('Current', 'Повторить')}</div>` : '';
-    const note = state.refreshing || failure ? '' : sectionNote(current, 'Current') || action('Current', 'Обновить');
-    const conflict = cycles.some(item => item.conflict)
-        ? `<div class="ntb-line">Сведения в кабинете и истории расходятся. ${action('Reconcile', 'Обновить данные')}</div>` : '';
-    node.innerHTML = `<div class="ntb-line ntb-reader-head"><h2>Мои книги</h2>${manage}</div>
-        ${current.debt ? '<strong class="ntb-late">Задолженность · ' + esc(current.debt) + '</strong>' : ''}
-        ${conflict}
-        <section class="card ntb-current" aria-live="polite" aria-busy="${!!state.refreshing}">
-            <h3>Выдачи и заказы</h3>${refresh}${failure}${note}${empty}${cycleList(active, highlight)}
-        </section>
-        <section class="card ntb-archive" aria-live="polite" aria-busy="${!!state.pending}">
-            <h3>История</h3>${historyBody(state, past, highlight)}
-        </section>`;
-    for (const details of node.querySelectorAll('[data-cycle]')) {
-        if (opened.has(details.dataset.cycle)) details.open = true;
-        if (selected === details.dataset.cycle) details.querySelector('summary').focus({preventScroll: true});
+    const previous = node.contains(document.activeElement) ? document.activeElement : null;
+    const selected = previous?.closest('[data-cycle]')?.dataset.cycle;
+    const cycles = displayGroups(buildCycles(state.current, state.archive));
+    state.books = new Map(cycles.filter(c => c.id).map(c => [c.id, c]));
+    const header = '<div class="ntb-line ntb-reader-head"><h2>Мои книги</h2>' + action('Manage','Читательский билет') + '</div>' +
+        (state.current?.debt ? '<strong class="ntb-late">Задолженность · ' + esc(state.current.debt) + '</strong>' : '');
+    if (!node.querySelector('.ntb-reader-summary')) node.innerHTML = '<div class="ntb-reader-summary"></div><div></div><div></div>';
+    const parts = [header, block(state,false,cycles.filter(c=>c.active),highlight), block(state,true,cycles.filter(c=>!c.active),highlight)];
+    for (let i=0; i<parts.length; i++) {
+        const target = node.children[i];
+        if (target.lastContent === parts[i]) continue;
+        target.innerHTML = parts[i];
+        target.lastContent = parts[i];
     }
-    if (!selected && oldFocus) {
-        const previous = [...node.querySelectorAll('[data-action]')].find(el => el.dataset.action === oldFocus);
-        if (previous) previous.focus({preventScroll: true});
-        else {
-            const heading = node.querySelector('.ntb-archive h3');
-            heading.tabIndex = -1;
-            heading.focus({preventScroll: true});
-        }
+    const groups = new Map(cycles.map(group => [group.key, group]));
+    for (const item of node.querySelectorAll('[data-cycle]')) {
+        const populate = () => {
+            if (!item.open) return;
+            const list = item.querySelector('ul');
+            if (!list.childElementCount) list.innerHTML = groups.get(item.dataset.cycle).cycles.map(renderCycle).join('');
+        };
+        item.ontoggle = populate;
+        item.open = opened.has(item.dataset.cycle);
+        populate();
+        if (selected === item.dataset.cycle) item.querySelector('summary').focus({preventScroll:true});
     }
-    if (focus && highlight) {
-        const matching = node.querySelectorAll('[data-highlight]');
-        if (matching.length === 1) matching[0].querySelector('summary').focus();
-        if (matching.length > 1) matching[0].closest('section').scrollIntoView({block: 'nearest'});
+    if (previous && !previous.isConnected && !selected) {
+        [...node.querySelectorAll('[data-action]')].find(el => el.dataset.action === previous.dataset.action &&
+            el.dataset.value === previous.dataset.value)?.focus({preventScroll:true});
     }
+    if (focus && highlight) node.querySelector('[data-highlight] button')?.focus();
 }
