@@ -38,20 +38,64 @@
 .ntb .ntb-list { padding-block: 0; }
 .ntb .ntb-list .ntb-title small { font-size: .86rem; }
 .ntb .ntb-reader-head { justify-content: space-between; }
-.ntb :is(.ntb-archive,.ntb-current) > :not(:first-child) { margin-top: 10px; }
-.ntb-cycle summary { cursor: pointer; min-height: 44px; padding-block: 10px; line-height: 1.65; }
-.ntb-cycle summary::marker { color: var(--muted); }
-.ntb-cycle { border-top: 1px solid var(--line); scroll-margin-top: 90px; display: grid; gap: 6px; padding-top: 14px; min-width: 0; overflow-wrap: anywhere; }
-.ntb-cycle .ntb-title { padding: 0; min-height: 36px; width: 100%; }
-.ntb-cycle-title { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ntb-cycle small, .ntb-cycle summary { color: var(--muted); }
-.ntb-cycle summary { font-size: .875rem; }
+.ntb :is(.ntb-archive, .ntb-current) > :not(:first-child) { margin-top: 12px; }
+.ntb-reader-list { border-block: 1px solid var(--line); }
+.ntb-cycle { min-width: 0; scroll-margin-block-start: 90px; }
+.ntb-cycle + .ntb-cycle { border-top: 1px solid var(--line); }
+.ntb-cycle > summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 11px 8px;
+    cursor: pointer;
+    list-style: none;
+}
+.ntb-cycle > summary::-webkit-details-marker { display: none; }
+.ntb-cycle > summary::after {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin-inline: 3px 4px;
+    border: solid var(--muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+.ntb-cycle[open] > summary::after { transform: rotate(225deg); }
+.ntb-cycle > summary:hover, .ntb-cycle[open] { background: var(--surface-2); }
+.ntb-cycle-title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.ntb-cycle[open] .ntb-cycle-title { display: block; }
+.ntb-cycle-status { max-width: 43%; color: var(--accent-text); font-size: .81rem; font-weight: 600; text-align: end; }
+.ntb .ntb-cycle-status small { display: block; font-size: .75rem; text-wrap: balance; }
+.ntb .ntb-cycle-status.ntb-late small { color: inherit; }
+.ntb .ntb-cycle[open] > summary .ntb-cycle-status small { display: none; }
+.ntb-reader-head h3 .ntb-badge { margin-inline-start: 4px; }
+.ntb-reader-head > .btn { border-color: transparent; background: transparent; color: var(--accent-text); font-size: .81rem; }
+.ntb-reader-head > .btn:hover { background: var(--surface-2); }
+.ntb-cycle-body { padding: 0 12px 12px; }
+.ntb-records { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
+.ntb-records > li + li { border-top: 1px solid var(--line); padding-block-start: 10px; }
+.ntb .ntb-record-fields { gap: 2px; }
+.ntb .ntb-record-fields > div { grid-template-columns: minmax(95px, 30%) minmax(0, 1fr); align-items: baseline; }
+.ntb .ntb-records > li > .ntb-record-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr)); gap: 8px; }
+.ntb .ntb-records > li > .ntb-record-fields > div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.ntb .ntb-records > li > .ntb-record-fields dt { font-size: .78rem; }
+.ntb-record-fields dd { font-variant-numeric: tabular-nums; }
+.ntb-record-more > summary { cursor: pointer; color: var(--accent-text); padding-block: 7px; font-size: .82rem; }
+.ntb-record-more > dl { padding-block-end: 4px; }
+.ntb-reader-about { margin-block-start: 8px; }
 .ntb .ntb-order { border: 1px solid var(--line); padding: 14px; border-radius: 14px; overflow-wrap: anywhere; }
 .ntb .ntb-order select { width: 100%; max-width: 100%; }
 .ntb .ntb-order:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.ntb-cycle ul { padding-inline-start: 18px; margin-block: 4px 12px; }
-.ntb-cycle li { line-height: 1.55; margin-block: 6px; }
-.ntb-cycle details[open] { padding-bottom: 12px; }
 .ntb .ntb-marks summary { min-height: 44px; }
 .ntb :is(#ntb-options,#ntb-search-status,#ntb-results,#ntb-detail-status,#ntb-private,#ntb-read):empty { display: none; }
 #ntb-invalid { grid-column: 1 / -1; font-size: .86rem; }

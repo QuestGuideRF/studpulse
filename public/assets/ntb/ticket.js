@@ -18,12 +18,20 @@ export async function submitConnection(api, form, fields, signal) {
     if (password) password.value = '';
     try {
         const result = await api('ticket', signal, body);
-        if (typeof result?.connected !== 'boolean') throw new Error('Проверьте состояние билета.');
+        if (result?.connected !== true) throw new Error('Проверьте состояние билета.');
         if (form?.elements?.namedItem('ticket')) form.elements.namedItem('ticket').value = '';
         reportConnectionChange();
         return result;
     } catch (error) {
-        if (error.code === 'NTB_OPAC_CREDENTIALS' && password && form.isConnected) {
+        if (error.code === 'NTB_TICKET_INVALID' && form?.isConnected) {
+            const ticket = form.elements.namedItem('ticket');
+            ticket?.focus();
+            ticket?.select();
+            if (password) {
+                password.closest('label').hidden = false;
+                password.disabled = false;
+            }
+        } else if (error.code === 'NTB_OPAC_CREDENTIALS' && password && form.isConnected) {
             password.closest('label').hidden = false;
             password.disabled = false;
             password.required = true;

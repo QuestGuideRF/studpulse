@@ -34,8 +34,11 @@ final class Transport
         int $timeout = 12,
         ?int $deadline = null,
     ): string {
-        if (in_array($operation, ['book', 'copies'], true)) {
+        if (in_array($operation, ['book', 'copies', 'reservationForm', 'reservationSubmit'], true)) {
             Catalog::id($id);
+        }
+        if ($operation === 'reservationSubmit' && !$form) {
+            throw new \LogicException('Reservation submission requires a form');
         }
         $url = match ($operation) {
             'search' => self::OPAC . '/SearchForms/simpleSearch',
@@ -44,14 +47,14 @@ final class Transport
             'login' => self::OPAC . '/users/login',
             'reader' => self::OPAC . '/user_card',
             'history' => self::OPAC . self::historyPath($id),
-            'reserve' => self::OPAC . self::reservePath($id),
-            'logout' => self::OPAC . '/users/logout',
+            'reservationForm' => self::OPAC . "/books/reserve/IdNotice:$id/Source:default",
+            'reservationSubmit' => self::OPAC . "/books/do_reservation/$id/default",
             'departments' => self::NTB . 'about/structure/',
             'hours' => self::NTB,
             default => throw new \LogicException('Unknown NTB request'),
         };
         $source = str_starts_with($url, self::OPAC) ? 'opac' : 'ntb';
-        return SourceGate::run($source, function (SourceGate $gate) use ($operation, $url, $form, $timeout, $deadline, $source): string {
+        return SourceGate::run($source, function (SourceGate $gate) use ($operation, $url, $id, $form, $timeout, $deadline, $source): string {
             $milliseconds = $timeout * 1000;
             if ($deadline !== null) {
                 $milliseconds = min($milliseconds, (int)floor(($deadline - hrtime(true)) / 1e6));
@@ -59,7 +62,7 @@ final class Transport
             if ($milliseconds <= 0) {
                 throw self::timeout();
             }
-            return $this->request($gate, $url, $operation, $form, $milliseconds, $source);
+            return $this->request($gate, $url, $operation, $id, $form, $milliseconds, $source);
         });
     }
 
@@ -80,14 +83,17 @@ final class Transport
         SourceGate $gate,
         string $url,
         string $operation,
+        string $id,
         #[\SensitiveParameter] array $form,
         int $milliseconds,
         string $source,
     ): string {
-        $personal = in_array($operation, ['login', 'reader', 'history', 'reserve', 'logout'], true);
+        $reservation = in_array($operation, ['reservationForm', 'reservationSubmit'], true);
+        $personal = $reservation || in_array($operation, ['login', 'reader', 'history'], true);
+        $submit = $operation === 'reservationSubmit';
         $xml = $operation === 'search';
         $headers = ['Accept: ' . ($xml ? 'text/xml, application/xml' : 'text/html')];
-        if ($xml || $operation === 'copies') {
+        if ($xml || $operation === 'copies' || $submit) {
             $headers[] = 'X-Requested-With: XMLHttpRequest';
         }
         if ($operation === 'copies') {
@@ -146,9 +152,11 @@ final class Transport
                 return strlen($chunk);
             },
         ]);
-        if ($operation === 'reserve') {
-            if (!$this->session) throw self::expired();
-            // Avoid transparent replays of a state-changing GET on a stale pooled connection.
+        if ($reservation && !$this->session) throw self::expired();
+        if ($submit) {
+            $headers[] = 'X-Update: result' . $id;
+            $headers[] = 'Origin: https://opac.mpei.ru';
+            $headers[] = 'Referer: ' . self::OPAC . "/books/reserve/IdNotice:$id/Source:default";
             curl_setopt($curl, CURLOPT_FRESH_CONNECT, true);
             curl_setopt($curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
         }
@@ -159,7 +167,7 @@ final class Transport
             curl_setopt($curl, CURLOPT_COOKIE, 'CAKEPHP=' . $this->session);
         }
         if ($form) {
-            if (!$xml && $operation !== 'login') {
+            if (!$xml && $operation !== 'login' && !$submit) {
                 throw new \LogicException('Unsupported NTB form');
             }
             $headers[] = 'Content-Type: application/x-www-form-urlencoded';
@@ -191,13 +199,13 @@ final class Transport
             throw self::timeout();
         }
         if ($code >= 300 && $code < 400) {
-            if ($ok && in_array($code, [302, 303], true) && (($operation === 'login' && $form) || $operation === 'logout')) {
+            if ($ok && in_array($code, [302, 303], true) && $operation === 'login' && $form) {
                 if ($receivedCookie) {
                     $this->session = $nextCookie;
                 }
                 return '';
             }
-            if ($operation === 'reserve' && $ok && in_array($code, [302, 303], true)
+            if ($submit && $ok && in_array($code, [302, 303], true)
                 && self::isOpacAction($location, '/user_card')) {
                 if ($receivedCookie) $this->session = $nextCookie;
                 return ''; // The redirect is not proof of success. Re-read the card.
@@ -221,7 +229,7 @@ final class Transport
             throw self::unexpected();
         }
         if ($receivedCookie) {
-            if ($nextCookie === null && in_array($operation, ['reader', 'history', 'reserve'], true)) {
+            if ($nextCookie === null && ($reservation || in_array($operation, ['reader', 'history'], true))) {
                 throw self::expired();
             }
             $this->session = $nextCookie;
@@ -252,14 +260,6 @@ final class Transport
         }
         $path = rawurldecode($match[1]);
         return $path === $action || $path === $action . '/';
-    }
-
-    private static function reservePath(string $id): string
-    {
-        if (!preg_match('~^[1-9]\d{0,11}/IdAnnexe:[1-9]\d{0,7}/IdFonds:[1-9]\d{0,7}$~D', $id)) {
-            throw self::unexpected();
-        }
-        return '/books/reserve/' . $id;
     }
 
     public static function historyPath(string $suffix): string

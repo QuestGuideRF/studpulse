@@ -43,9 +43,17 @@ final class Reader
 
     public static function date(string $value): ?DateTimeImmutable
     {
-        if (!preg_match('/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+([01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?$/D', trim($value), $m)
-            || !checkdate((int)$m[2], (int)$m[1], (int)$m[3])) return null;
-        return DateTimeImmutable::createFromFormat('!j.n.Y', "$m[1].$m[2].$m[3]", new DateTimeZone('Europe/Moscow')) ?: null;
+        $value = trim($value);
+        $time = '(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?';
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})' . $time . '$/D', $value, $match)) {
+            [, $year, $month, $day] = $match;
+        } elseif (preg_match('/^(\d{1,2})\.(\d{1,2})\.(\d{4})' . $time . '$/D', $value, $match)) {
+            [, $day, $month, $year] = $match;
+        } else {
+            return null;
+        }
+        if (!checkdate((int)$month, (int)$day, (int)$year)) return null;
+        return DateTimeImmutable::createFromFormat('!j.n.Y', "$day.$month.$year", new DateTimeZone('Europe/Moscow')) ?: null;
     }
 
     private static function label(string $text): string
@@ -62,6 +70,7 @@ final class Reader
             'выдано', 'выдана', 'дата получения' => 'дата выдачи',
             'возвращено', 'возвращена', 'дата сдачи' => 'дата возврата',
             'вернуть до', 'сдать до' => 'срок возврата',
+            'бронь кончается', 'бронь до' => 'срок бронирования',
             'состояние', 'статус заказа' => 'статус',
             'номер выдачи' => '№ выдачи',
             'номер заказа' => '№ заказа',
@@ -174,6 +183,7 @@ final class Reader
             $due = $loan && $active ? $parse('срок возврата') : null;
             $returned = $loan ? $parse('дата возврата') : null;
             $ordered = $loan ? null : $parse(isset($dates['дата заказа']) ? 'дата заказа' : 'дата бронирования');
+            $reservedUntil = $loan ? null : $parse('срок бронирования');
             $extended = $loan ? $parse('дата продления') : null;
             $order = self::key($v, 'order', '№ заказа','№ бронирования','id заказа');
             $entry = [
@@ -183,7 +193,7 @@ final class Reader
                 'dueAt' => $due?->format('Y-m-d'), 'dates' => $dates,
                 'issued' => $issued?->format('d.m.Y') ?? '', 'returned' => $returned?->format('d.m.Y') ?? '',
                 'due' => $due?->format('d.m.Y'), 'days' => $due ? (int)$day->diff($due)->format('%r%a') : null,
-                'place' => $v['место возврата'] ?? $v['место получения'] ?? '',
+                'place' => $v['место возврата'] ?? $v['место получения'] ?? $v['филиал'] ?? '',
                 'status' => $v['статус'] ?? '', 'type' => $v['тип'] ?? '',
             ];
             $entry += array_filter([
@@ -193,9 +203,10 @@ final class Reader
                 $loan ? 'orderRef' : 'orderKey' => $order,
                 'eventKey' => self::key($v, 'event','№ операции','id операции'),
                 'orderedAt' => $ordered?->format('Y-m-d'),
+                'reservedUntil' => $reservedUntil?->format('Y-m-d'),
                 'renewedAt' => $extended?->format('Y-m-d'),
                 'renewed' => $extended || preg_match('/^[1-9]\d*$/D', $v['продлений'] ?? $v['количество продлений'] ?? ''),
-                'issuedInstant' => $issued && preg_match('/\s(\d\d:\d\d:\d\d)$/D', $v['дата выдачи'], $m)
+                'issuedInstant' => $issued && preg_match('/[ T](\d\d:\d\d:\d\d)$/D', $v['дата выдачи'], $m)
                     ? $issued->format('Y-m-d') . 'T' . $m[1] . '+03:00' : null,
             ]);
             $items[] = $entry;

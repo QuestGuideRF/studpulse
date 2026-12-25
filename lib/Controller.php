@@ -139,12 +139,8 @@ final class Controller
     public function ticket(Auth $auth, Request $request): array
     {
         $user = $this->user($auth, $request);
-        if (in_array($request->body['action'] ?? null, ['disconnect','forget'], true)) {
-            self::limit('ntb-control:' . $user, 12, 'ticket');
-        } else {
-            RateLimit::check('ntb-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 600);
-            RateLimit::check('ntb-login:' . $user, 5, 600);
-        }
+        RateLimit::check('ntb-login-ip:' . ($_SERVER['REMOTE_ADDR'] ?? ''), 20, 600);
+        RateLimit::check('ntb-login:' . $user, 5, 600);
         return $this->response(static fn() => Connection::manage($auth, $request->body));
     }
 
@@ -153,6 +149,14 @@ final class Controller
         $user = $this->user($auth, $request);
         self::limit('ntb-order:' . $user, 5, 'order');
         return $this->response(static fn() => Orders::place($auth, $request->body, $request->header('Idempotency-Key')));
+    }
+
+    public function orderOptions(Auth $auth, Request $request): array
+    {
+        $user = $this->user($auth, $request);
+        self::limit('ntb-order-options:' . $user, 12, 'order-options');
+        $id = Catalog::id($_GET['id'] ?? null);
+        return $this->response(static fn() => Orders::options($auth, $id));
     }
 
     public function connection(Auth $auth, Request $request): array

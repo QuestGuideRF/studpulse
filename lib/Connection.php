@@ -51,7 +51,7 @@ final class Connection
     public static function status(Auth $auth, ?array $row): array
     {
         $snapshot = ReaderCard::snapshot($auth);
-        $card = $snapshot ? ReaderCard::decode($auth->user['id'], $snapshot) : null;
+        $card = !$row && $snapshot ? ReaderCard::decode($auth->user['id'], $snapshot) : null;
         $state = $row ? 'connected' : self::loginState($auth);
         $canResume = $state === 'login' && $card !== null;
         $personalPassword = $canResume && ($card['requiresPassword']
@@ -60,54 +60,44 @@ final class Connection
             'state' => $state,
             'hasSavedTicket' => $snapshot !== null && $snapshot['binding_version'] !== null,
             'canSave' => $snapshot !== null,
-            'needsDisconnect' => !$row && !$canResume && !empty($snapshot['has_device']),
             'generation' => $row ? self::state($row)['scope'] : null,
             'canResume' => $canResume,
             'canAutoResume' => $canResume && !$personalPassword && !(int)$snapshot['ntb_auto_blocked']
-                && Config::bool('NTB_AUTO_RESUME'),
+                && self::autoResumeEnabled(),
             'requiresPassword' => $personalPassword,
             'revision' => $snapshot ? ReaderCard::revision($auth, $snapshot) : null,
             'remindersAllowed' => Config::bool('NTB_LOANS_VERIFIED'),
         ];
     }
 
+    private static function autoResumeEnabled(): bool
+    {
+        return Config::get('NTB_AUTO_RESUME', 'true') === 'true';
+    }
+
     public static function manage(Auth $auth, #[\SensitiveParameter] array $input): array
     {
+        $auth->browserOnly();
         $action = $input['action'] ?? '';
-        if (!in_array($action, ['connect', 'resume', 'replace', 'disconnect', 'forget'], true)) {
-            throw new ApiError(422, 'NTB_ACTION', 'Выберите действие с читательским билетом.');
-        }
-        $auth->browserOnly(recent: in_array($action, ['replace', 'forget'], true));
-        if ($action === 'forget' && ($input['confirmForget'] ?? '') !== '1') {
-            throw new ApiError(422, 'NTB_CONFIRM', 'Подтвердите удаление читательского билета.');
-        }
-        if ($action === 'replace' && ($input['confirmReplace'] ?? '') !== '1') {
-            throw new ApiError(422, 'NTB_CONFIRM', 'Подтвердите замену читательского билета.');
-        }
-        $snapshot = ReaderCard::snapshot($auth);
-        if ($action === 'disconnect' || $action === 'forget') {
-            return self::disconnect($auth, $input, $action === 'forget', $snapshot);
+        if (!in_array($action, ['connect', 'resume'], true) || ($action === 'resume' && array_key_exists('ticket', $input))) {
+            throw new ApiError(422, 'NTB_ACTION', 'Недопустимое действие с читательским билетом.');
         }
         if (!self::allowed()) {
             throw new ApiError(403, 'NTB_DISABLED', 'Подключение читательского билета временно недоступно.');
         }
+        $snapshot = ReaderCard::snapshot($auth);
         if (!$snapshot) {
             throw ReaderCard::needsMigration();
         }
-        if (isset($input['action']) && !isset($input['revision'])) {
-            throw self::connectionChanged();
-        }
         $expected = $input['revision'] ?? null;
         $existing = self::find($auth);
-        if ($existing && is_string($expected) && in_array($action, ['connect', 'replace'], true)) {
+        if ($existing && is_string($expected) && $action === 'connect') {
             $active = self::state($existing);
             if (isset($active['receipt']) && hash_equals($active['receipt'], self::receipt($input, $action) ?? '')) {
                 return ['connected' => true, 'generation' => $active['scope']];
             }
         }
-        if ($expected !== null || $action !== 'connect') {
-            self::checkRevision($auth, $snapshot, $expected);
-        }
+        self::checkRevision($auth, $snapshot, $expected);
         if ($action === 'connect' && ($snapshot['binding_version'] !== null || $existing)) {
             throw self::connectionChanged();
         }
@@ -118,10 +108,7 @@ final class Connection
             ?? throw new ApiError(403, 'NTB_BARS_REQUIRED', 'Войдите в StudPulse через БАРС, чтобы подключить читательский билет.');
         $stored = $action === 'resume' ? ReaderCard::decode($user, $snapshot) : null;
         if ($action === 'resume' && $stored === null) {
-            throw new ApiError(409, 'NTB_CARD_UNAVAILABLE', 'Сохранённый билет недоступен. Его можно заменить или удалить.');
-        }
-        if ($action === 'replace' && $snapshot['binding_version'] === null) {
-            throw self::connectionChanged();
+            throw new ApiError(409, 'NTB_CARD_UNAVAILABLE', 'Не удалось прочитать сохранённый билет. Проверьте профиль БАРС.');
         }
 
         if ($stored !== null && $existing) {
@@ -143,7 +130,7 @@ final class Connection
         }
 
         $automatic = $action === 'resume' && ($input['automatic'] ?? '') === '1';
-        if ($automatic && ($personalPassword || !Config::bool('NTB_AUTO_RESUME') || (int)$snapshot['ntb_auto_blocked'])) {
+        if ($automatic && ($personalPassword || !self::autoResumeEnabled() || (int)$snapshot['ntb_auto_blocked'])) {
             throw new ApiError(409, 'NTB_RESUME_MANUAL', 'Подключитесь к OPAC по кнопке.');
         }
 
@@ -164,7 +151,7 @@ final class Connection
                 });
             }
 
-            return self::signIn($auth, $input, $snapshot, $stored, $ticket, $password, $name, $action, $personalPassword, $automatic);
+            return self::signIn($auth, $input, $snapshot, $stored, $ticket, $password, $name, $action, $personalPassword);
         } finally {
             DB::run('SELECT RELEASE_LOCK(?)', [$lock]);
         }
@@ -177,7 +164,7 @@ final class Connection
         }
         // Kept only in this device's encrypted state. Never include a password or any derivative of it.
         return Crypto::hash(json_encode(['ntb-receipt', $action, $input['revision'], Reader::ticket($input['ticket']),
-            ($input['remember'] ?? '') === '1', ($input['reminders'] ?? '') === '1'], JSON_THROW_ON_ERROR));
+            ($input['reminders'] ?? '') === '1'], JSON_THROW_ON_ERROR));
     }
 
     private static function signIn(
@@ -190,7 +177,6 @@ final class Connection
         string $name,
         string $action,
         bool $personalPassword,
-        bool $automatic,
     ): array {
         $client = new Transport();
         $deadline = Transport::deadline(16);
@@ -206,6 +192,10 @@ final class Connection
             $body = $client->read('reader', timeout: 8, deadline: $deadline);
             $verified = Metrics::measure('parse', static fn() => Reader::verifiedCard($body, $ticket, $name));
         } catch (ApiError $error) {
+            if (!$stored && in_array($error->errorCode, ['NTB_LOGIN', 'NTB_READER_MISMATCH'], true)) {
+                throw new ApiError(422, 'NTB_TICKET_INVALID', 'Неверный номер читательского билета. Проверьте номер и повторите попытку.',
+                    logContext: $error->logContext);
+            }
             if ($error->errorCode === 'NTB_LOGIN') {
                 throw self::passwordRequired();
             }
@@ -216,11 +206,10 @@ final class Connection
         $session = $auth->session['id'];
         $scope = DB::id();
         $cookie = $client->session() ?? throw Transport::expired();
-        $remember = $action === 'replace' || ($action === 'connect' && ($input['remember'] ?? '') === '1');
         $receipt = $action === 'resume' ? null : self::receipt($input, $action);
         $check = ($input['reminders'] ?? '') === '1' && Config::bool('NTB_LOANS_VERIFIED') ? gmdate('Y-m-d H:i:s') : null;
         DB::transaction(static function () use (
-            $auth, $snapshot, $action, $remember, $personalPassword, $automatic, $stored, $ticket, $name,
+            $auth, $snapshot, $personalPassword, $stored, $ticket, $name,
             $check, $user, $session, $scope, $verified, $cookie, $receipt
         ): void {
             $fresh = ReaderCard::snapshot($auth, true);
@@ -229,17 +218,14 @@ final class Connection
                 throw self::connectionChanged();
             }
             $version = $stored['version'] ?? null;
-            if ($remember) {
+            if ($stored === null) {
                 self::revoke($user);
                 $version = ReaderCard::save($user, $ticket, $name, $personalPassword);
                 ReaderCard::advance($user);
             } else {
-                if ($action !== 'resume' && self::row($user, $session)) {
-                    throw self::connectionChanged();
-                }
                 self::revoke($user, $session);
-                if ($stored !== null && ($stored['requiresPassword'] !== $personalPassword
-                    || !str_starts_with($fresh['ciphertext'], Config::get('TOKEN_KEY_ID', 'v1') . '.'))) {
+                if ($stored['requiresPassword'] !== $personalPassword
+                    || !str_starts_with($fresh['ciphertext'], Config::get('TOKEN_KEY_ID', 'v1') . '.')) {
                     ReaderCard::save($user, $ticket, $name, $personalPassword, $version);
                 }
             }
@@ -253,7 +239,7 @@ final class Connection
                  FROM user_sessions WHERE user_id=? AND id=?',
                 [$state, $check, $version, $user, $session]
             );
-            DB::run('UPDATE user_sessions SET ntb_auto_blocked=? WHERE id=? AND user_id=?', [(int)$automatic, $session, $user]);
+            DB::run('UPDATE user_sessions SET ntb_auto_blocked=0 WHERE id=? AND user_id=?', [$session, $user]);
         });
         $active = self::row($user, $session);
         if (!$active || self::state($active)['scope'] !== $scope) {
@@ -399,7 +385,7 @@ final class Connection
             return ['generation' => $state['scope']] + $result;
         } catch (ApiError $error) {
             if (in_array($error->errorCode, ['NTB_LOGIN','NTB_READER_MISMATCH'], true)) {
-                self::forget($row);
+                self::expireSession($row);
             }
             throw $error;
         }
@@ -430,7 +416,7 @@ final class Connection
         return $row;
     }
 
-    private static function forget(#[\SensitiveParameter] array $row): void
+    private static function expireSession(#[\SensitiveParameter] array $row): void
     {
         DB::transaction(static function () use ($row): void {
             DB::one('SELECT id FROM users WHERE id=? FOR UPDATE', [$row['user_id']]);
@@ -440,44 +426,6 @@ final class Connection
                 self::expireNotices($row['user_id'], $row['session_id']);
             }
         });
-    }
-
-    private static function disconnect(Auth $auth, #[\SensitiveParameter] array $input, bool $forget, ?array $snapshot): array
-    {
-        $user = $auth->user['id'];
-        $session = $auth->session['id'];
-        $cookie = null;
-        if (!$forget && ($row = self::find($auth))) {
-            try {
-                $cookie = self::state($row)['cookie'];
-            } catch (ApiError) {
-                // A concurrent revoke cannot prevent local cleanup.
-            }
-        }
-        DB::transaction(static function () use ($auth, $input, $forget, $snapshot, $user, $session): void {
-            if ($snapshot) {
-                $fresh = ReaderCard::snapshot($auth, true);
-                if ($forget || array_key_exists('revision', $input)) {
-                    self::checkRevision($auth, $fresh, $input['revision'] ?? null);
-                }
-                if ($forget) {
-                    DB::run('DELETE FROM ntb_reader_cards WHERE user_id=?', [$user]);
-                }
-                ReaderCard::advance($user);
-                DB::run('UPDATE user_sessions SET ntb_auto_blocked=1 WHERE id=? AND user_id=?', [$session, $user]);
-            } elseif ($forget) {
-                throw ReaderCard::needsMigration();
-            }
-            self::revoke($user, $forget ? null : $session);
-        });
-        if ($cookie !== null && self::allowed()) {
-            try {
-                (new Transport($cookie))->read('logout', timeout: 2);
-            } catch (ApiError | \RuntimeException | \JsonException) {
-                // Local disconnection is final even when OPAC is unavailable.
-            }
-        }
-        return ['connected' => false];
     }
 
     public static function revoke(string $user, ?string $session = null): void

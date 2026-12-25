@@ -25,6 +25,7 @@ function normalize(row, kind, ordinal) {
         dueAt: isOrder || !active ? null : calendarDay(row.dueAt || row.due),
         returnedAt: isOrder ? null : calendarDay(row.returnedAt || row.returned),
         orderedAt: calendarDay(row.orderedAt),
+        reservedUntil: calendarDay(row.reservedUntil),
         renewedAt: calendarDay(row.renewedAt),
         eventDate: calendarDay(row.eventDate),
     };
@@ -68,6 +69,7 @@ function summary(group, today) {
     const due = lastKnown(current, 'dueAt');
     const ordered = lastKnown(rows, 'orderedAt');
     const renewed = lastKnown(loans, 'renewedAt');
+    const reservedUntil = lastKnown(current.filter(row => row.isOrder), 'reservedUntil');
     const last = lastKnown(relevant, 'eventDate') || returned || renewed || issued || ordered;
     let active = current.length > 0;
     let status;
@@ -91,10 +93,10 @@ function summary(group, today) {
     } else {
         late = !!(today && due && due < today);
         const extended = loans.some(row => row.renewed || row.renewedAt || /^продлен[ао]?$/iu.test((row.status || '').replace('ё','е')));
-        status = late ? 'Просрочена' : extended ? 'Продлена' : 'Получена';
+        status = late ? 'Просрочена' : extended ? 'Продлена' : 'На руках';
     }
     return {
-        ...group, active, status, late, due, last, issued, returned, ordered, renewed, conflict: !!conflict,
+        ...group, active, status, late, due, last, issued, returned, ordered, renewed, reservedUntil, conflict: !!conflict,
         id: main.id || rows.find(row => row.id)?.id || null, source: main.source,
         title: main.title, year: main.year || rows.find(row => row.year)?.year, author: main.author || rows.find(row => row.author)?.author, place: main.place, isOrder: main.isOrder,
     };
@@ -116,7 +118,8 @@ function addIndex(index, key, value) {
 
 function eventSignature(row) {
     return JSON.stringify([row.kind, row.id, row.operation, row.copyKey, row.issuedAt,
-        row.dueAt, row.returnedAt, row.issuedInstant, row.renewedAt, row.orderedAt, row.eventDate, row.status, row.orderRef]);
+        row.dueAt, row.returnedAt, row.issuedInstant, row.renewedAt, row.orderedAt, row.reservedUntil,
+        row.eventDate, row.status, row.orderRef]);
 }
 
 function operationGroups(rows) {
@@ -225,9 +228,11 @@ export function buildCycles(current, history, asOfMoscow = current?.today) {
 
 // A publication is a display group, not evidence that two operations are related.
 export function displayGroups(cycles) {
+    const normalize = value => String(value || '').trim().replace(/\s+/gu, ' ').toLowerCase();
     const groups = new Map();
     for (const cycle of cycles) {
-        const key = cycle.id ? JSON.stringify([cycle.source, cycle.id]) : cycle.key;
+        const key = cycle.id ? JSON.stringify([cycle.source, cycle.id]) :
+            cycle.title ? JSON.stringify([cycle.source, 'title', normalize(cycle.title), normalize(cycle.author), normalize(cycle.year)]) : cycle.key;
         if (!groups.has(key)) groups.set(key, {...cycle, key, cycles: []});
         groups.get(key).cycles.push(cycle);
     }
