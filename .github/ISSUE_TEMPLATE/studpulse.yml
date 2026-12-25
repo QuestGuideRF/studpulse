@@ -1,0 +1,163 @@
+name: "Обращение по StudPulse"
+description: "Сообщить об ошибке, предложить функцию или улучшение"
+title: "[StudPulse]: "
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Спасибо за помощь в развитии StudPulse!
+
+        Заполните форму ниже.
+
+        Не публикуйте пароли, токены и персональные данные.
+
+        Об уязвимостях сообщайте приватно:
+        https://github.com/QuestGuideRF/studpulse/security/advisories/new
+
+  - type: dropdown
+    id: type
+    attributes:
+      label: Тип обращения
+      options:
+        - "🐛 Сообщение об ошибке"
+        - "💡 Новая функция"
+        - "⚡ Оптимизация производительности"
+        - "🎨 Улучшение интерфейса"
+        - "♿ Улучшение доступности"
+        - "📖 Улучшение документации"
+        - "Другое"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: section
+    attributes:
+      label: Раздел StudPulse
+      multiple: true
+      options:
+        - Расписание
+        - БАРС и оценки
+        - Записи на приём
+        - Домашние задания
+        - Библиотека
+        - НТБ МЭИ
+        - Draw и блокноты
+        - Google Drive
+        - Почта МЭИ
+        - СтудМаркет
+        - Рейтинг и посещаемость
+        - Журнал группы
+        - Карта кампуса
+        - QR-сканер
+        - Виджеты
+        - Уведомления
+        - Настройки
+        - Авторизация
+        - PWA и офлайн-режим
+        - Интерфейс и темы
+        - Серверная часть и API
+        - База данных
+        - Документация
+        - Другое
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание
+      description: Опишите проблему, идею или предлагаемое улучшение.
+      placeholder: Что необходимо добавить, исправить или улучшить?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги для воспроизведения
+      description: Заполните, если сообщаете об ошибке.
+      placeholder: |
+        1. Открыть раздел...
+        2. Нажать...
+        3. Возникает проблема...
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемый результат
+      description: Как должна работать функция?
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как можно реализовать функцию или исправить проблему?
+
+  - type: textarea
+    id: benefits
+    attributes:
+      label: Польза для пользователей
+      description: Почему предлагаемое изменение будет полезно?
+
+  - type: textarea
+    id: performance
+    attributes:
+      label: Производительность
+      description: Укажите задержки, время загрузки или результаты замеров, если они имеются.
+
+  - type: input
+    id: version
+    attributes:
+      label: Версия StudPulse
+      placeholder: Укажите версию, если она известна.
+
+  - type: input
+    id: device
+    attributes:
+      label: Устройство и операционная система
+      placeholder: "Например, iPhone, iOS 26"
+
+  - type: input
+    id: browser
+    attributes:
+      label: Браузер
+      placeholder: "Например, Safari или Chrome"
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Режим использования
+      options:
+        - Обычный браузер
+        - Установленное PWA
+        - Офлайн-режим
+        - Не имеет значения
+
+  - type: dropdown
+    id: theme
+    attributes:
+      label: Тема оформления
+      options:
+        - Светлая
+        - Тёмная
+        - Системная
+        - Не имеет значения
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Скриншоты и дополнительные материалы
+      description: Приложите обезличенные изображения, записи экрана или примеры.
+
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Подтверждение
+      options:
+        - label: Я проверил, что аналогичное обращение ещё не создано.
+          required: true
+        - label: Сообщение не содержит конфиденциальных данных.
+          required: true
+        - label: Я ознакомился с правилами участия в разработке StudPulse.
+          required: true
